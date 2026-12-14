@@ -92,7 +92,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_track.add_argument(
         "--no-notify",
         action="store_true",
-        help="禁用本次巡检结束/失败时的 QQ 邮件推送",
+        help="Disable SMTP email notification on completion or failure",
     )
 
     # 3. 跟踪优先级与预算门控 policy 子命令

@@ -1022,6 +1022,7 @@ class McpServerTests(unittest.TestCase):
         with mock.patch("modules.mcp_server.tools.curate_ticker", side_effect=fake_curate_ok):
             job_ok = reg.call_tool("dispatch_curate", {"tickers": ["MU"]})
             self.assertIn("estimated_total_sec", job_ok)
+            self.assertIn("estimated_finish_at", job_ok)
             self.assertIn("estimated_finish_at_cst", job_ok)
             self.assertTrue(job_ok["notification_enabled"])
             jm.wait_idle(timeout=5.0)
@@ -1033,8 +1034,9 @@ class McpServerTests(unittest.TestCase):
         self.assertEqual(done_job["llm_usage"]["total_calls"], 2)
         self.assertGreater(done_job["cost_summary"]["cost_usd"], 0.0)
         self.assertEqual(len(sent_emails), 2)
-        self.assertIn("已接单", sent_emails[0][0])
-        self.assertIn("✅完成", sent_emails[1][0])
+        self.assertIn("[Harness Started]", sent_emails[0][0])
+        self.assertIn("[Harness Completed]", sent_emails[1][0])
+        self.assertNotIn("QQ", sent_emails[0][1])
         self.assertNotIn("super_secret_auth_code", sent_emails[1][1])
 
         # 场景 B：任务中途失败（但前序 LLM 调用已被 observe_llm_responses 捕获），必须记入花费账本并发送失败邮件
@@ -1067,7 +1069,7 @@ class McpServerTests(unittest.TestCase):
         self.assertEqual(failed_rec["llm_usage"]["total_calls"], 1)
         self.assertAlmostEqual(failed_rec["cost_summary"]["cost_usd"], 0.90, places=4)
         self.assertEqual(len(sent_emails), 2)
-        self.assertIn("❌失败", sent_emails[1][0])
+        self.assertIn("[Harness Failed]", sent_emails[1][0])
         self.assertIn("$0.9000", sent_emails[1][1])
 
         # 场景 C：get_api_cost_summary 应汇总上述两笔（含失败那笔）花费
@@ -1096,6 +1098,29 @@ class McpServerTests(unittest.TestCase):
         )
         self.assertIsNotNone(err_ret)
         self.assertNotIn("super_secret_auth_code", err_ret or "")
+
+        # 场景 E：验证 language="zh" + timezone="Asia/Shanghai" 可输出中文邮件模板（且无 QQ 硬编码）
+        zh_emails: list[tuple[str, str]] = []
+        zh_cfg = SmtpConfig(
+            host="smtp.example.com",
+            port=465,
+            user="user@example.com",
+            password="secret",
+            to_emails=("user@example.com",),
+            enabled=True,
+            notify_on_job_start=True,
+            notify_on_daily_tracker=True,
+            language="zh",
+            timezone="Asia/Shanghai",
+        )
+        zh_notifier = EmailNotifier(zh_cfg, state_dir, transport=lambda _c, s, b: zh_emails.append((s, b)))
+        zh_notifier.notify_job_started(done_job)
+        zh_notifier.notify_job_finished(done_job)
+        zh_notifier.wait_idle(timeout=5.0)
+        self.assertEqual(len(zh_emails), 2)
+        self.assertIn("已接单", zh_emails[0][0])
+        self.assertIn("✅完成", zh_emails[1][0])
+        self.assertNotIn("QQ", zh_emails[0][1])
 
     def test_active_job_deduplication_and_stream_progress_heartbeat(self) -> None:
         from modules.mcp_server.config import SmtpConfig
@@ -1157,14 +1182,14 @@ class McpServerTests(unittest.TestCase):
             # 运行期间应看到流式生成实时字数心跳
             live = jm.get_job(j1["job_id"])
             assert live is not None
-            self.assertIn("流式生成中：已接收 3,456 字", live["progress_message"])
-            self.assertIn("思考 1,200 字", live["progress_message"])
+            self.assertIn("Streaming: 3,456 chars received", live["progress_message"])
+            self.assertIn("1,200 reasoning chars", live["progress_message"])
 
             # 外部 AI 重复派发同参任务（即使标的顺序调换），应命中去重直接复用原 job_id，不重复发接单邮件
             j2 = reg.call_tool("dispatch_curate", {"tickers": ["V", "MU"]})
             self.assertEqual(j2["job_id"], j1["job_id"])
             self.assertTrue(j2.get("deduplicated"))
-            self.assertIn("严禁重复派发", j2["assistant_hint"])
+            self.assertIn("Do not resubmit", j2["assistant_hint"])
 
             release_ev.set()
             jm.wait_idle(timeout=5.0)
@@ -1208,7 +1233,7 @@ class McpServerTests(unittest.TestCase):
         self.assertTrue(started.wait(timeout=3.0))
         running_view = reg.call_tool("get_job_status", {"job_id": j["job_id"]})
         self.assertEqual(running_view.get("assistant_action"), "STOP_POLLING_AND_REPLY_TO_OWNER")
-        self.assertIn("严禁", running_view.get("assistant_hint", ""))
+        self.assertIn("Do not poll", running_view.get("assistant_hint", ""))
         self.assertNotIn("_dedup_key", running_view)
         release.set()
         jm.wait_idle(timeout=5.0)
@@ -1227,6 +1252,107 @@ class McpServerTests(unittest.TestCase):
         self.assertIn("tool_call name=get_job_status", joined)
         self.assertIn(f"job_id={j['job_id']}", joined)
         self.assertIn("elapsed_ms=", joined)
+
+    def test_english_control_plane_and_mcp_prompts_capability(self) -> None:
+        import re
+        from modules.mcp_server.prompts import McpPromptRegistry
+        from modules.mcp_server.server import McpProtocolHandler
+        from modules.mcp_server.tools import McpToolRegistry
+
+        jm = JobManager(self.app_cfg.data_dir / "_mcp_state_prompts_test")
+        reg = McpToolRegistry(self.app_cfg, jm)
+        proto = McpProtocolHandler(reg, McpPromptRegistry())
+
+        init_resp = proto.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-11-25"},
+            }
+        )
+        assert init_resp is not None
+        init_res = init_resp["result"]
+        self.assertIn("prompts", init_res["capabilities"])
+        instructions = init_res["instructions"]
+        self.assertIsNone(re.search(r"[\u4e00-\u9fff]", instructions))
+        self.assertNotIn("QQ", instructions)
+        self.assertIn("neutral", instructions.lower())
+
+        tools_resp = proto.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+        assert tools_resp is not None
+        tools = tools_resp["result"]["tools"]
+        self.assertEqual(len(tools), 17)
+        tools_blob = json.dumps(tools, ensure_ascii=False)
+        self.assertIsNone(re.search(r"[\u4e00-\u9fff]", tools_blob))
+        for bad in ("QQ", "CHIPS", "Taiwan", "ORCL", "MU"):
+            self.assertNotIn(bad, tools_blob)
+
+        plist_resp = proto.handle_message({"jsonrpc": "2.0", "id": 3, "method": "prompts/list", "params": {}})
+        assert plist_resp is not None
+        prompts = plist_resp["result"]["prompts"]
+        prompt_names = {p["name"] for p in prompts}
+        self.assertEqual(
+            prompt_names,
+            {"deep-dive-ticker", "peer-comparison", "red-team-audit", "update-research-note"},
+        )
+
+        pget_resp = proto.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "prompts/get",
+                "params": {"name": "deep-dive-ticker", "arguments": {"ticker": "AAPL", "holding_horizon": "long"}},
+            }
+        )
+        assert pget_resp is not None
+        self.assertIn("AAPL", pget_resp["result"]["messages"][0]["content"]["text"])
+        self.assertIn("get_decision_dossier", pget_resp["result"]["messages"][0]["content"]["text"])
+
+        peer_resp = proto.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "prompts/get",
+                "params": {"name": "peer-comparison", "arguments": {"tickers": "AAPL,MSFT"}},
+            }
+        )
+        assert peer_resp is not None
+        self.assertIn("AAPL", peer_resp["result"]["messages"][0]["content"]["text"])
+
+        rt_resp = proto.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "prompts/get",
+                "params": {"name": "red-team-audit", "arguments": {"ticker": "AAPL"}},
+            }
+        )
+        assert rt_resp is not None
+        self.assertIn("search_raw_filings", rt_resp["result"]["messages"][0]["content"]["text"])
+
+        note_resp = proto.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "prompts/get",
+                "params": {"name": "update-research-note", "arguments": {"scope": "macro"}},
+            }
+        )
+        assert note_resp is not None
+        self.assertIn("propose_owner_note_update", note_resp["result"]["messages"][0]["content"]["text"])
+
+        bad_name = proto.handle_message(
+            {"jsonrpc": "2.0", "id": 8, "method": "prompts/get", "params": {"name": "nonexistent"}}
+        )
+        assert bad_name is not None
+        self.assertEqual(bad_name["error"]["code"], -32602)
+
+        missing_arg = proto.handle_message(
+            {"jsonrpc": "2.0", "id": 9, "method": "prompts/get", "params": {"name": "deep-dive-ticker", "arguments": {}}}
+        )
+        assert missing_arg is not None
+        self.assertEqual(missing_arg["error"]["code"], -32602)
 
 
 if __name__ == "__main__":

@@ -43,7 +43,7 @@ class FakeKillCheckLlmClient:
         temperature: float = 0.0,
         max_tokens: int = 8192,
     ) -> tuple[dict[str, Any], LlmResponse]:
-        self.calls.append({"tier": tier, "user_prompt": user_prompt})
+        self.calls.append({"tier": tier, "system_prompt": system_prompt, "user_prompt": user_prompt})
         payload_in = json.loads(user_prompt)
         checks = []
         for kc in payload_in.get("kill_criteria") or []:
@@ -274,12 +274,16 @@ class DeltaMonitorTests(unittest.TestCase):
         self.assertEqual(res1["llm_usage"]["total_calls"], 2)
         self.assertEqual(res1["theme_ripples_count"], 1)
 
-        # 验证报告正文同时包含 Theme 枢纽传导与 AI 证伪红线评估
+        # 验证报告正文同时包含 Theme 枢纽传导与 AI 证伪红线评估（默认英文输出）
         report1 = Path(res1["obsidian_delta_md"]).read_text(encoding="utf-8")
         self.assertIn("Theme:Hyperscaler_AI_CapEx", report1)
-        self.assertIn("波及关联标的 **[[04_owner_notes/MU|MU]]**", report1)
-        self.assertIn("已触及 (TRIGGERED)", report1)
-        self.assertIn("Triage 初筛 → Auditor 升级复核", report1)
+        self.assertIn("affecting **[[04_owner_notes/MU|MU]]**", report1)
+        self.assertIn("`TRIGGERED`", report1)
+        self.assertIn("Triage -> Auditor Escalation", report1)
+        self.assertIn("Holding-Period Delta & Falsification Monitor", report1)
+        for call in fake_llm.calls:
+            for slang in ("铁律", "撞针", "活假设包", "虚惊一场"):
+                self.assertNotIn(slang, call["system_prompt"])
 
         # 验证基线文件已落盘
         self.assertIsNotNone(load_baseline(self.config, "ORCL"))
@@ -301,7 +305,18 @@ class DeltaMonitorTests(unittest.TestCase):
         self.assertEqual(res2["committed_baselines"], [])
 
         report2 = Path(res2["obsidian_delta_md"]).read_text(encoding="utf-8")
-        self.assertIn("0 AI Token 消耗", report2)
+        self.assertIn("0 AI tokens", report2)
+
+        # 验证显式 output_lang="zh" 渲染中文报告且指令携带 Simplified Chinese
+        res_zh = run_delta_monitor(
+            self.config,
+            ["ORCL", "MU"],
+            with_ai=False,
+            output_lang="zh",
+            as_of_date=date(2026, 12, 11),
+        )
+        report_zh = Path(res_zh["obsidian_delta_md"]).read_text(encoding="utf-8")
+        self.assertIn("0 AI Token 消耗", report_zh)
 
     def test_incremental_material_changes_and_baseline_protection(self) -> None:
         # 先建立基线
@@ -478,7 +493,7 @@ class DeltaMonitorTests(unittest.TestCase):
         self.assertEqual(res_safe["escalated_tickers"], [])
         self.assertEqual(res_safe["llm_usage"]["total_calls"], 1)
         report_safe = Path(res_safe["obsidian_delta_md"]).read_text(encoding="utf-8")
-        self.assertIn("Triage 轻量初筛", report_safe)
+        self.assertIn("Triage Check", report_safe)
 
         # 场景 B：清除基线后以 escalate_on_alert=False 重跑 TRIGGERED，同样停留在 Triage 层
         (self.config.curated_kb_dir / "ORCL" / "monitor_baseline.json").unlink()
@@ -494,6 +509,23 @@ class DeltaMonitorTests(unittest.TestCase):
         self.assertEqual([c["tier"] for c in alert_no_esc_llm.calls], ["triage"])
         self.assertEqual(res_no_esc["escalated_tickers"], [])
         self.assertEqual(res_no_esc["llm_usage"]["total_calls"], 1)
+
+        # 场景 C：output_lang="zh" 时 prompt 含 Simplified Chinese 指令，报告含中文标签
+        (self.config.curated_kb_dir / "ORCL" / "monitor_baseline.json").unlink()
+        zh_llm = FakeKillCheckLlmClient(status_override="TRIGGERED")
+        res_zh = run_delta_monitor(
+            self.config,
+            ["ORCL"],
+            with_ai=True,
+            escalate_on_alert=True,
+            output_lang="zh",
+            llm_client=zh_llm,  # type: ignore[arg-type]
+            as_of_date=date(2026, 12, 11),
+        )
+        self.assertIn("Simplified Chinese", zh_llm.calls[0]["system_prompt"])
+        report_zh = Path(res_zh["obsidian_delta_md"]).read_text(encoding="utf-8")
+        self.assertIn("已触及 (TRIGGERED)", report_zh)
+        self.assertIn("Triage 初筛 → Auditor 升级复核", report_zh)
 
 
 if __name__ == "__main__":

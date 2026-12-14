@@ -132,10 +132,12 @@ class _FakeLlmClient(LlmClient):
         self._responses = list(responses)
         self.calls: list[str] = []
         self.prompts: list[str] = []
+        self.system_prompts: list[str] = []
 
     def chat_json(self, tier: str, system_prompt: str, user_prompt: str, *, max_tokens: int = 8192):
         self.calls.append(tier)
         self.prompts.append(user_prompt)
+        self.system_prompts.append(system_prompt)
         payload = self._responses.pop(0)
         resp = LlmResponse(
             tier=tier,
@@ -441,6 +443,33 @@ class QualitativeCuratorTestCase(unittest.TestCase):
             with self.assertRaises(LlmClientError):
                 client.chat("reasoner", "sys", "user")
         self.assertEqual(call_count, 2)
+
+    # --- 7. 双语输出路由 (OUTPUT_LANG=en/zh) 与英文推理/防过拟合验证 ---
+
+    def test_output_lang_en_and_zh_prompts_and_markdown_rendering(self) -> None:
+        f_en = _make_facts_payload("MU", "cyclical", self.doc_rel, "FY2026Q4", "2026-09-03", self.real_quote)
+        rt_en = _make_red_team_payload(self.doc_rel, "FY2026Q4", self.real_quote)
+
+        fake_en = _FakeLlmClient(self.config, [f_en, rt_en])
+        res_en = curate_ticker(self.config, "MU", llm_client=fake_en, enable_fast_triage=False)
+        md_en = Path(res_en["knowledge_md_path"]).read_text(encoding="utf-8")
+        self.assertIn("# Qualitative Dossier: MU", md_en)
+        self.assertIn("## 4. Downside Scenarios & Falsification Criteria", md_en)
+        for sp in fake_en.system_prompts:
+            for forbidden in ("铁律", "高锐度", "亏大钱"):
+                self.assertNotIn(forbidden, sp)
+            self.assertIn("verbatim", sp.lower())
+
+        # Switch to OUTPUT_LANG=zh via .env -> English reasoning skeleton + Chinese narrative instruction & MD
+        (self.tmp_dir / ".env").write_text("OUTPUT_LANG=zh\n", encoding="utf-8")
+        fake_zh = _FakeLlmClient(self.config, [f_en, rt_en])
+        res_zh = curate_ticker(self.config, "MU", llm_client=fake_zh, enable_fast_triage=False)
+        md_zh = Path(res_zh["knowledge_md_path"]).read_text(encoding="utf-8")
+        self.assertIn("# 定性知识档案：MU", md_zh)
+        self.assertIn("## 4. 下行风险与证伪红线", md_zh)
+        for sp in fake_zh.system_prompts:
+            self.assertIn("Simplified Chinese", sp)
+            self.assertIn("verbatim", sp.lower())
 
 
 if __name__ == "__main__":

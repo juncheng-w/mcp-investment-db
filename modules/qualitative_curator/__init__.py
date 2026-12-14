@@ -20,6 +20,13 @@ from .llm_client import (
     observe_llm_stream_progress,
     summarize_llm_responses,
 )
+from .locale import (
+    get_archetype_prompt_guidance,
+    narrative_language_instruction,
+    normalize_output_lang,
+    resolve_output_lang,
+    resolve_timezone,
+)
 from .pricing import (
     calculate_usage_cost,
     record_cost_ledger_entry,
@@ -35,10 +42,15 @@ __all__ = [
     "calculate_usage_cost",
     "curate_ticker",
     "curate_tickers",
+    "get_archetype_prompt_guidance",
     "merge_append_only_knowledge",
+    "narrative_language_instruction",
+    "normalize_output_lang",
     "observe_llm_responses",
     "observe_llm_stream_progress",
     "record_cost_ledger_entry",
+    "resolve_output_lang",
+    "resolve_timezone",
     "summarize_cost_ledger",
     "summarize_llm_responses",
     "validate_knowledge_schema",

@@ -49,7 +49,7 @@ class _FakeTrackerLlm:
         *,
         max_tokens: int = 4096,
     ) -> tuple[dict[str, Any], LlmResponse]:
-        self.calls.append({"tier": tier, "user_prompt": user_prompt})
+        self.calls.append({"tier": tier, "system_prompt": system_prompt, "user_prompt": user_prompt})
         payload = json.loads(user_prompt)
 
         if tier == "triage" and "pending_events" in payload:
@@ -364,8 +364,11 @@ class DynamicTrackerTests(unittest.TestCase):
         # 动态 CHALLENGES 事件同样触发 Theme:Hyperscaler_AI_CapEx 传导给 MU！
         self.assertEqual(res1["theme_ripples_count"], 1)
         report1 = Path(res1["obsidian_tracker_md"]).read_text(encoding="utf-8")
-        self.assertIn("预算门控提示", report1)
+        self.assertIn("Budget Gate Notice", report1)
         self.assertIn("Theme:Hyperscaler_AI_CapEx", report1)
+        for c in llm1.calls:
+            for slang in ("铁律", "撞针", "活假设包", "虚惊一场"):
+                self.assertNotIn(slang, c["system_prompt"])
 
         # 2) 无新事件二次重跑：0 Token 完全静默！
         llm2 = _FakeTrackerLlm()
@@ -412,6 +415,32 @@ class DynamicTrackerTests(unittest.TestCase):
         # 验证事件收件箱状态已更新为 triaged
         inbox = load_event_inbox(self.config, "ORCL")
         self.assertTrue(all(r["status"] in ("triaged", "filtered_noise") for r in inbox))
+
+        # 4) 验证 output_lang="zh" 在中文报告与提示词中正常工作且无个人口语暗语
+        ingest_manual_event(
+            self.config,
+            "ORCL",
+            title="Cloud CapEx Pressure Continues",
+            summary="Follow-up spending slowdown.",
+            source="mcp",
+            published_at="2026-12-13T08:00:00Z",
+        )
+        llm_zh = _FakeTrackerLlm()
+        res_zh = run_tracking_cycle(
+            self.config,
+            ["ORCL"],
+            refresh_market=False,
+            refresh_sec=False,
+            refresh_rss=False,
+            with_ai=True,
+            output_lang="zh",
+            llm_client=llm_zh,  # type: ignore[arg-type]
+            as_of_date=date(2026, 12, 13),
+        )
+        self.assertIn("Simplified Chinese", llm_zh.calls[0]["system_prompt"])
+        report_zh = Path(res_zh["obsidian_tracker_md"]).read_text(encoding="utf-8")
+        self.assertIn("动态市场跟踪与假设验证简报", report_zh)
+        self.assertNotIn("撞针", report_zh)
 
 
 if __name__ == "__main__":

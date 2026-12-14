@@ -25,6 +25,7 @@ from modules.core_store.logging_utils import utc_now_iso
 from modules.market_ingestor import ingest_market_ticker
 from modules.metrics_engine import compute_ticker_metrics
 from modules.qualitative_curator.llm_client import LlmClient
+from modules.qualitative_curator.locale import normalize_output_lang, resolve_output_lang
 from modules.sec_ingestor import ingest_ticker
 
 from .detector import (
@@ -47,17 +48,30 @@ from .triage import triage_pending_events_for_ticker
 ProgressCallback = Callable[[str, str], None]
 RssFetcher = Callable[[str], list[dict[str, Any]]]
 
-_TIER_BADGE = {
+_TIER_BADGE_ZH = {
     "core": "⭐ core（核心持仓）",
-    "strike_zone": "🎯 strike_zone（击球区）",
+    "strike_zone": "🎯 strike_zone（估值阈值区）",
     "watchlist": "👀 watchlist（观察池）",
 }
 
-_IMPACT_BADGE = {
+_TIER_BADGE_EN = {
+    "core": "core",
+    "strike_zone": "strike_zone",
+    "watchlist": "watchlist",
+}
+
+_IMPACT_BADGE_ZH = {
     "KILL_TRIGGERED": "🔴 已触及红线 (KILL_TRIGGERED)",
     "THESIS_IMPAIRED": "🟠 假设实质受损 (THESIS_IMPAIRED)",
     "MONITOR": "🟡 持续观察 (MONITOR)",
-    "FALSE_ALARM": "🟢 虚惊一场 (FALSE_ALARM)",
+    "FALSE_ALARM": "🟢 误报/噪音 (FALSE_ALARM)",
+}
+
+_IMPACT_BADGE_EN = {
+    "KILL_TRIGGERED": "KILL_TRIGGERED",
+    "THESIS_IMPAIRED": "THESIS_IMPAIRED",
+    "MONITOR": "MONITOR",
+    "FALSE_ALARM": "FALSE_ALARM",
 }
 
 
@@ -110,8 +124,10 @@ def render_tracking_report_markdown(
     ripples: list[dict[str, Any]],
     refresh_issues: list[dict[str, str]],
     llm_usage: dict[str, Any],
+    output_lang: str = "en",
 ) -> str:
-    """渲染高信噪比动态跟踪简报（兼容 Obsidian 双链跳转与每日巡检审计）。"""
+    """Render dynamic market tracking & thesis triage report in Markdown (en/zh)."""
+    lang = normalize_output_lang(output_lang)
     challenged_tickers = [
         t for t, tr in event_triage_by_ticker.items() if tr.get("challenges")
     ]
@@ -129,28 +145,140 @@ def render_tracking_report_markdown(
     total_triaged = sum(
         int(tr.get("triaged_count") or 0) for tr in event_triage_by_ticker.values()
     )
+    delta_by_t = {r["ticker"]: r for r in delta_results}
 
+    if lang == "zh":
+        lines = [
+            "# 动态市场跟踪与假设验证简报（Dynamic Tracker）",
+            "",
+            f"- **巡检时间**：`{generated_at}` | **导航**：[[README|Vault 首页]] · [[05_briefings/delta_monitor_latest|财务异动基线]] · [[03_curated_kb/evidence_links_readable|全局双链总索引]]",
+            f"- **总体状态**：{'⚠️ 检出实质异动或假设挑战信号，请重点复核下方高亮条目' if any_alert else '✅ 跟踪池平稳（无实质财务跳变，无新事件冲击既有投资假设）'}",
+            f"- **漏斗降噪统计**：新入有效事件 `{total_new_pending}` 条 · 0 Token 拦截噪音标题 `{total_noise_filtered}` 条 · 批量事件初筛 `{total_triaged}` 条",
+            f"- **本次 LLM 消耗**：共 `{llm_usage['total_calls']}` 次调用（输入 `{llm_usage['total_prompt_tokens']}` / 输出 `{llm_usage['total_completion_tokens']}` Token）",
+        ]
+        if llm_usage.get("by_tier"):
+            tier_parts = [
+                f"`{k}`: {v['calls']}次 ({', '.join(v['models'])})"
+                for k, v in llm_usage["by_tier"].items()
+            ]
+            lines.append(f"- **分层模型明细**：{' | '.join(tier_parts)}")
+        lines.extend(["", "---", "", "## 1. 跟踪池总览看板", ""])
+        lines.append(
+            "| 标的 | 优先级 | 财务/公告异动 | 新增事件 (滤噪) | 事件初筛 (挑战/印证/无关) | 高阶复核 | 导航 |"
+        )
+        lines.append("| :--- | :---: | :---: | :---: | :---: | :---: | :--- |")
+
+        for t in tickers:
+            pol = policy_by_ticker[t]
+            dr = delta_by_t[t]
+            rs = rss_stats_by_ticker.get(t) or {}
+            tr = event_triage_by_ticker.get(t) or {}
+            ke = kill_eval_by_ticker.get(t) or {}
+            vc = tr.get("verdict_counts") or {}
+            esc_flag = bool(tr.get("escalated") or ke.get("escalated"))
+            esc_txt = "🔥 已升级" if esc_flag else ("⛔ 门控拦截" if tr.get("challenges") else "—")
+            lines.append(
+                f"| **[[04_owner_notes/{t}|{t}]]** | `{pol.get('tier', 'watchlist')}` | "
+                f"`{dr['max_severity']}` ({dr['material_signals_count']}) | "
+                f"{rs.get('added_pending_count', 0)} ({rs.get('filtered_noise_count', 0)}) | "
+                f"**{vc.get('CHALLENGES', 0)}** / {vc.get('REINFORCES', 0)} / {vc.get('NO_IMPACT', 0)} | "
+                f"{esc_txt} | [[03_curated_kb/{t}/knowledge_readable|档案]] · [[03_curated_kb/{t}/backlinks|双链]] |"
+            )
+
+        lines.extend(["", "---", "", "## 2. 跨公司 Theme 枢纽传导预警（ADR-010）"])
+        if not ripples:
+            lines.append("- 本次巡检未触发跨公司主题传导预警。")
+        else:
+            for rp in ripples:
+                lines.append(
+                    f"- **⚠️ [[04_owner_notes/{rp['trigger_ticker']}|{rp['trigger_ticker']}]]**（`{rp['trigger_severity']}`：{rp['trigger_summary']}）  \n"
+                    f"  ↳ 经由中继枢纽 [[03_curated_kb/evidence_links_readable#{rp['via_theme']}|{rp['via_theme']}]] "
+                    f"波及 **[[04_owner_notes/{rp['affected_ticker']}|{rp['affected_ticker']}]]**（`{rp['affected_relation']}`）"
+                )
+
+        lines.extend(["", "---", "", "## 3. 重点异动与假设验证详情"])
+        highlighted = 0
+        for t in tickers:
+            dr = delta_by_t[t]
+            tr = event_triage_by_ticker.get(t) or {}
+            ke = kill_eval_by_ticker.get(t) or {}
+            challenges = tr.get("challenges") or []
+            reinforces = tr.get("reinforces") or []
+            if not dr["has_material_delta"] and not challenges and not reinforces:
+                continue
+            highlighted += 1
+            pol = policy_by_ticker[t]
+            lines.append(f"### [[04_owner_notes/{t}|{t}]] — {_TIER_BADGE_ZH.get(pol['tier'], pol['tier'])}")
+            if dr["signals"]:
+                lines.append("- **财务/公告增量信号**：")
+                for s in dr["signals"]:
+                    lines.append(f"  - `[{s['severity']}]` **{s['title']}**：{s['detail']}")
+            if ke and ke.get("evaluations"):
+                mode_txt = "Triage → Auditor 复核" if ke.get("escalated") else "Triage 轻量初筛"
+                lines.append(f"- **证伪红线核查（{mode_txt} · `{ke.get('model')}`）**：{ke.get('overall_risk_note')}")
+                for chk in ke["evaluations"]:
+                    lines.append(f"  - `{chk['status']}` **{chk['metric_or_event']}**：{chk['evidence_note']}")
+            if challenges:
+                lines.append(f"- **⚠️ 动态事件挑战既定假设（共 {len(challenges)} 条 CHALLENGES）**：")
+                for c in challenges:
+                    cres = c.get("triage_result") or {}
+                    lines.append(
+                        f"  - `[{cres.get('severity', 'WATCH')}]` **{c.get('title')}**（`{c.get('source')}` · `{str(c.get('published_at') or '')[:10]}`）  \n"
+                        f"    命中准则/假设：`{cres.get('matched_criterion') or '通用基本面风险'}` — {cres.get('rationale')}"
+                    )
+                aud = tr.get("auditor_verdict")
+                if aud:
+                    lines.append(
+                        f"- **🔥 高阶 Auditor 局部裁决（`{aud.get('model')}`）**："
+                        f"{_IMPACT_BADGE_ZH.get(aud.get('thesis_impact_level', ''), aud.get('thesis_impact_level', ''))}  \n"
+                        f"  {aud.get('summary')}  \n"
+                        f"  建议下一步核查：{aud.get('suggested_next_check')}"
+                    )
+                else:
+                    lines.append(
+                        f"- **💰 预算门控提示**：未自动调用高阶 Auditor（原因：{tr.get('escalation_gate_reason')}）。"
+                        f"若需深入分析，可将 `{t}` 调整为 `core` 或通过 MCP 手动请求复核。"
+                    )
+            if reinforces:
+                lines.append(f"- **✅ 印证既有假设事件（共 {len(reinforces)} 条 REINFORCES）**：")
+                for rf in reinforces:
+                    rres = rf.get("triage_result") or {}
+                    lines.append(f"  - **{rf.get('title')}**：{rres.get('rationale')}")
+            lines.append("")
+
+        if highlighted == 0:
+            lines.append("- 本次巡检全部标的均无实质财务跳变与假设挑战事件。")
+            lines.append("")
+
+        if refresh_issues:
+            lines.extend(["---", "", "## 4. 数据刷新异常记录（显式告警，绝不静默跳过）"])
+            for iss in refresh_issues:
+                lines.append(f"- **`{iss['ticker']}` ({iss['stage']})**：{iss['reason']}")
+            lines.append("")
+
+        return "\n".join(lines)
+
+    # --- Default English Institutional Report ---
     lines = [
-        "# 动态市场跟踪与假设撞针简报（Dynamic Tracker）",
+        "# Dynamic Market Tracking & Thesis Triage Report",
         "",
-        f"- **巡检时间**：`{generated_at}` | **导航**：[[README|Vault 首页]] · [[05_briefings/delta_monitor_latest|财务异动基线]] · [[03_curated_kb/evidence_links_readable|全局双链总索引]]",
-        f"- **总体状态**：{'⚠️ 检出实质异动或假设挑战信号，请重点复核下方高亮条目' if any_alert else '✅ 跟踪池平稳（无实质财务跳变，无新事件冲击既有投资假设）'}",
-        f"- **漏斗降噪统计**：新入有效事件 `{total_new_pending}` 条 · 0 Token 拦截噪音标题 `{total_noise_filtered}` 条 · 批量撞针 `{total_triaged}` 条",
-        f"- **本次 LLM 消耗**：共 `{llm_usage['total_calls']}` 次调用（输入 `{llm_usage['total_prompt_tokens']}` / 输出 `{llm_usage['total_completion_tokens']}` Token）",
+        f"- **Checked At**: `{generated_at}` | **Links**: [[README|Vault Home]] · [[05_briefings/delta_monitor_latest|Delta Baseline]] · [[03_curated_kb/evidence_links_readable|Evidence Graph Index]]",
+        f"- **Overall Status**: {'[ALERT] Material fundamental deltas or thesis-challenging events detected; review items below' if any_alert else '[OK] Watchlist stable (no material financial deltas or thesis challenges)'}",
+        f"- **Event Funnel**: `{total_new_pending}` new events queued · `{total_noise_filtered}` noise headlines filtered (0 tokens) · `{total_triaged}` events triaged",
+        f"- **LLM Usage**: `{llm_usage['total_calls']}` calls (`{llm_usage['total_prompt_tokens']}` prompt / `{llm_usage['total_completion_tokens']}` completion tokens)",
     ]
     if llm_usage.get("by_tier"):
         tier_parts = [
-            f"`{k}`: {v['calls']}次 ({', '.join(v['models'])})"
+            f"`{k}`: {v['calls']} calls ({', '.join(v['models'])})"
             for k, v in llm_usage["by_tier"].items()
         ]
-        lines.append(f"- **分层模型明细**：{' | '.join(tier_parts)}")
-    lines.extend(["", "---", "", "## 1. 跟踪池总览看板", ""])
+        lines.append(f"- **Model Tiers**: {' | '.join(tier_parts)}")
+    lines.extend(["", "---", "", "## 1. Tracking Overview Matrix", ""])
     lines.append(
-        "| 标的 | 优先级 | 财务/公告异动 | 新增事件 (滤噪) | 撞针结果 (挑战/印证/无关) | 高阶复核 | 导航 |"
+        "| Ticker | Tier | Delta Severity | New Events (Filtered) | Triage (Challenges / Reinforces / No Impact) | Escalation | Links |"
     )
     lines.append("| :--- | :---: | :---: | :---: | :---: | :---: | :--- |")
 
-    delta_by_t = {r["ticker"]: r for r in delta_results}
     for t in tickers:
         pol = policy_by_ticker[t]
         dr = delta_by_t[t]
@@ -159,27 +287,27 @@ def render_tracking_report_markdown(
         ke = kill_eval_by_ticker.get(t) or {}
         vc = tr.get("verdict_counts") or {}
         esc_flag = bool(tr.get("escalated") or ke.get("escalated"))
-        esc_txt = "🔥 已升级" if esc_flag else ("⛔ 门控拦截" if tr.get("challenges") else "—")
+        esc_txt = "Escalated" if esc_flag else ("Gated" if tr.get("challenges") else "—")
         lines.append(
             f"| **[[04_owner_notes/{t}|{t}]]** | `{pol.get('tier', 'watchlist')}` | "
             f"`{dr['max_severity']}` ({dr['material_signals_count']}) | "
             f"{rs.get('added_pending_count', 0)} ({rs.get('filtered_noise_count', 0)}) | "
             f"**{vc.get('CHALLENGES', 0)}** / {vc.get('REINFORCES', 0)} / {vc.get('NO_IMPACT', 0)} | "
-            f"{esc_txt} | [[03_curated_kb/{t}/knowledge_readable|档案]] · [[03_curated_kb/{t}/backlinks|双链]] |"
+            f"{esc_txt} | [[03_curated_kb/{t}/knowledge_readable|Qualitative]] · [[03_curated_kb/{t}/backlinks|Backlinks]] |"
         )
 
-    lines.extend(["", "---", "", "## 2. 跨公司 Theme 枢纽传导预警（ADR-010）"])
+    lines.extend(["", "---", "", "## 2. Cross-Company Theme Propagation Alerts"])
     if not ripples:
-        lines.append("- 本次巡检未触发跨公司主题传导预警。")
+        lines.append("- No cross-company theme propagation alerts triggered.")
     else:
         for rp in ripples:
             lines.append(
-                f"- **⚠️ [[04_owner_notes/{rp['trigger_ticker']}|{rp['trigger_ticker']}]]**（`{rp['trigger_severity']}`：{rp['trigger_summary']}）  \n"
-                f"  ↳ 经由中继枢纽 [[03_curated_kb/evidence_links_readable#{rp['via_theme']}|{rp['via_theme']}]] "
-                f"波及 **[[04_owner_notes/{rp['affected_ticker']}|{rp['affected_ticker']}]]**（`{rp['affected_relation']}`）"
+                f"- **[ALERT] [[04_owner_notes/{rp['trigger_ticker']}|{rp['trigger_ticker']}]]** (`{rp['trigger_severity']}`: {rp['trigger_summary']})  \n"
+                f"  -> Via hub [[03_curated_kb/evidence_links_readable#{rp['via_theme']}|{rp['via_theme']}]] "
+                f"affecting **[[04_owner_notes/{rp['affected_ticker']}|{rp['affected_ticker']}]]** (`{rp['affected_relation']}`)"
             )
 
-    lines.extend(["", "---", "", "## 3. 重点异动与假设撞针详情"])
+    lines.extend(["", "---", "", "## 3. Material Deltas & Event Triage Details"])
     highlighted = 0
     for t in tickers:
         dr = delta_by_t[t]
@@ -191,54 +319,52 @@ def render_tracking_report_markdown(
             continue
         highlighted += 1
         pol = policy_by_ticker[t]
-        lines.append(f"### [[04_owner_notes/{t}|{t}]] — {_TIER_BADGE.get(pol['tier'], pol['tier'])}")
+        lines.append(f"### [[04_owner_notes/{t}|{t}]] — `{_TIER_BADGE_EN.get(pol['tier'], pol['tier'])}`")
         if dr["signals"]:
-            lines.append("- **财务/公告增量信号**：")
+            lines.append("- **Financial & Filing Delta Signals**:")
             for s in dr["signals"]:
-                lines.append(f"  - `[{s['severity']}]` **{s['title']}**：{s['detail']}")
+                lines.append(f"  - `[{s['severity']}]` **{s['title']}**: {s['detail']}")
         if ke and ke.get("evaluations"):
-            mode_txt = "Triage → Auditor 复核" if ke.get("escalated") else "Triage 轻量初筛"
-            lines.append(f"- **证伪红线核查（{mode_txt} · `{ke.get('model')}`）**：{ke.get('overall_risk_note')}")
+            mode_txt = "Triage -> Auditor Escalation" if ke.get("escalated") else "Triage Check"
+            lines.append(f"- **Kill-Criteria Check ({mode_txt} · `{ke.get('model')}`)**: {ke.get('overall_risk_note')}")
             for chk in ke["evaluations"]:
-                lines.append(f"  - `{chk['status']}` **{chk['metric_or_event']}**：{chk['evidence_note']}")
+                lines.append(f"  - `{chk['status']}` **{chk['metric_or_event']}**: {chk['evidence_note']}")
         if challenges:
-            lines.append(f"- **⚠️ 动态事件撞击既定假设（共 {len(challenges)} 条 CHALLENGES）**：")
+            lines.append(f"- **Thesis-Challenging Events ({len(challenges)} CHALLENGES)**:")
             for c in challenges:
                 cres = c.get("triage_result") or {}
                 lines.append(
-                    f"  - `[{cres.get('severity', 'WATCH')}]` **{c.get('title')}**（`{c.get('source')}` · `{str(c.get('published_at') or '')[:10]}`）  \n"
-                    f"    命中红线/假设：`{cres.get('matched_criterion') or '通用基本面风险'}` — {cres.get('rationale')}"
+                    f"  - `[{cres.get('severity', 'WATCH')}]` **{c.get('title')}** (`{c.get('source')}` · `{str(c.get('published_at') or '')[:10]}`)  \n"
+                    f"    Matched criterion: `{cres.get('matched_criterion') or 'General fundamental risk'}` — {cres.get('rationale')}"
                 )
             aud = tr.get("auditor_verdict")
             if aud:
                 lines.append(
-                    f"- **🔥 高阶 Auditor 局部裁决（`{aud.get('model')}`）**："
-                    f"{_IMPACT_BADGE.get(aud.get('thesis_impact_level', ''), aud.get('thesis_impact_level', ''))}  \n"
+                    f"- **Escalated Auditor Assessment (`{aud.get('model')}`)**: "
+                    f"`{_IMPACT_BADGE_EN.get(aud.get('thesis_impact_level', ''), aud.get('thesis_impact_level', ''))}`  \n"
                     f"  {aud.get('summary')}  \n"
-                    f"  建议下一步核查：{aud.get('suggested_next_check')}"
+                    f"  Suggested next check: {aud.get('suggested_next_check')}"
                 )
             else:
                 lines.append(
-                    f"- **💰 预算门控提示**：未自动调用高阶 Auditor（原因：{tr.get('escalation_gate_reason')}）。"
-                    f"若你认为该信号重要，可将 `{t}` 升为 `core` 或通过外部战略 AI 点名深挖。"
+                    f"- **Budget Gate Notice**: Escalated auditor skipped ({tr.get('escalation_gate_reason')}). "
+                    f"Promote `{t}` to `core` or review manually via MCP if material."
                 )
         if reinforces:
-            lines.append(f"- **✅ 印证既有假设事件（共 {len(reinforces)} 条 REINFORCES）**：")
+            lines.append(f"- **Thesis-Reinforcing Events ({len(reinforces)} REINFORCES)**:")
             for rf in reinforces:
                 rres = rf.get("triage_result") or {}
-                lines.append(
-                    f"  - **{rf.get('title')}**：{rres.get('rationale')}"
-                )
+                lines.append(f"  - **{rf.get('title')}**: {rres.get('rationale')}")
         lines.append("")
 
     if highlighted == 0:
-        lines.append("- 本次巡检全部标的均无实质财务跳变与假设挑战事件。")
+        lines.append("- No material financial deltas or thesis-challenging events detected.")
         lines.append("")
 
     if refresh_issues:
-        lines.extend(["---", "", "## 4. 数据刷新异常记录（显式告警，绝不静默跳过）"])
+        lines.extend(["---", "", "## 4. Data Refresh Errors (Explicitly Logged)"])
         for iss in refresh_issues:
-            lines.append(f"- **`{iss['ticker']}` ({iss['stage']})**：{iss['reason']}")
+            lines.append(f"- **`{iss['ticker']}` ({iss['stage']})**: {iss['reason']}")
         lines.append("")
 
     return "\n".join(lines)
@@ -258,6 +384,7 @@ def run_tracking_cycle(
     llm_client: LlmClient | None = None,
     rss_fetcher: RssFetcher | None = None,
     as_of_date: date | None = None,
+    output_lang: str | None = None,
     progress_cb: ProgressCallback | None = None,
 ) -> dict[str, Any]:
     """
@@ -265,10 +392,11 @@ def run_tracking_cycle(
       1. 同步 tracking_policy.json（新公司默认 watchlist，零高阶模型自动开销）；
       2. 按需串行增量刷新 SEC / 行情 / 免费 Yahoo RSS（0 Token 噪音过滤 + 哈希去重入箱）；
       3. 运行确定性财务/公告 Diff；
-      4. 按需运行轻量 Triage（flash-lite）批量撞针，仅对通过预算门控（core/击球区）的 CHALLENGES 升级 Auditor 局部裁决；
+      4. 按需运行轻量 Triage（flash-lite）批量初筛，仅对通过预算门控（core/阈值区）的 CHALLENGES 升级 Auditor 局部裁决；
       5. 合并财务异动与事件挑战沿 Theme 枢纽跨公司传导，输出隔离报告并同步 Obsidian 视图。
     """
     logger = get_logger("delta_monitor")
+    resolved_lang = resolve_output_lang(config, explicit=output_lang)
     init_workspace(config)
 
     sync_res = sync_policy_with_db_companies(config)
@@ -373,7 +501,7 @@ def run_tracking_cycle(
                 pol = policy_by_ticker[t]
                 bundle = bundles_by_ticker[t]
 
-                # 3A. 事件收件箱批量撞针（无 pending 事件时 0 Token 跳过）
+                # 3A. 事件收件箱批量初筛（无 pending 事件时 0 Token 跳过）
                 tr_res = triage_pending_events_for_ticker(
                     config,
                     active_llm,
@@ -382,6 +510,7 @@ def run_tracking_cycle(
                     policy_entry=pol,
                     max_batch_size=max_events_per_ticker,
                     force_no_escalate=force_no_escalate,
+                    output_lang=resolved_lang,
                 )
                 event_triage_by_ticker[t] = tr_res
                 usage_chunks.append(tr_res.get("llm_usage") or {})
@@ -394,7 +523,7 @@ def run_tracking_cycle(
                         req_creds = ["LLM_TRIAGE", "LLM_AUDITOR"] if do_esc else ["LLM_TRIAGE"]
                         config.require_credentials(req_creds)
                         active_llm = LlmClient(config)
-                    emit("kill_check", f"调用 Triage 核查 {t} 财务异动红线 (allow_escalate={do_esc})")
+                    emit("kill_check", f"Checking kill criteria for {t} (allow_escalate={do_esc})")
                     ke_res = evaluate_kill_criteria_with_llm(
                         active_llm,
                         ticker=t,
@@ -402,6 +531,7 @@ def run_tracking_cycle(
                         delta_result=dr,
                         knowledge=bundle.get("knowledge"),
                         escalate_on_alert=do_esc,
+                        output_lang=resolved_lang,
                     )
                     kill_eval_by_ticker[t] = ke_res
                     usage_chunks.append(ke_res.get("llm_usage") or {})
@@ -456,6 +586,7 @@ def run_tracking_cycle(
             ripples=ripples,
             refresh_issues=refresh_issues,
             llm_usage=llm_usage,
+            output_lang=resolved_lang,
         )
 
         run_dir = create_run_dir(config, "dynamic_tracker")
@@ -477,6 +608,7 @@ def run_tracking_cycle(
         data_payload = {
             "schema_version": "1.0.0",
             "generated_at": generated_at,
+            "output_lang": resolved_lang,
             "tickers": norm_tickers,
             "policy_sync_added": sync_res["added_tickers"],
             "policy_by_ticker": policy_by_ticker,

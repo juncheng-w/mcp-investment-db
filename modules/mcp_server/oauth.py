@@ -116,13 +116,13 @@ class OAuthManager:
     def register_client(self, payload: dict[str, Any]) -> dict[str, Any]:
         """RFC 7591 动态客户端注册（无静态 Client ID 时由客户端自动调用）。"""
         if not self.config.oauth_enabled:
-            raise OAuthError("invalid_request", "服务器未启用 OAuth（未配置 MCP_OWNER_PASSWORD）", 403)
+            raise OAuthError("invalid_request", "OAuth is not enabled on this server (MCP_OWNER_PASSWORD not set)", 403)
         redirect_uris = payload.get("redirect_uris")
         if not isinstance(redirect_uris, list) or not redirect_uris:
-            raise OAuthError("invalid_redirect_uri", "redirect_uris 必须是非空 URL 列表")
+            raise OAuthError("invalid_redirect_uri", "redirect_uris must be a non-empty list of URLs")
         for u in redirect_uris:
             if not isinstance(u, str) or not _is_safe_redirect_uri(u):
-                raise OAuthError("invalid_redirect_uri", f"不支持的 redirect_uri: {u!r}")
+                raise OAuthError("invalid_redirect_uri", f"Unsupported redirect_uri: {u!r}")
 
         client_id = "dyn_" + secrets.token_urlsafe(16)
         auth_method = str(payload.get("token_endpoint_auth_method") or "client_secret_post")
@@ -186,13 +186,13 @@ class OAuthManager:
         redirect_uri = params.get("redirect_uri", "")
         client = self._resolve_client(client_id)
         if not self.config.oauth_enabled:
-            raise OAuthError("access_denied", "服务器未配置 MCP_OWNER_PASSWORD，OAuth 未启用", 403)
+            raise OAuthError("access_denied", "OAuth is not enabled (MCP_OWNER_PASSWORD not set)", 403)
         if client is None:
-            raise OAuthError("invalid_client", f"未识别的 client_id: {client_id}")
+            raise OAuthError("invalid_client", f"Unrecognized client_id: {client_id}")
         if not redirect_uri or not _is_safe_redirect_uri(redirect_uri):
-            raise OAuthError("invalid_redirect_uri", "redirect_uri 缺失或不安全")
+            raise OAuthError("invalid_redirect_uri", "Missing or unsafe redirect_uri")
         if client.get("redirect_uris") is not None and redirect_uri not in client["redirect_uris"]:
-            raise OAuthError("invalid_redirect_uri", "redirect_uri 与注册记录不匹配")
+            raise OAuthError("invalid_redirect_uri", "redirect_uri does not match registered client")
 
         hidden_inputs = "\n".join(
             f'<input type="hidden" name="{html.escape(k)}" value="{html.escape(v)}" />'
@@ -203,11 +203,11 @@ class OAuthManager:
             f'<div class="err">{html.escape(error_msg)}</div>' if error_msg else ""
         )
         return f"""<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>授权接入私有投研数据库 (MCP)</title>
+  <title>Authorize MCP Access — US Equity Research DB</title>
   <style>
     body {{ font-family: system-ui, -apple-system, sans-serif; background:#0f172a; color:#e2e8f0; display:flex; align-items:center; justify-content:center; min-height:100vh; margin:0; }}
     .card {{ background:#1e293b; border:1px solid #334155; border-radius:12px; padding:28px; width:100%; max-width:420px; box-shadow:0 12px 32px rgba(0,0,0,.45); }}
@@ -222,18 +222,18 @@ class OAuthManager:
 </head>
 <body>
   <div class="card">
-    <h1>授权外部 AI 接入私有投研数据库</h1>
+    <h1>Authorize MCP Client Access</h1>
     <div class="meta">
-      <div><strong>请求客户端：</strong>{html.escape(str(client.get('client_name')))} (<code>{html.escape(client_id)}</code>)</div>
-      <div><strong>回调地址：</strong><code>{html.escape(redirect_uri)}</code></div>
-      <div><strong>权限范围：</strong><code>{html.escape(params.get('scope') or 'mcp:read mcp:write')}</code></div>
+      <div><strong>Client:</strong> {html.escape(str(client.get('client_name')))} (<code>{html.escape(client_id)}</code>)</div>
+      <div><strong>Redirect URI:</strong> <code>{html.escape(redirect_uri)}</code></div>
+      <div><strong>Scope:</strong> <code>{html.escape(params.get('scope') or 'mcp:read mcp:write')}</code></div>
     </div>
     {err_html}
     <form method="post" action="/oauth/authorize">
       {hidden_inputs}
-      <label for="owner_password">请输入 Owner 访问密码（.env 中的 MCP_OWNER_PASSWORD）</label>
+      <label for="owner_password">Owner Password (MCP_OWNER_PASSWORD from .env)</label>
       <input id="owner_password" name="owner_password" type="password" required autofocus />
-      <button type="submit">确认授权连接</button>
+      <button type="submit">Approve Connection</button>
     </form>
   </div>
 </body>
@@ -242,26 +242,26 @@ class OAuthManager:
     def handle_authorize_submit(self, form: dict[str, str]) -> str:
         """验证 Owner 密码并签发一次性授权码，返回重定向 URL。"""
         if not self.config.oauth_enabled or not self.config.owner_password:
-            raise OAuthError("access_denied", "OAuth 未启用", 403)
+            raise OAuthError("access_denied", "OAuth is not enabled", 403)
         client_id = form.get("client_id", "")
         redirect_uri = form.get("redirect_uri", "")
         client = self._resolve_client(client_id)
         if client is None:
-            raise OAuthError("invalid_client", "未识别的 client_id")
+            raise OAuthError("invalid_client", "Unrecognized client_id")
         if not redirect_uri or not _is_safe_redirect_uri(redirect_uri):
-            raise OAuthError("invalid_redirect_uri", "redirect_uri 不合法")
+            raise OAuthError("invalid_redirect_uri", "Invalid redirect_uri")
         if client.get("redirect_uris") is not None and redirect_uri not in client["redirect_uris"]:
-            raise OAuthError("invalid_redirect_uri", "redirect_uri 与注册记录不匹配")
+            raise OAuthError("invalid_redirect_uri", "redirect_uri does not match registered client")
 
         submitted_pw = form.get("owner_password", "")
         if not hmac.compare_digest(submitted_pw, self.config.owner_password):
             time.sleep(0.4)  # 温和延迟，防止暴力猜解
-            raise OAuthError("invalid_password", "Owner 访问密码错误，请重试", 401)
+            raise OAuthError("invalid_password", "Invalid owner password, please try again", 401)
 
         code_challenge = form.get("code_challenge", "")
         code_method = form.get("code_challenge_method", "")
         if code_challenge and code_method != "S256":
-            raise OAuthError("invalid_request", "仅支持 PKCE S256")
+            raise OAuthError("invalid_request", "Only PKCE S256 is supported")
 
         code = "ac_" + secrets.token_urlsafe(24)
         with self._lock:
@@ -292,15 +292,15 @@ class OAuthManager:
 
         client = self._resolve_client(client_id)
         if client is None:
-            raise OAuthError("invalid_client", "未知 client_id", 401)
+            raise OAuthError("invalid_client", "Unknown client_id", 401)
 
         # 若客户端配置了密钥，必须通过校验
         if client.get("is_static"):
             if not client_secret or not hmac.compare_digest(client_secret, client["static_secret"]):
-                raise OAuthError("invalid_client", "OAuth 客户端密钥错误", 401)
+                raise OAuthError("invalid_client", "Invalid OAuth client secret", 401)
         elif client.get("client_secret_hash"):
             if not client_secret or not hmac.compare_digest(_sha256_hex(client_secret), client["client_secret_hash"]):
-                raise OAuthError("invalid_client", "动态客户端密钥错误", 401)
+                raise OAuthError("invalid_client", "Invalid dynamic client secret", 401)
 
         if grant_type == "authorization_code":
             code = form.get("code", "")
@@ -309,14 +309,14 @@ class OAuthManager:
             with self._lock:
                 rec = self._auth_codes.pop(code, None)
             if rec is None or rec["expires_at"] < time.time():
-                raise OAuthError("invalid_grant", "授权码无效或已过期")
+                raise OAuthError("invalid_grant", "Authorization code is invalid or expired")
             if rec["client_id"] != client_id:
-                raise OAuthError("invalid_grant", "client_id 与授权码不匹配")
+                raise OAuthError("invalid_grant", "client_id does not match authorization code")
             if rec["redirect_uri"] != redirect_uri:
-                raise OAuthError("invalid_grant", "redirect_uri 与授权请求不一致")
+                raise OAuthError("invalid_grant", "redirect_uri does not match authorization request")
             if rec.get("code_challenge"):
                 if not code_verifier or not hmac.compare_digest(_pkce_s256(code_verifier), rec["code_challenge"]):
-                    raise OAuthError("invalid_grant", "PKCE code_verifier 校验失败")
+                    raise OAuthError("invalid_grant", "PKCE code_verifier verification failed")
             scope = rec["scope"]
         elif grant_type == "refresh_token":
             rt = form.get("refresh_token", "")
@@ -324,10 +324,10 @@ class OAuthManager:
             with self._lock:
                 rt_rec = self._store["refresh_tokens"].get(rt_hash)
                 if rt_rec is None or rt_rec["expires_at"] < time.time() or rt_rec["client_id"] != client_id:
-                    raise OAuthError("invalid_grant", "refresh_token 无效或已过期")
+                    raise OAuthError("invalid_grant", "refresh_token is invalid or expired")
                 scope = rt_rec.get("scope") or "mcp:read mcp:write"
         else:
-            raise OAuthError("unsupported_grant_type", f"不支持的 grant_type: {grant_type}")
+            raise OAuthError("unsupported_grant_type", f"Unsupported grant_type: {grant_type}")
 
         access_token = "mcp_at_" + secrets.token_urlsafe(32)
         refresh_token = "mcp_rt_" + secrets.token_urlsafe(32)

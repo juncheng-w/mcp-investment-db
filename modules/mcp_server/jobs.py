@@ -21,6 +21,7 @@ from modules.qualitative_curator.llm_client import (
     observe_llm_stream_progress,
     summarize_llm_responses,
 )
+from modules.qualitative_curator.locale import resolve_timezone
 from modules.qualitative_curator.pricing import (
     calculate_usage_cost,
     record_cost_ledger_entry,
@@ -109,15 +110,15 @@ def _extract_ticker_list(params: dict[str, Any] | None) -> list[str]:
 
 def _format_duration_brief(sec: float | None) -> str:
     if sec is None:
-        return "未知"
+        return "unknown"
     s = max(int(round(sec)), 0)
     if s < 60:
-        return f"{s}秒"
+        return f"{s}s"
     m, rem = divmod(s, 60)
     if m < 60:
-        return f"{m}分{rem:02d}秒"
+        return f"{m}m{rem:02d}s"
     h, rem_m = divmod(m, 60)
-    return f"{h}小时{rem_m:02d}分"
+    return f"{h}h{rem_m:02d}m"
 
 
 def _canonical_dedup_key(job_type: str, params: dict[str, Any] | None) -> str:
@@ -140,10 +141,14 @@ class JobManager:
         state_dir: Path,
         *,
         notifier: EmailNotifier | None = None,
+        timezone_spec: str | None = None,
     ) -> None:
         self._state_dir = state_dir
         self._state_path = state_dir / "jobs.json"
         self._notifier = notifier
+        self._timezone_spec = timezone_spec or (
+            notifier.smtp_cfg.timezone if notifier is not None else "UTC"
+        )
         self._logger = get_logger("mcp_server")
         self._lock = threading.Lock()
         self._jobs: dict[str, dict[str, Any]] = self._load_persisted()
@@ -174,7 +179,7 @@ class JobManager:
                 # 若上次进程异常退出时仍有 running/queued 任务，显式标为 failed
                 if item.get("status") in ("queued", "running"):
                     item["status"] = "failed"
-                    item["error"] = "MCP 服务重启导致该后台任务中断，请重新派发"
+                    item["error"] = "Background job interrupted by MCP server restart; please re-dispatch"
                 out[str(item["job_id"])] = item
         return out
 
@@ -282,13 +287,14 @@ class JobManager:
         started = _parse_utc_iso(out.get("started_at"))
         finished = _parse_utc_iso(out.get("finished_at"))
 
+        tz, tz_label = resolve_timezone(self._timezone_spec)
         if status == "queued":
             elapsed_sec = 0.0
             q_pos, q_wait = self._compute_queue_wait_locked(str(out["job_id"]), now)
             eta_rem = q_wait + est_total
-            finish_cst = (now + timedelta(seconds=eta_rem)).astimezone(_CST_TZ).strftime(
-                "%Y-%m-%d %H:%M:%S CST"
-            )
+            est_dt = now + timedelta(seconds=eta_rem)
+            finish_local = f"{est_dt.astimezone(tz).strftime('%Y-%m-%d %H:%M:%S')} {tz_label}"
+            finish_cst = est_dt.astimezone(_CST_TZ).strftime("%Y-%m-%d %H:%M:%S CST")
         elif status == "running":
             elapsed_sec = max((now - (started or now)).total_seconds(), 0.0)
             q_pos = 0
@@ -297,9 +303,9 @@ class JobManager:
                 eta_rem = max(5, int(round(est_total * (100 - pct) / 100.0)))
             else:
                 eta_rem = max(5, int(round(est_total - elapsed_sec)))
-            finish_cst = (now + timedelta(seconds=eta_rem)).astimezone(_CST_TZ).strftime(
-                "%Y-%m-%d %H:%M:%S CST"
-            )
+            est_dt = now + timedelta(seconds=eta_rem)
+            finish_local = f"{est_dt.astimezone(tz).strftime('%Y-%m-%d %H:%M:%S')} {tz_label}"
+            finish_cst = est_dt.astimezone(_CST_TZ).strftime("%Y-%m-%d %H:%M:%S CST")
         else:
             if started and finished:
                 elapsed_sec = max((finished - started).total_seconds(), 0.0)
@@ -307,6 +313,11 @@ class JobManager:
                 elapsed_sec = 0.0
             q_pos = 0
             eta_rem = 0
+            finish_local = (
+                f"{finished.astimezone(tz).strftime('%Y-%m-%d %H:%M:%S')} {tz_label}"
+                if finished
+                else None
+            )
             finish_cst = (
                 finished.astimezone(_CST_TZ).strftime("%Y-%m-%d %H:%M:%S CST")
                 if finished
@@ -316,6 +327,7 @@ class JobManager:
         out["elapsed_sec"] = round(elapsed_sec, 1)
         out["queue_position"] = q_pos
         out["eta_remaining_sec"] = eta_rem
+        out["estimated_finish_at"] = finish_local
         out["estimated_finish_at_cst"] = finish_cst
 
         pct_val = int(out.get("progress_pct") or (100 if status == "succeeded" else 0))
@@ -324,17 +336,17 @@ class JobManager:
         step_txt = f" ({step_cur}/{step_tot})" if step_tot else ""
         if status == "queued":
             out["progress_summary"] = (
-                f"排队中（前面 {q_pos} 个任务）· 预计总耗时 {_format_duration_brief(eta_rem)}"
+                f"Queued ({q_pos} ahead) · est. {_format_duration_brief(eta_rem)}"
             )
         elif status == "running":
-            over_note = "（已超基线，收尾中）" if elapsed_sec > est_total else ""
+            over_note = " (over baseline, finalizing)" if elapsed_sec > est_total else ""
             out["progress_summary"] = (
-                f"{pct_val}%{step_txt} · 已耗时 {_format_duration_brief(elapsed_sec)} · "
-                f"预计剩余 {_format_duration_brief(eta_rem)}{over_note}"
+                f"{pct_val}%{step_txt} · elapsed {_format_duration_brief(elapsed_sec)} · "
+                f"est. remaining {_format_duration_brief(eta_rem)}{over_note}"
             )
         else:
             out["progress_summary"] = (
-                f"{status} · 总耗时 {_format_duration_brief(elapsed_sec)}"
+                f"{status} · duration {_format_duration_brief(elapsed_sec)}"
             )
         return out
 
@@ -360,8 +372,8 @@ class JobManager:
                         snap = self._decorate_job_locked(existing)
                         snap["deduplicated"] = True
                         snap["dedup_note"] = (
-                            f"检测到完全相同的任务 {existing['job_id']} 正在 {existing['status']}，"
-                            "已直接复用该任务，避免重复排队与重复 API 开销。"
+                            f"Identical job {existing['job_id']} is already {existing['status']}; "
+                            "reusing the existing job to avoid duplicate queuing and API spend."
                         )
                         return snap
 
@@ -374,7 +386,7 @@ class JobManager:
                 "_dedup_key": dedup_fp,
                 "status": "queued",
                 "stage": "queued",
-                "progress_message": "已进入单并发串行队列等待执行（防内存过载）",
+                "progress_message": "Queued on single-concurrency worker",
                 "step_current": 0,
                 "step_total": step_total,
                 "progress_pct": 0,
@@ -385,7 +397,7 @@ class JobManager:
                     {
                         "at": utc_now_iso(),
                         "stage": "queued",
-                        "message": "任务已入队",
+                        "message": "Job queued",
                     }
                 ],
                 "llm_usage": None,
@@ -458,13 +470,13 @@ class JobManager:
                     job["status"] = "running"
                     job["started_at"] = utc_now_iso()
                     job["stage"] = "starting"
-                    job["progress_message"] = "正在串行执行后台流水线任务"
+                    job["progress_message"] = "Running background pipeline sequentially"
                     job["progress_pct"] = max(int(job.get("progress_pct") or 0), 3)
                     job.setdefault("milestones", []).append(
-                        {"at": utc_now_iso(), "stage": "starting", "message": "开始串行执行"}
+                        {"at": utc_now_iso(), "stage": "starting", "message": "Execution started"}
                     )
                     self._save_locked()
-                self._logger.info("[%s] 开始执行后台任务 (%s)", job_id, job.get("job_type"))
+                self._logger.info("[%s] Started background job (%s)", job_id, job.get("job_type"))
 
                 def progress_cb(stage: str, msg: str) -> None:
                     with self._lock:
@@ -496,9 +508,9 @@ class JobManager:
                     c_chars = int(ev.get("content_chars") or 0)
                     r_chars = int(ev.get("reasoning_chars") or 0)
                     elapsed_s = int(round(float(ev.get("elapsed_sec") or 0.0)))
-                    r_note = f"（思考 {r_chars:,} 字）" if r_chars > 0 else ""
+                    r_note = f" ({r_chars:,} reasoning chars)" if r_chars > 0 else ""
                     live_msg = (
-                        f"[{ev.get('model')}] 流式生成中：已接收 {c_chars:,} 字{r_note} · 本次调用已耗时 {elapsed_s}秒"
+                        f"[{ev.get('model')}] Streaming: {c_chars:,} chars received{r_note} · {elapsed_s}s elapsed"
                     )
                     with self._lock:
                         j = self._jobs[job_id]
@@ -524,7 +536,7 @@ class JobManager:
                     job = self._jobs[job_id]
                     job["status"] = "succeeded"
                     job["stage"] = "done"
-                    job["progress_message"] = "执行完成"
+                    job["progress_message"] = "Completed"
                     job["progress_pct"] = 100
                     if job.get("step_total"):
                         job["step_current"] = job["step_total"]
@@ -533,7 +545,7 @@ class JobManager:
                     job["llm_usage"] = final_usage
                     job["cost_summary"] = final_cost
                     ms = job.setdefault("milestones", [])
-                    ms.append({"at": finished_at, "stage": "done", "message": "执行完成"})
+                    ms.append({"at": finished_at, "stage": "done", "message": "Completed"})
                     if len(ms) > 15:
                         del ms[:-15]
                     self._save_locked()
@@ -549,7 +561,7 @@ class JobManager:
                     llm_usage=final_usage,
                     duration_sec=snap.get("elapsed_sec"),
                 )
-                self._logger.info("[%s] 后台任务完成 (耗时 %.1fs)", job_id, snap.get("elapsed_sec") or 0.0)
+                self._logger.info("[%s] Background job completed (%.1fs)", job_id, snap.get("elapsed_sec") or 0.0)
                 if self._notifier is not None:
                     self._notifier.notify_job_finished(snap)
 
@@ -570,7 +582,7 @@ class JobManager:
                     job = self._jobs[job_id]
                     job["status"] = "failed"
                     job["stage"] = "error"
-                    job["progress_message"] = f"执行失败: {err_txt}"
+                    job["progress_message"] = f"Failed: {err_txt}"
                     job["finished_at"] = finished_at
                     job["error"] = err_txt
                     if partial_usage is not None:
@@ -594,7 +606,7 @@ class JobManager:
                         llm_usage=partial_usage,
                         duration_sec=snap.get("elapsed_sec"),
                     )
-                self._logger.warning("[%s] 后台任务失败: %s", job_id, err_txt)
+                self._logger.warning("[%s] Background job failed: %s", job_id, err_txt)
                 if self._notifier is not None:
                     self._notifier.notify_job_finished(snap)
             finally:

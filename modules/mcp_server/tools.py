@@ -42,7 +42,7 @@ from modules.qualitative_curator import curate_ticker, summarize_cost_ledger
 from modules.sec_ingestor import ingest_ticker
 
 from .jobs import JobManager
-from .notifier import format_duration_cn
+from .notifier import format_duration
 from .owner_notes import (
     commit_owner_note_update,
     propose_owner_note_update,
@@ -51,12 +51,12 @@ from .owner_notes import (
 
 
 class ToolExecutionError(ValueError):
-    """MCP 工具参数校验或业务前置条件失败时抛出（返回清晰的 isError 提示）。"""
+    """Raised when MCP tool validation or business preconditions fail (returned with isError=true)."""
 
 
 def _safe_tickers(raw: Any) -> list[str]:
     if not isinstance(raw, list) or not raw:
-        raise ToolExecutionError("tickers 必须是非空股票代码数组，例如 ['V', 'MU', 'ORCL']")
+        raise ToolExecutionError("tickers must be a non-empty array of ticker symbols, e.g. ['AAPL', 'MSFT']")
     return [validate_ticker(str(t)) for t in raw]
 
 
@@ -195,7 +195,7 @@ def _read_decision_dossier(
     level = detail_level.strip().lower()
     if level not in ("compact", "standard", "full"):
         raise ToolExecutionError(
-            f"detail_level 必须为 'compact' / 'standard' / 'full'，收到: {detail_level!r}"
+            f"detail_level must be 'compact', 'standard', or 'full'; got: {detail_level!r}"
         )
 
     links_doc = load_evidence_links(config)
@@ -257,7 +257,12 @@ def _read_decision_dossier(
             )
     return {
         "detail_level": level,
-        "note": "本数据包由纯确定性 Python 代码聚合（0 额外 LLM Token 消耗），包含一区硬事实（含完整 TTM 指标）、二区 L1 盲审定性档案、三区 L2 三层驾驶舱（全市场宏观 + 关联行业 Theme + 单标的微观）及去重双链网；请结合用户对话直接分析汇报，严禁给出买卖建议或目标价。",
+        "note": (
+            "Aggregated deterministically from local storage (0 LLM tokens): includes TTM/FY/Latest-Q "
+            "financials, through-cycle valuation percentiles, source coverage audit, citation-verified "
+            "qualitative records, layered research notes (macro, theme, ticker), and deduplicated "
+            "evidence links. Do not provide buy/sell recommendations or price targets."
+        ),
         "owner_macro_context_L2": layered_notes["market_macro"],
         "owner_theme_notes_L2": layered_notes["relevant_theme_notes"],
         "theme_hub_catalog": build_theme_hub_catalog(config),
@@ -443,17 +448,17 @@ def _search_raw_filings(
 ) -> dict[str, Any]:
     norm_ticker = validate_ticker(ticker)
     if not keywords:
-        raise ToolExecutionError("keywords 必须是非空关键词列表")
+        raise ToolExecutionError("keywords must be a non-empty list of search terms")
     clean_kws = [k.strip() for k in keywords if str(k).strip()]
     if not clean_kws:
-        raise ToolExecutionError("keywords 不能为空白")
+        raise ToolExecutionError("keywords cannot contain only whitespace")
 
     mode = match_mode.strip().lower()
     if mode not in ("any", "all"):
-        raise ToolExecutionError(f"match_mode 必须为 'any' 或 'all'，收到: {match_mode!r}")
+        raise ToolExecutionError(f"match_mode must be 'any' or 'all'; got: {match_mode!r}")
     s_by = sort_by.strip().lower()
     if s_by not in ("relevance", "position"):
-        raise ToolExecutionError(f"sort_by 必须为 'relevance' 或 'position'，收到: {sort_by!r}")
+        raise ToolExecutionError(f"sort_by must be 'relevance' or 'position'; got: {sort_by!r}")
 
     allowed_types = set(
         doc_types
@@ -618,7 +623,7 @@ def _get_latest_briefing(
             safe_name += ".md"
         target = bdir / safe_name
         if not target.is_file():
-            raise ToolExecutionError(f"找不到简报文件: {report_name}")
+            raise ToolExecutionError(f"Briefing file not found: {report_name}")
     else:
         target = files[0]
 
@@ -645,12 +650,22 @@ class McpToolRegistry:
         return [
             {
                 "name": "list_companies",
-                "description": "【同步秒回·0 Token】列出库内所有追踪的美股标的、所属 Archetype、最新价格/市值/估值历史分位、信源覆盖度体检与近30天预期财报日历。",
+                "description": (
+                    "Synchronous, 0-token read of all tracked US equities: archetype, latest price/market cap/"
+                    "valuation percentiles, source coverage status, and upcoming 30-day earnings calendar."
+                ),
                 "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
             },
             {
                 "name": "get_decision_dossier",
-                "description": "【同步秒回·0 Token · 核心推荐】为指定标的聚合并返回四层确定性数据包：含完整TTM口径(ebitda/operating_income/roic/net_debt_to_ebitda/interest_coverage/fcf)、10年历史分位、置信度A/B/C审计(含季后增发预警)、L1盲审定性档案、L2三层驾驶舱自动继承(顶层全市场宏观 owner_macro_context_L2 + 关联行业周期 owner_theme_notes_L2 + 单标的微观 owner_notes_L2 及 linked_themes)与去重双链网(带direction/scope标签)。支持 detail_level='compact'(默认，省上下文) | 'standard'(附按同日同人聚合且折叠行权/扣税噪音后的 Form 4 市场买卖) | 'full'(完整原始字段)。",
+                "description": (
+                    "Synchronous, 0-token primary research lookup. Returns deterministic TTM/FY/Latest-Q metrics "
+                    "(EBITDA, operating income, ROIC, Net Debt/EBITDA, interest coverage, FCF), 10-year valuation "
+                    "percentiles, source coverage audit (including post-period equity issuance alerts), "
+                    "citation-verified qualitative dossiers, layered research notes (macro, theme, ticker), and "
+                    "deduplicated evidence links. Use detail_level='compact' (default), 'standard' (adds aggregated "
+                    "open-market Form 4 insider trades with exercises/tax-withholding folded), or 'full'."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -659,7 +674,7 @@ class McpToolRegistry:
                             "type": "string",
                             "enum": ["compact", "standard", "full"],
                             "default": "compact",
-                            "description": "compact=去重双链并精简季报(默认)；standard=增加按同日同人聚合且过滤行权/扣税噪音的Form 4明细；full=完整原始字段",
+                            "description": "compact=deduplicated links & trimmed quarterlies (default); standard=adds aggregated Form 4 market trades; full=complete raw fields.",
                         },
                     },
                     "required": ["tickers"],
@@ -667,7 +682,12 @@ class McpToolRegistry:
             },
             {
                 "name": "search_raw_filings",
-                "description": "【同步只读探查】按关键词在本地 Layer 1 Raw Vault（10-K/10-Q/8-K/DEF 14A/电话会原文）中精准检索一手原文。支持词边界(whole_word)、全大写缩写自动区分大小写(CHIPS不匹配chips)、跳过文首Glossary术语表、多词同段共现(match_mode='all'如 ['CHIPS','repurchase'] 或 ['Taiwan','long-lived'])、相关性排序(sort_by='relevance'自动压低纯利润表数字行)、章节过滤(section_filter)及分页(offset)。",
+                "description": (
+                    "Synchronous full-text search across local raw filings (10-K/20-F/10-Q/8-K/6-K/DEF 14A/"
+                    "transcripts). Supports word boundaries, automatic case-sensitivity for uppercase acronyms, "
+                    "front-matter glossary skipping, co-occurrence filtering (match_mode='all' e.g. ['covenant', 'repurchase']), "
+                    "relevance ranking, section filtering, and pagination."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -678,57 +698,83 @@ class McpToolRegistry:
                         "window_chars": {
                             "type": "integer",
                             "default": 600,
-                            "description": "每条命中的上下文窗口字符数（200~2400，查附注完整表格如 Note 22 建议传 1500）",
+                            "description": "Character window around each match (200-2400; use ~1500 for full footnote tables).",
                         },
                         "whole_word": {"type": "boolean", "default": True},
                         "match_inflections": {
                             "type": "boolean",
                             "default": True,
-                            "description": "默认 true：对小写英文词自动兼容常见单复数/时态后缀（prepayment 兼容 prepayments）",
+                            "description": "When true (default), matches common plural/tense inflections for lowercase words.",
                         },
-                        "case_sensitive": {"type": "boolean", "description": "不传时自动对 CHIPS/RPO 等全大写缩写严格区分大小写"},
+                        "case_sensitive": {
+                            "type": "boolean",
+                            "description": "Omit to auto-apply case sensitivity to all-caps acronyms while matching normal words case-insensitively.",
+                        },
                         "skip_glossary": {"type": "boolean", "default": True},
-                        "section_filter": {"type": "string", "description": "可选章节过滤词，如 'Note' / 'Geographic' / 'Item 1A' / 'MD&A'"},
+                        "section_filter": {
+                            "type": "string",
+                            "description": "Optional heading/section filter such as 'Note', 'Geographic', 'Item 1A', or 'MD&A'.",
+                        },
                         "match_mode": {
                             "type": "string",
                             "enum": ["any", "all"],
                             "default": "any",
-                            "description": "any=命中任一词（默认，按多词共现相关性排序）；all=要求全部关键词在同一段落窗口共现（AND 精准查条款）",
+                            "description": "any=match any keyword (default, ranked by co-occurrence); all=require all keywords within the same snippet window.",
                         },
                         "sort_by": {
                             "type": "string",
                             "enum": ["relevance", "position"],
                             "default": "relevance",
-                            "description": "relevance=按多词共现与正文叙事相关性排序（默认）；position=按文档先后顺序",
+                            "description": "relevance=rank by multi-term co-occurrence and prose density (default); position=filing order.",
                         },
-                        "offset": {"type": "integer", "default": 0, "description": "跳过前 N 条过滤后命中，用于分页下钻"},
+                        "offset": {
+                            "type": "integer",
+                            "default": 0,
+                            "description": "Number of filtered hits per document to skip for pagination.",
+                        },
                     },
                     "required": ["ticker", "keywords"],
                 },
             },
             {
                 "name": "get_evidence_links",
-                "description": "【同步秒回】查询全局 ADR-010 Theme 中继枢纽及双向证据链接（supports/contradicts/depends_on/falsifies），支持按 ticker 过滤。",
+                "description": (
+                    "Synchronous query returning the Theme hub catalog and bi-directional evidence links "
+                    "(supports/contradicts/depends_on/falsifies), optionally filtered by ticker."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "ticker": {"type": "string", "description": "可选，过滤与该标的或关联 Theme 有关的边"},
+                        "ticker": {
+                            "type": "string",
+                            "description": "Optional ticker filter returning links for that company and its connected themes.",
+                        },
                     },
                 },
             },
             {
                 "name": "get_latest_briefing",
-                "description": "【同步秒回】列出并读取已归档的 Obsidian 决策简报与增量巡检报告（05_briefings/*.md）。",
+                "description": (
+                    "Synchronous read listing and returning archived Markdown briefings and delta/tracker "
+                    "reports from data/05_briefings/."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "report_name": {"type": "string", "description": "可选文件名，如 2026_golden_cycle_check.md 或 delta_monitor_latest.md"},
+                        "report_name": {
+                            "type": "string",
+                            "description": "Optional report filename, e.g. sector_review.md or delta_monitor_latest.md.",
+                        },
                     },
                 },
             },
             {
                 "name": "check_deltas",
-                "description": "【增量监控】执行 Stage 6 delta_monitor 对比最新指标/公告与既有基线及 Theme 跨公司传导。默认纯确定性 0 Token 快速返回；仅在需要逐条AI红线核查时设 with_ai=true；仅在 Owner 复核异动并要求推进基线时设 commit_baseline=true。",
+                "description": (
+                    "Compare current metrics, filings, and Form 4 activity against saved baselines and propagate "
+                    "Theme alerts. Defaults to 0-token deterministic checks; set with_ai=true for AI kill-criteria "
+                    "evaluation, and commit_baseline=true only after reviewing deltas."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -741,7 +787,14 @@ class McpToolRegistry:
             },
             {
                 "name": "propose_owner_note_update",
-                "description": "【驾驶舱第一阶段 · Dry-Run 预览 · 三层作用域】在对话与 Owner 讨论出新判断、修正或推翻原有假设后调用。严格按作用域分离：scope='macro' 更新唯一全市场宏观(04_owner_notes/_macro/MARKET.md)；scope='theme' 更新行业/主题中观周期(04_owner_notes/_themes/<Slug>.md，支持自定义新 Theme)；scope='ticker'(默认) 只更新单标的微观逻辑、持有期、挂载 Theme 与估值锚(04_owner_notes/<TICKER>.md)，不在单标的中重复抄写宏观。本工具只生成提案预览，绝不修改正式文件，须获 Owner 明确同意后再调用 commit。",
+                "description": (
+                    "Phase 1 dry-run preview for updating scoped research notes (04_owner_notes/). Keep scopes "
+                    "strictly separated: scope='macro' for global market context (04_owner_notes/_macro/MARKET.md); "
+                    "scope='theme' for sector/theme cycles (04_owner_notes/_themes/<Slug>.md); scope='ticker' "
+                    "(default) for company-specific thesis, horizon, linked themes, and valuation anchors "
+                    "(04_owner_notes/<TICKER>.md). Generates a preview only; never modifies live notes until "
+                    "confirmed via commit_owner_note_update."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -749,38 +802,41 @@ class McpToolRegistry:
                             "type": "string",
                             "enum": ["ticker", "macro", "theme"],
                             "default": "ticker",
-                            "description": "目标层级：ticker=单标的微观(默认)，macro=全市场宏观，theme=行业/主题中观",
+                            "description": "Target scope: ticker (default), macro (global market), or theme (sector/theme).",
                         },
                         "ticker": {
                             "type": "string",
-                            "description": "当 scope='ticker' 时必填的股票代码",
+                            "description": "Required when scope='ticker'.",
                         },
                         "theme_id": {
                             "type": "string",
-                            "description": "当 scope='theme' 时必填，如 'Theme:Memory_Supply_Discipline' 或自定义 'Theme:Cybersecurity_Platformization'",
+                            "description": "Required when scope='theme', e.g. 'Theme:Sector_Supply_Cycle'.",
                         },
                         "action_type": {"type": "string", "enum": ["add", "revise", "overturn"]},
-                        "reason_summary": {"type": "string", "description": "简明扼要说明新增、修正或为何推翻原判断"},
+                        "reason_summary": {
+                            "type": "string",
+                            "description": "Concise summary of why the thesis is being added, revised, or overturned.",
+                        },
                         "investment_thesis_and_horizon": {
                             "type": "string",
-                            "description": "主判断正文：scope='ticker' 为个股投资逻辑/持有期/宏观敞口；scope='macro' 为当前全市场宏观与流动性判断；scope='theme' 为当前行业周期位置与核心判断",
+                            "description": "Primary thesis text: company thesis/horizon (ticker), macro & liquidity view (macro), or sector cycle view (theme).",
                         },
                         "cycle_horizon_judgment": {
                             "type": "string",
-                            "description": "兼容别名（等同于 investment_thesis_and_horizon）",
+                            "description": "Backward-compatible alias for investment_thesis_and_horizon.",
                         },
                         "valuation_anchor_and_kill_criteria": {
                             "type": "string",
-                            "description": "证伪红线正文：scope='ticker' 为估值心理锚与个股证伪红线；scope='macro' 为资产定价约束与宏观证伪线；scope='theme' 为先行观测指标与行业证伪线",
+                            "description": "Falsification text: valuation anchor & kill criteria (ticker), pricing constraints (macro), or leading indicators (theme).",
                         },
                         "core_positioning": {
                             "type": "string",
-                            "description": "可选：scope='ticker' 更新核心定位备注；scope='theme' 更新主题定义",
+                            "description": "Optional core positioning label (ticker) or theme definition (theme).",
                         },
                         "linked_themes": {
                             "type": "array",
                             "items": {"type": "string"},
-                            "description": "可选（仅 scope='ticker'）：该标的显式挂载的 Theme ID 列表，如 ['Theme:Memory_Supply_Discipline', 'Theme:Hyperscaler_AI_CapEx']",
+                            "description": "Optional (scope='ticker' only): list of Theme IDs linked to this company.",
                         },
                     },
                     "required": ["action_type", "reason_summary"],
@@ -788,19 +844,26 @@ class McpToolRegistry:
             },
             {
                 "name": "commit_owner_note_update",
-                "description": "【驾驶舱第二阶段 · 确认落盘】严禁在未经 Owner 明确口头确认的情况下擅自调用！传入 propose 阶段返回的 proposal_id 并设 confirmed=true，系统会自动备份旧版至 _history/（后悔药）并更新对应层级正式驾驶舱与 Append-Only 演变账本；若为 macro/theme 更新，还会返回受影响的关联标的列表。",
+                "description": (
+                    "Phase 2 commit for research notes. Never call without explicit user approval of the proposal "
+                    "preview. Pass proposal_id from propose_owner_note_update with confirmed=true to snapshot the "
+                    "previous version under _history/, update the note, and return affected tickers for macro/theme edits."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "proposal_id": {"type": "string"},
-                        "confirmed": {"type": "boolean", "description": "必须为 true（且已获得 Owner 明确同意）"},
+                        "confirmed": {"type": "boolean", "description": "Must be true after explicit user approval."},
                     },
                     "required": ["proposal_id", "confirmed"],
                 },
             },
             {
                 "name": "rollback_owner_note",
-                "description": "【驾驶舱后悔药】查看 _history/ 历史快照或将指定层级驾驶舱（ticker / macro / theme）回退到指定版本。默认 confirmed=false 只列出可用快照；confirmed=true 才执行回退。",
+                "description": (
+                    "List _history/ snapshots or roll back a scoped note (ticker, macro, or theme) to a prior "
+                    "version. Defaults to confirmed=false (list snapshots only); set confirmed=true to restore."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -809,8 +872,8 @@ class McpToolRegistry:
                             "enum": ["ticker", "macro", "theme"],
                             "default": "ticker",
                         },
-                        "ticker": {"type": "string", "description": "scope='ticker' 时必填"},
-                        "theme_id": {"type": "string", "description": "scope='theme' 时必填"},
+                        "ticker": {"type": "string", "description": "Required when scope='ticker'."},
+                        "theme_id": {"type": "string", "description": "Required when scope='theme'."},
                         "snapshot_filename": {"type": "string"},
                         "confirmed": {"type": "boolean", "default": False},
                     },
@@ -818,7 +881,12 @@ class McpToolRegistry:
             },
             {
                 "name": "dispatch_ingest_and_metrics",
-                "description": "【异步重任务 · 单并发排队】为指定美股增量拉取最新 SEC EDGAR 一手财报/Form 4/8-K 附件 + 10年日线行情，并运行纯确定性 metrics_engine 入库与导出 CSV。派单后会立即返回 job_id 与预计完成时间，请立刻告知 Owner 并结束本轮回复，严禁循环轮询 get_job_status（完成后系统会自动推送 QQ 邮件）。若接入全新未入库公司，请提供 archetype。",
+                "description": (
+                    "Async serial job: incrementally fetch SEC EDGAR filings/Form 4/8-K/6-K and 10-year daily "
+                    "prices, then deterministically compute financial metrics and export CSVs. Immediately returns "
+                    "job_id and ETA—report to the user and end your turn without polling get_job_status (email "
+                    "notification is sent on completion if SMTP is configured). Provide archetype for new tickers."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -826,12 +894,12 @@ class McpToolRegistry:
                         "archetype": {
                             "type": "string",
                             "enum": ["compounder", "cyclical", "transition_capex", "deep_value"],
-                            "description": "可选：为新标的设置原型分类",
+                            "description": "Optional archetype assignment for newly added tickers.",
                         },
                         "force_sec": {
                             "type": "boolean",
                             "default": False,
-                            "description": "是否强制重下所有历史 SEC 文件。注意：保持默认 false 即可自动增量拉取全部最新财报、8-K 与 Form 4！仅怀疑本地旧底稿损坏时才设 true（开启后会重下每家约 30 份历史文件，耗时增加 4 倍）。",
+                            "description": "Re-download all historical SEC filings. Keep false (default) for incremental updates; set true only if local files are corrupted (~4x slower).",
                         },
                     },
                     "required": ["tickers"],
@@ -839,7 +907,11 @@ class McpToolRegistry:
             },
             {
                 "name": "dispatch_curate",
-                "description": "【异步重任务 · 单并发排队】触发 L1 盲审定性官（qualitative_curator）抽取或增量刷新定性档案并过原话引用门禁（严禁传入主观对话上下文）。派单后请立刻向 Owner 汇报 job_id 与预计完成时间并结束本轮回复，严禁循环轮询 get_job_status（完成后自动推 QQ 邮件）。",
+                "description": (
+                    "Async serial job: run blind-audited qualitative extraction and verbatim citation validation "
+                    "for the given tickers (never reads 04_owner_notes/). Immediately returns job_id and ETA—"
+                    "report to the user and end your turn without polling get_job_status."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -851,7 +923,12 @@ class McpToolRegistry:
             },
             {
                 "name": "dispatch_briefing",
-                "description": "【异步重任务 · 独立盲审归档】按《研究委托单》触发库内 briefing_engine 生成离线三分区归档简报并更新 Theme 双链网。内部已支持 SSE 流式保活、标的数>3时自动 Map-Reduce 分批初审+断点续跑以及运行中同参防重，请直接传入完整标的列表，无需手工拆分重派。派单后请立刻汇报预计完成时间并结束本轮回复，严禁循环轮询 get_job_status（完成后自动推 QQ 邮件）。如仅需快速对话探讨，推荐优先用 0 Token 的 get_decision_dossier。",
+                "description": (
+                    "Async serial job: generate an archived cross-company reference briefing and update Theme "
+                    "evidence links for a research mandate. Supports automatic Map-Reduce checkpointing for >3 "
+                    "tickers and active job deduplication—pass the full ticker list in one call. Report job_id "
+                    "and ETA immediately and end your turn without polling. For interactive Q&A, prefer 0-token get_decision_dossier."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -867,7 +944,11 @@ class McpToolRegistry:
             },
             {
                 "name": "get_job_status",
-                "description": "【同步秒回】查询异步后台任务的排队/运行/成功/失败状态、实时进度百分比、ETA 与开销摘要；不传 job_id 时返回最近任务列表。注意：若返回状态仍为 queued/running，请直接向 Owner 汇报进度并结束本轮回复，严禁在同一回合内连续轮询！",
+                "description": (
+                    "Synchronous lookup of background job status, progress percentage, ETA, and LLM cost summary "
+                    "(omit job_id to list recent jobs). If status is queued or running, report progress to the "
+                    "user and end your turn immediately—never poll in a loop."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -877,7 +958,11 @@ class McpToolRegistry:
             },
             {
                 "name": "manage_tracking_policy",
-                "description": "【同步秒回 · 0 Token】查看或调整动态跟踪优先级与高阶模型预算门控（core=核心持仓允许自动升级高阶复核；strike_zone=击球区；watchlist=普通观察池默认仅用 flash-lite，绝不自动花高阶模型钱）。",
+                "description": (
+                    "Synchronous, 0-token management of per-ticker dynamic tracking priority and escalation "
+                    "budget gates (core=auto-escalate allowed; strike_zone=valuation threshold escalation; "
+                    "watchlist=triage tier only with zero automatic high-tier calls)."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -886,7 +971,7 @@ class McpToolRegistry:
                             "enum": ["list", "sync", "set"],
                             "default": "list",
                         },
-                        "ticker": {"type": "string", "description": "action=set 时必填"},
+                        "ticker": {"type": "string", "description": "Required when action='set'."},
                         "tier": {
                             "type": "string",
                             "enum": ["core", "strike_zone", "watchlist"],
@@ -895,7 +980,7 @@ class McpToolRegistry:
                         "rss_enabled": {"type": "boolean"},
                         "strike_zone_val_pctile": {
                             "type": "number",
-                            "description": "可选：估值击球区分位阈值 (0, 1]，例如 0.25 表示 25% 分位以下自动解锁复核",
+                            "description": "Optional valuation percentile threshold in (0, 1], e.g. 0.25 unlocks escalation below the 25th percentile.",
                         },
                         "clear_strike_zone_pctile": {"type": "boolean", "default": False},
                         "notes": {"type": "string"},
@@ -904,7 +989,11 @@ class McpToolRegistry:
             },
             {
                 "name": "ingest_market_event",
-                "description": "【动态事件投喂】向指定标的的事件收件箱（event_inbox.jsonl）投喂一条突发新闻、行业动态或友商信号（自动哈希去重）；设 triage_now=true 时立即调用轻量 flash-lite 对照既定活假设包做撞针评估（受标的预算门控约束）。",
+                "description": (
+                    "Append a market news item or sector signal to a ticker's event_inbox.jsonl (with hash "
+                    "deduplication). Set triage_now=true to immediately run budget-gated triage against active "
+                    "falsification criteria."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -922,14 +1011,19 @@ class McpToolRegistry:
             },
             {
                 "name": "dispatch_tracking_cycle",
-                "description": "【异步重任务 · 单并发排队】启动一轮完整的动态跟踪周期：串行增量刷新行情/可选 SEC/免费 Yahoo RSS（内置 0 Token 标题滤噪）→ 确定性 Diff → flash-lite 批量假设撞针 → 仅 core/击球区受挑战标的升级高阶 Auditor 局部裁决 → 跨公司 Theme 传导并输出 dynamic_tracker_latest.md。派单后请立刻汇报预计完成时间并结束本轮回复，严禁循环轮询 get_job_status（完成后自动推 QQ 邮件）。",
+                "description": (
+                    "Async serial job: run a full dynamic tracking cycle (incremental market/SEC/Yahoo RSS "
+                    "refresh with 0-token noise filtering -> deterministic diff -> batch event triage -> "
+                    "budget-gated escalation -> cross-company Theme propagation -> dynamic_tracker_latest.md). "
+                    "Report job_id and ETA immediately and end your turn without polling."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "tickers": {
                             "type": "array",
                             "items": {"type": "string"},
-                            "description": "可选；省略时自动巡检库内全部已建档标的",
+                            "description": "Optional; defaults to all tracked companies when omitted.",
                         },
                         "refresh_market": {"type": "boolean", "default": True},
                         "refresh_sec": {"type": "boolean", "default": False},
@@ -942,19 +1036,22 @@ class McpToolRegistry:
             },
             {
                 "name": "get_api_cost_summary",
-                "description": "【同步秒回 · 0 Token】查询系统大模型 API 开销账本：返回今日、近7天、本月及历史累计的 Token 消耗、按模型分项明细与估算费用（美元/人民币），以及最近若干笔任务开销记录。",
+                "description": (
+                    "Synchronous, 0-token query of the LLM API cost ledger: returns today, 7-day, month-to-date, "
+                    "and cumulative token usage, per-model breakdown, estimated cost, and recent run records."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "days": {
                             "type": "integer",
                             "default": 30,
-                            "description": "近 N 天统计窗口（默认 30 天）",
+                            "description": "Lookback window in days (default 30).",
                         },
                         "limit": {
                             "type": "integer",
                             "default": 10,
-                            "description": "返回最近多少笔任务花费记录（默认 10 笔）",
+                            "description": "Maximum number of recent ledger entries to return (default 10).",
                         },
                     },
                 },
@@ -1064,7 +1161,7 @@ class McpToolRegistry:
             if archetype is not None:
                 valid_arch = load_archetypes(self.config)
                 if archetype not in valid_arch:
-                    raise ToolExecutionError(f"非法 archetype: {archetype!r}")
+                    raise ToolExecutionError(f"Invalid archetype: {archetype!r}")
 
             total_steps = len(tickers) * 3
 
@@ -1088,7 +1185,7 @@ class McpToolRegistry:
                             step_total=total_steps,
                             current_ticker=t,
                         )
-                        cb("sec_ingest", f"[{idx + 1}/{len(tickers)}] [{t}] 采集 SEC EDGAR 底稿")
+                        cb("sec_ingest", f"[{idx + 1}/{len(tickers)}] [{t}] Fetching SEC EDGAR filings")
                         sec_res = ingest_ticker(self.config, t, force=force_sec)
                         t_rec["sec"] = sec_res.get("status")
 
@@ -1097,7 +1194,7 @@ class McpToolRegistry:
                             step_total=total_steps,
                             current_ticker=t,
                         )
-                        cb("market_ingest", f"[{idx + 1}/{len(tickers)}] [{t}] 采集 10 年日线行情")
+                        cb("market_ingest", f"[{idx + 1}/{len(tickers)}] [{t}] Fetching 10-year daily prices")
                         try:
                             mkt_res = ingest_market_ticker(self.config, t)
                             t_rec["market_price"] = mkt_res.get("price")
@@ -1114,7 +1211,7 @@ class McpToolRegistry:
                             step_total=total_steps,
                             current_ticker=t,
                         )
-                        cb("metrics_engine", f"[{idx + 1}/{len(tickers)}] [{t}] 计算确定性硬指标与导出 CSV")
+                        cb("metrics_engine", f"[{idx + 1}/{len(tickers)}] [{t}] Computing deterministic metrics & CSVs")
                         met_res = compute_ticker_metrics(self.config, t)
                         t_rec["metrics"] = {
                             "annual_periods": met_res.get("annual_periods"),
@@ -1173,7 +1270,7 @@ class McpToolRegistry:
                         step_total=total_steps,
                         current_ticker=t,
                     )
-                    cb("curate", f"[{idx + 1}/{len(tickers)}] [{t}] L1 盲审定性抽取与门禁核验")
+                    cb("curate", f"[{idx + 1}/{len(tickers)}] [{t}] Running blind-audited qualitative curation")
 
                     def _sub_cb(st: str, msg: str, _idx: int = idx, _t: str = t) -> None:
                         off = stage_offset_map.get(st, 2)
@@ -1255,7 +1352,7 @@ class McpToolRegistry:
                     step_total=brief_total_steps,
                     current_ticker=",".join(mandate["tickers"][:3]),
                 )
-                cb("briefing", f"生成委托单 {mandate['mandate_id']} 离线归档简报")
+                cb("briefing", f"Generating reference briefing for mandate {mandate['mandate_id']}")
                 map_done_cnt = 0
 
                 def _b_cb(st: str, msg: str) -> None:
@@ -1295,14 +1392,15 @@ class McpToolRegistry:
             if jid:
                 job = self.jobs.get_job(str(jid))
                 if job is None:
-                    raise ToolExecutionError(f"找不到任务: {jid}")
+                    raise ToolExecutionError(f"Job not found: {jid}")
                 if job.get("status") in ("queued", "running"):
+                    finish_est = job.get("estimated_finish_at") or job.get("estimated_finish_at_cst") or "-"
                     job["assistant_action"] = "STOP_POLLING_AND_REPLY_TO_OWNER"
                     job["assistant_hint"] = (
-                        f"任务 {job.get('job_id')} 仍在后台执行中（{job.get('progress_summary')}，"
-                        f"预计完成时间 {job.get('estimated_finish_at_cst') or '-'}）。"
-                        "请立刻将当前进度与预计完成时间告知 Owner 并结束本轮回复，严禁在当前回合内继续轮询 "
-                        "get_job_status 或抢跑下游分析（任务结束后系统会自动发 QQ 邮件通知 Owner）。"
+                        f"Job {job.get('job_id')} is still running ({job.get('progress_summary')}, "
+                        f"estimated completion {finish_est}). "
+                        "Report this status and ETA to the user and end your turn immediately. "
+                        "Do not poll get_job_status in a loop or run downstream check_deltas prematurely."
                     )
                 return job
             return {"recent_jobs": self.jobs.list_jobs()}
@@ -1326,7 +1424,7 @@ class McpToolRegistry:
             if action == "set":
                 ticker_raw = str(args.get("ticker") or "").strip()
                 if not ticker_raw:
-                    raise ToolExecutionError("manage_tracking_policy(action='set') 必须提供 ticker")
+                    raise ToolExecutionError("manage_tracking_policy(action='set') requires ticker")
                 return set_ticker_policy(
                     self.config,
                     ticker_raw,
@@ -1337,14 +1435,14 @@ class McpToolRegistry:
                     clear_strike_zone_pctile=bool(args.get("clear_strike_zone_pctile", False)),
                     notes=args.get("notes"),
                 )
-            raise ToolExecutionError(f"未知 manage_tracking_policy action: {action!r}")
+            raise ToolExecutionError(f"Unknown manage_tracking_policy action: {action!r}")
 
         if name == "ingest_market_event":
             init_workspace(self.config)
             norm_t = validate_ticker(str(args.get("ticker") or ""))
             title = str(args.get("title") or "").strip()
             if not title:
-                raise ToolExecutionError("ingest_market_event 必须提供非空 title")
+                raise ToolExecutionError("ingest_market_event requires a non-empty title")
             ing = ingest_manual_event(
                 self.config,
                 norm_t,
@@ -1407,7 +1505,7 @@ class McpToolRegistry:
             )
             return _attach_dispatch_hints(snap, self.jobs)
 
-        raise ToolExecutionError(f"未知工具: {name}")
+        raise ToolExecutionError(f"Unknown tool: {name}")
 
 
 def _merge_llm_usage_dicts(chunks: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1475,24 +1573,26 @@ def _merge_llm_usage_dicts(chunks: list[dict[str, Any]]) -> dict[str, Any]:
 def _attach_dispatch_hints(snap: dict[str, Any], jobs: JobManager) -> dict[str, Any]:
     notifier = getattr(jobs, "_notifier", None)
     email_enabled = bool(notifier is not None and notifier.enabled)
-    eta_txt = format_duration_cn(snap.get("eta_remaining_sec") or snap.get("estimated_total_sec"))
-    finish_cst = snap.get("estimated_finish_at_cst") or "-"
+    eta_txt = format_duration(snap.get("eta_remaining_sec") or snap.get("estimated_total_sec"), lang="en")
+    finish_at = snap.get("estimated_finish_at") or snap.get("estimated_finish_at_cst") or "-"
     snap["notification_enabled"] = email_enabled
     snap["assistant_action"] = "STOP_POLLING_AND_REPLY_TO_OWNER"
     if snap.get("deduplicated"):
         snap["assistant_hint"] = (
-            f"已有完全相同的任务 {snap.get('job_id')} 正在执行/排队（当前进度：{snap.get('progress_summary')}），"
-            "已自动复用。请立刻回复 Owner 现状并结束本轮对话，严禁重复派发、手工拆分或循环轮询。"
+            f"An identical job {snap.get('job_id')} is already active ({snap.get('progress_summary')}) "
+            "and was reused automatically. Report this status to the user and end your turn immediately. "
+            "Do not resubmit, split, or poll in a loop."
         )
         return snap
+    notify_note = (
+        "SMTP email notifications are enabled for job start and completion."
+        if email_enabled
+        else "Wait until the estimated completion time before querying get_job_status in a subsequent turn."
+    )
     snap["assistant_hint"] = (
-        f"任务 {snap.get('job_id')} 已入队，预计耗时 {eta_txt}（预计完成时间 {finish_cst}）。"
-        "请立刻向 Owner 汇报上述任务 ID 与预计完成时间并结束本轮回复，严禁在当前回合内循环轮询 "
-        "get_job_status 或在任务完成前抢跑 check_deltas。"
-        + (
-            "已启用 QQ 邮箱自动通知，接单与完成/失败均会自动发信。"
-            if email_enabled
-            else "待任务预计完成后再由 Owner 发起下一轮查询。"
-        )
+        f"Job {snap.get('job_id')} is queued (estimated duration {eta_txt}, estimated completion {finish_at}). "
+        "Report the job_id and ETA to the user and end your turn immediately. "
+        "Do not poll get_job_status in a loop or run downstream check_deltas prematurely. "
+        + notify_note
     )
     return snap

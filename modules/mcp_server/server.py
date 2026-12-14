@@ -20,21 +20,30 @@ from .config import McpServerConfig
 from .jobs import JobManager
 from .notifier import EmailNotifier
 from .oauth import OAuthError, OAuthManager
+from .prompts import McpPromptRegistry, PromptError
 from .tools import McpToolRegistry
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-11-25", "2025-03-26", "2024-11-05")
 
 _SERVER_INSTRUCTIONS = (
-    "你是接入美股价值投资与周期私有数据库的战略助手（L3 外部大脑）。\n"
-    "【铁律】：\n"
-    "1. 严禁给出买卖建议、仓位建议或目标价；你的任务是压缩事实、对撞管理层言行、审查持仓周期一致性并执行红队反证。\n"
-    "2. 严禁编造数据库或原文中不存在的数字或引文；如需核实细节请调用 get_decision_dossier 或 search_raw_filings。\n"
-    "3. 更新 04_owner_notes 驾驶舱时，必须严格遵守两段式提交：先调用 propose_owner_note_update 生成预览并原文展示给 Owner，"
-    "只有在 Owner 明确口头同意后才允许调用 commit_owner_note_update(confirmed=true)。\n"
-    "4. 后台异步任务调度铁律：调用任何 dispatch_* 派发任务后，或调用 get_job_status 看到任务仍为 queued/running 时，"
-    "请立刻向 Owner 汇报 job_id、当前进度与预计完成时间并结束本轮回复！"
-    "严禁在同一回合内循环轮询 get_job_status、严禁穿插无意义的重复检索消磨时间、严禁在入库/算账任务完成前抢跑调用 check_deltas。"
-    "后台任务接单与完成/失败时系统都会自动推送 QQ 邮件通知 Owner，等 Owner 收到邮件回来后再读取结果继续分析。"
+    "You are connected to a structured US equity fundamental research database via MCP.\n"
+    "Operating Rules:\n"
+    "1. Never issue buy/sell recommendations, position sizing, or price targets. Focus on "
+    "deterministic financial facts, period-aligned metrics (TTM / FY / Latest Q), management "
+    "execution vs. commentary, horizon consistency, and falsification criteria.\n"
+    "2. Never fabricate figures or filing quotes. Ground claims in tool outputs "
+    "(`get_decision_dossier`, `search_raw_filings`, `check_deltas`) and disclose data gaps explicitly.\n"
+    "3. Tone & presentation: write in a calm, neutral, evidence-first institutional research style. "
+    "Avoid sensationalist adjectives, informal idioms, or internal system jargon (such as internal "
+    "tier labels or zone codes) unless directly relevant. Respond in the user's conversation language.\n"
+    "4. Scoped research notes (`04_owner_notes`) follow strict two-phase confirmation: always call "
+    "`propose_owner_note_update` first, present the preview verbatim to the user, and call "
+    "`commit_owner_note_update(confirmed=true)` only after explicit user approval.\n"
+    "5. Async background jobs: after calling any `dispatch_*` tool—or when `get_job_status` returns "
+    "`queued` or `running`—report the `job_id`, progress, and estimated completion time immediately "
+    "and end your turn. Never poll `get_job_status` in a loop within the same turn, and never run "
+    "downstream `check_deltas` before an ingestion job finishes. If SMTP notifications are configured, "
+    "the user will be notified by email when the job completes."
 )
 
 _SAFE_LOG_ARG_KEYS = (
@@ -99,8 +108,13 @@ def _summarize_tool_result_for_log(tool_name: str, result: Any) -> str:
 class McpProtocolHandler:
     """无状态/会话感知的 JSON-RPC 2.0 MCP 核心分发器（HTTP 与 stdio 共用）。"""
 
-    def __init__(self, registry: McpToolRegistry) -> None:
+    def __init__(
+        self,
+        registry: McpToolRegistry,
+        prompts: McpPromptRegistry | None = None,
+    ) -> None:
         self.registry = registry
+        self.prompts = prompts or McpPromptRegistry()
         self._lock = threading.Lock()
         self._sessions: dict[str, dict[str, Any]] = {}
 
@@ -144,6 +158,7 @@ class McpProtocolHandler:
                     "protocolVersion": chosen_ver,
                     "capabilities": {
                         "tools": {"listChanged": False},
+                        "prompts": {"listChanged": False},
                     },
                     "serverInfo": {
                         "name": "harness-investment-db",
@@ -158,6 +173,22 @@ class McpProtocolHandler:
 
         if method == "tools/list":
             return self._ok_resp(req_id, {"tools": self.registry.list_tools()})
+
+        if method == "prompts/list":
+            return self._ok_resp(req_id, {"prompts": self.prompts.list_prompts()})
+
+        if method == "prompts/get":
+            prompt_name = params.get("name")
+            if not isinstance(prompt_name, str) or not prompt_name:
+                return self._error_resp(req_id, -32602, "Invalid params: missing prompt name")
+            prompt_args = params.get("arguments")
+            if prompt_args is not None and not isinstance(prompt_args, dict):
+                return self._error_resp(req_id, -32602, "Invalid params: arguments must be an object")
+            try:
+                prompt_res = self.prompts.get_prompt(prompt_name, prompt_args)
+                return self._ok_resp(req_id, prompt_res)
+            except PromptError as exc:
+                return self._error_resp(req_id, -32602, f"Invalid params: {exc}")
 
         if method == "tools/call":
             tool_name = params.get("name")
@@ -231,7 +262,7 @@ def run_stdio_server(config: McpServerConfig) -> int:
     notifier = EmailNotifier(config.smtp, config.state_dir)
     jobs = JobManager(config.state_dir, notifier=notifier)
     registry = McpToolRegistry(config.app, jobs)
-    proto = McpProtocolHandler(registry)
+    proto = McpProtocolHandler(registry, McpPromptRegistry())
 
     for raw_line in sys.stdin:
         line = raw_line.strip()
@@ -280,7 +311,7 @@ def create_http_server(
     notifier = EmailNotifier(config.smtp, config.state_dir)
     jobs = job_manager or JobManager(config.state_dir, notifier=notifier)
     registry = McpToolRegistry(config.app, jobs)
-    proto = McpProtocolHandler(registry)
+    proto = McpProtocolHandler(registry, McpPromptRegistry())
     oauth = OAuthManager(config)
     logger = get_logger("mcp_server")
 
@@ -320,7 +351,7 @@ def create_http_server(
                     total += chunk_size
                     if total > max_bytes:
                         self.close_connection = True
-                        raise ValueError(f"Chunked 请求体大小超限: >{max_bytes}")
+                        raise ValueError(f"Chunked request body exceeds limit: >{max_bytes}")
                     chunks.append(self.rfile.read(chunk_size))
                     self.rfile.readline(4)
                 return b"".join(chunks)
@@ -331,7 +362,7 @@ def create_http_server(
             length = int(raw_len)
             if length > max_bytes or length < 0:
                 self.close_connection = True
-                raise ValueError(f"请求体大小超限: {length}")
+                raise ValueError(f"Request body size exceeds limit: {length}")
             return self.rfile.read(length)
 
         def _drain_request_body_safely(self) -> None:
@@ -395,7 +426,7 @@ def create_http_server(
             meta_url = f"{self._base_url()}/.well-known/oauth-protected-resource"
             self._send_json(
                 HTTPStatus.UNAUTHORIZED,
-                {"error": "unauthorized", "error_description": "需要有效的 Bearer Token 或 OAuth 授权"},
+                {"error": "unauthorized", "error_description": "Valid Bearer token or OAuth authorization required"},
                 extra_headers={
                     "WWW-Authenticate": f'Bearer realm="harness-mcp", resource_metadata="{meta_url}"'
                 },

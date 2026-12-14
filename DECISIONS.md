@@ -159,3 +159,13 @@
   2. **`briefing_engine` 大标的数自动 Map-Reduce + 断点续跑**：标的数 `≤ 3` 走原有单次快路径；`> 3` 自动切入两阶段流水线——Stage A（Map）由 `auditor` 按每 2 家串行完成单公司三分区档案、久期核查、言行对撞与局部双链并逐批落盘数据指纹校验的断点文件（`data/_mcp_state/briefing_checkpoints/`）；Stage B（Reduce）由 `reasoner` 仅基于压缩摘要与 Grade A 横评矩阵完成全局总装、跨公司洞见与 `Theme:` 双链；终稿成功后自动清理断点。
   3. **MCP 运行中同参防重（`JobManager`）**：4 项异步 `dispatch_*` 工具启用 `deduplicate_active=True`（忽略 `tickers` 顺序差异），若队列中已有同参任务在排队或执行，直接复用原 `job_id` 并提示外部 AI 勿重复派发或手工拆单。
 - **原因**：从传输层、推理架构层与网关调度层同步根除长报告读超时、大板块 `max_tokens` 截断及外部 AI 误判拆单重复烧钱问题。
+
+## ADR-018：控制面英文统一、Prompt 去偏与可配置双语输出层（`OUTPUT_LANG` / `NOTIFY_TIMEZONE`）
+- **日期**：2026-12-14
+- **状态**：Accepted（全部改动落于 `verified` 模块 `qualitative_curator`、`briefing_engine`、`delta_monitor`、`mcp_server` 及 `.env.example`，零触碰 `locked` 底座与 `contracts/`）
+- **背景**：项目开源后，原有 MCP `instructions`、17 项工具描述、L1/L2 内部 Prompt 及 SMTP 通知均以中文硬编码，且夹带个人习惯暗语（如“撞针”“铁律”“秒回”）、个案标的示例（如 `ORCL`、`MU`、`CHIPS`）及个人部署假设（“QQ 邮箱”/东八区），既增加了外部 MCP 客户端的跨语言理解与风格过拟合风险，也不利于非中文开源用户使用。
+- **决策内容**：
+  1. **MCP 控制面与工具层全英文**：将 `mcp_server` 的 `_SERVER_INSTRUCTIONS`、17 项工具 Schema/描述、任务进度与提示字段统一重构为克制、中性的机构投研/工程英文，移除“QQ 邮箱”与特定标的示例；同时新增标准 MCP `prompts/list` 与 `prompts/get` 能力（`deep-dive-ticker`、`peer-comparison`、`red-team-audit`、`update-research-note`）。
+  2. **L1/L2 英文推理骨架 + Prompt 去过拟合**：将 `qualitative_curator`（`PROMPT_VERSION="3.0.0"`）、`briefing_engine`（`BRIEFING_PROMPT_VERSION="2.0.0"`）与 `delta_monitor` 的系统提示词统一为中性英文骨架，清除个股/个案硬编码与戏剧化人设，并保留 `quote_snippet` 严格逐字英文引文门禁。
+  3. **可配置展示输出层（默认 `OUTPUT_LANG=en`、`NOTIFY_TIMEZONE=UTC`）**：通过 `modules/qualitative_curator/locale.py` 读取 `.env` / 环境变量中的 `OUTPUT_LANG`（`en` | `zh`）与 `NOTIFY_TIMEZONE`，控制落盘 Markdown 档案/简报、LLM 叙事字段语言及 SMTP 邮件模板与时区格式（`JobManager` 同时保留 `estimated_finish_at_cst` 向下兼容字段）。
+- **原因**：保持“英文控制面与思维链 + 可配置展示输出层”，消除跨语言翻译损耗与个人风格过拟合，同时兼顾开源默认英文体验与中文用户可选中文报告的诉求。

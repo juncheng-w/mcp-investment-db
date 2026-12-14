@@ -12,6 +12,10 @@ from modules.qualitative_curator.llm_client import (
     LlmResponse,
     summarize_llm_responses,
 )
+from modules.qualitative_curator.locale import (
+    narrative_language_instruction,
+    resolve_output_lang,
+)
 
 from .events import load_event_inbox, save_event_inbox
 from .policy import should_escalate_ticker
@@ -107,16 +111,14 @@ def triage_pending_events_for_ticker(
     policy_entry: dict[str, Any],
     max_batch_size: int = 12,
     force_no_escalate: bool = False,
+    output_lang: str | None = None,
 ) -> dict[str, Any]:
     """
-    单家标的的动态事件批量撞针与局部高阶裁决：
-      1. 无 pending 事件时 0 Token 跳过；
-      2. Stage A（triage -> 默认 fast）：把本批新事件与活假设包批量撞针，输出 NO_IMPACT / REINFORCES / CHALLENGES；
-      3. 立即将结果写回 event_inbox.jsonl 标记为 triaged（防重复计费）；
-      4. Stage B（auditor -> 默认 curator）：仅当出现 CHALLENGES 且标的通过预算门控（core / 击球区）时，
-         才唤醒高阶模型只对被挑战假设做局部裁决。
+    Single-ticker batch event triage and budget-gated escalation review.
     """
     norm_t = validate_ticker(ticker)
+    resolved_lang = resolve_output_lang(config, explicit=output_lang)
+    lang_directive = narrative_language_instruction(resolved_lang)
     all_records = load_event_inbox(config, norm_t)
     batch = _select_pending_batch(all_records, max_batch_size=max_batch_size)
 
@@ -131,7 +133,7 @@ def triage_pending_events_for_ticker(
             "challenges": [],
             "reinforces": [],
             "escalated": False,
-            "escalation_gate_reason": "无待审事件（0 Token）",
+            "escalation_gate_reason": "No pending events (0 tokens)",
             "auditor_verdict": None,
             "llm_usage": summarize_llm_responses([]),
         }
@@ -144,15 +146,17 @@ def triage_pending_events_for_ticker(
         llm_client = LlmClient(config)
 
     triage_sys = (
-        "你是美股价值投资私有数据库的动态事件撞针员（Triage）。\n"
-        "你的唯一职责：把下方【本批新市场事件】逐条对照该公司的【活假设包（红队失败路径、证伪红线、未兑现承诺与硬指标）】，"
-        "判断每条事件是否实质性冲击了既有投资逻辑。\n"
-        "【铁律】：\n"
-        "1. 严禁给出买卖建议或目标价；严禁编造事件原文或快照中不存在的数字。\n"
-        "2. 绝大多数常规新闻、程序性公告、市场情绪评论应果断判为 `NO_IMPACT`，绝不夸大噪音。\n"
-        "3. `verdict` 严格三选一：`NO_IMPACT`（无关/噪音）、`REINFORCES`（实质印证既有逻辑或承诺进展）、`CHALLENGES`（实质动摇假设、逼近红线或暴露新重大风险）。\n"
-        "4. `severity` 严格三选一：`NONE`（无冲击）、`WATCH`（值得跟踪观察）、`CRITICAL`（重大基本面/信用/监管/客户或指引冲击）。\n"
-        "5. 只输出一个合法 JSON 对象。"
+        "You are a market-event thesis triage analyst.\n"
+        "Evaluate each pending market event below against the company's active thesis context "
+        "(downside pathways, falsification criteria, pending commitments, and financial snapshot) to "
+        "determine whether the event materially alters the fundamental thesis.\n\n"
+        "Constraints:\n"
+        "1. Never provide buy/sell recommendations, position sizing, or price targets. Never invent figures.\n"
+        "2. Classify routine news, procedural filings, and market commentary as `NO_IMPACT`; avoid exaggerating noise.\n"
+        "3. `verdict` must be exactly one of: `NO_IMPACT`, `REINFORCES`, `CHALLENGES`.\n"
+        "4. `severity` must be exactly one of: `NONE`, `WATCH`, `CRITICAL`.\n"
+        "5. " + lang_directive + "\n"
+        "6. Output strictly one valid JSON object."
     )
 
     events_input = [
@@ -168,16 +172,16 @@ def triage_pending_events_for_ticker(
     ]
     triage_user = json.dumps(
         {
-            "living_thesis_packet": thesis_packet,
+            "active_thesis_context": thesis_packet,
             "pending_events": events_input,
             "output_template": {
                 "event_assessments": [
                     {
-                        "event_id": "原样返回事件 event_id",
+                        "event_id": "Exact event_id from pending_events",
                         "verdict": "NO_IMPACT | REINFORCES | CHALLENGES",
                         "severity": "NONE | WATCH | CRITICAL",
-                        "matched_criterion": "命中的红线/失败路径/承诺关键词（无则空字符串）",
-                        "rationale": "1-2 句客观中文依据",
+                        "matched_criterion": "Matched falsification criterion, downside pathway, or commitment (empty string if none)",
+                        "rationale": "1-2 concise, objective sentences explaining the assessment",
                     }
                 ]
             },
@@ -226,7 +230,7 @@ def triage_pending_events_for_ticker(
                 "verdict": "NO_IMPACT",
                 "severity": "NONE",
                 "matched_criterion": "",
-                "rationale": "批量撞针未标记实质冲击，归档处理。",
+                "rationale": "No material thesis impact flagged during batch triage.",
             },
         )
         rec["status"] = "triaged"
@@ -249,9 +253,9 @@ def triage_pending_events_for_ticker(
     escalated = False
     auditor_verdict: dict[str, Any] | None = None
     if not challenges:
-        gate_reason = "本批事件未触发 CHALLENGES（0 高阶调用）"
+        gate_reason = "No CHALLENGES verdicts in batch (0 escalation calls)"
     elif force_no_escalate:
-        gate_reason = "已指定 --no-escalate，停留在轻量 Triage 层"
+        gate_reason = "Escalation disabled via --no-escalate (triage tier only)"
     else:
         allowed, gate_reason = should_escalate_ticker(
             policy_entry, bundle.get("valuation_snapshot")
@@ -261,17 +265,20 @@ def triage_pending_events_for_ticker(
             if type(llm_client) is LlmClient:
                 config.require_credentials(["LLM_AUDITOR"])
             aud_sys = (
-                "你是美股价值投资私有数据库的首席假设复核官（Auditor）。\n"
-                "轻量 Triage 模型在动态跟踪中发现下方新事件可能挑战了该公司的既有投资假设或证伪红线。\n"
-                "你的唯一职责：基于【精简活假设包】与【被标记的挑战事件】，做出冷静、防过度反应的局部增量裁决。\n"
-                "【铁律】：\n"
-                "1. 严禁给出买卖建议、仓位建议或目标价；严禁编造数字。\n"
-                "2. `thesis_impact_level` 严格四选一：`FALSE_ALARM`（虚惊一场/短线噪音）、`MONITOR`（需持续观察但尚未证伪）、`THESIS_IMPAIRED`（核心假设已实质削弱）、`KILL_TRIGGERED`（已实质触及证伪红线）。\n"
-                "3. 只输出一个合法 JSON 对象。"
+                "You are a senior fundamental thesis review analyst.\n"
+                "The triage tier flagged the events below as potential challenges to the company's "
+                "investment thesis or falsification criteria. Using the active thesis context and the "
+                "flagged events, render a calm, measured incremental assessment that avoids overreacting "
+                "to short-term market noise.\n\n"
+                "Constraints:\n"
+                "1. Never provide buy/sell recommendations, position sizing, or price targets. Never invent figures.\n"
+                "2. `thesis_impact_level` must be one of: `FALSE_ALARM`, `MONITOR`, `THESIS_IMPAIRED`, `KILL_TRIGGERED`.\n"
+                "3. " + lang_directive + "\n"
+                "4. Output strictly one valid JSON object."
             )
             aud_user = json.dumps(
                 {
-                    "living_thesis_packet": thesis_packet,
+                    "active_thesis_context": thesis_packet,
                     "challenged_events": [
                         {
                             "event_id": c["event_id"],
@@ -285,9 +292,9 @@ def triage_pending_events_for_ticker(
                     ],
                     "output_template": {
                         "thesis_impact_level": "FALSE_ALARM | MONITOR | THESIS_IMPAIRED | KILL_TRIGGERED",
-                        "summary": "2-3 句客观中文裁决，阐明为何构成/不构成实质性逻辑损伤",
-                        "affected_criteria": ["受影响的证伪红线或失败路径名称"],
-                        "suggested_next_check": "1 句建议人类 Owner 下一步核查的具体一手证据或财报口径（严禁给买卖指令）",
+                        "summary": "2-3 objective sentences explaining whether the events materially impair the thesis",
+                        "affected_criteria": ["Names of impacted falsification criteria or downside pathways"],
+                        "suggested_next_check": "One concrete primary-source filing or financial metric to verify next (no trading advice)",
                     },
                 },
                 ensure_ascii=False,

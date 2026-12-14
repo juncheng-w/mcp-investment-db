@@ -22,6 +22,7 @@ from modules.core_store import (
 )
 from modules.core_store.logging_utils import utc_now_iso
 from modules.qualitative_curator.llm_client import LlmClient
+from modules.qualitative_curator.locale import normalize_output_lang, resolve_output_lang
 
 from .detector import (
     DeltaMonitorError,
@@ -34,18 +35,32 @@ from .evaluator import evaluate_kill_criteria_with_llm
 
 ProgressCallback = Callable[[str, str], None]
 
-_SEV_BADGE = {
+_SEV_BADGE_ZH = {
     "CRITICAL": "🔴 CRITICAL",
     "WARNING": "🟠 WARNING",
     "INFO": "🔵 INFO",
     "NONE": "🟢 无实质变化",
 }
 
-_KILL_BADGE = {
+_SEV_BADGE_EN = {
+    "CRITICAL": "CRITICAL",
+    "WARNING": "WARNING",
+    "INFO": "INFO",
+    "NONE": "NONE",
+}
+
+_KILL_BADGE_ZH = {
     "TRIGGERED": "🔴 已触及 (TRIGGERED)",
     "APPROACHING": "🟠 逼近红线 (APPROACHING)",
     "SAFE": "🟢 安全 (SAFE)",
     "INSUFFICIENT_DATA": "⚪ 数据不足 (INSUFFICIENT_DATA)",
+}
+
+_KILL_BADGE_EN = {
+    "TRIGGERED": "TRIGGERED",
+    "APPROACHING": "APPROACHING",
+    "SAFE": "SAFE",
+    "INSUFFICIENT_DATA": "INSUFFICIENT_DATA",
 }
 
 
@@ -63,72 +78,137 @@ def render_delta_report_markdown(
     ripples: list[dict[str, Any]],
     ai_evaluations: dict[str, dict[str, Any]],
     committed_baselines: list[str],
+    output_lang: str = "en",
 ) -> str:
-    """渲染高信噪比持有期增量监控简报（兼容 Obsidian 双链跳转）。"""
+    """Render holding-period delta and falsification monitor report in Markdown (en/zh)."""
+    lang = normalize_output_lang(output_lang)
     any_material = any(r["has_material_delta"] for r in ticker_results)
     ticker_links = ", ".join(
         f"[[04_owner_notes/{r['ticker']}|{r['ticker']}]]" for r in ticker_results
     )
+
+    if lang == "zh":
+        lines = [
+            "# 持有期增量异动与证伪红线监控（Delta Monitor）",
+            "",
+            f"- **巡检时间**：`{generated_at}` | **导航**：[[README|Vault 首页]] · [[03_curated_kb/evidence_links_readable|全局双链总索引]]",
+            f"- **巡检标的**：{ticker_links}",
+            f"- **总体状态**：{'⚠️ 检测到实质性异动或预警信号，请重点复核下方条目' if any_material else '✅ 无实质性基线变化（已自动过滤日常股价噪音，0 AI Token 消耗）'}",
+            f"- **本次已更新基线**：{', '.join(f'`{t}`' for t in committed_baselines) if committed_baselines else '无（保留旧基线直至手动确认）'}",
+            "",
+            "---",
+            "",
+            "## 1. 巡检总览看板",
+            "",
+            "| 标的 | 原型 | 检测模式 | 最高级别 | 异动条数 (实质) | 导航 |",
+            "| :--- | :--- | :---: | :---: | :---: | :--- |",
+        ]
+
+        for r in ticker_results:
+            t = r["ticker"]
+            mode_zh = "首次建基线" if r["mode"] == "initial_baseline" else "增量对比"
+            lines.append(
+                f"| **[[04_owner_notes/{t}|{t}]]** | `{r['archetype']}` | {mode_zh} | "
+                f"{_SEV_BADGE_ZH.get(r['max_severity'], r['max_severity'])} | "
+                f"{r['signals_count']} ({r['material_signals_count']}) | "
+                f"[[03_curated_kb/{t}/knowledge_readable|定性档案]] · [[03_curated_kb/{t}/backlinks|双链]] |"
+            )
+
+        lines.extend(["", "---", "", "## 2. Theme 枢纽跨公司传导预警（Backlink Ripples）"])
+        if not ripples:
+            lines.append("- 本次巡检未触发跨公司主题传导预警。")
+        else:
+            for rp in ripples:
+                lines.append(
+                    f"- **⚠️ [[04_owner_notes/{rp['trigger_ticker']}|{rp['trigger_ticker']}]]**（`{rp['trigger_severity']}`：{rp['trigger_summary']}）  \n"
+                    f"  ↳ 经由中继枢纽 [[03_curated_kb/evidence_links_readable#{rp['via_theme']}|{rp['via_theme']}]] "
+                    f"波及关联标的 **[[04_owner_notes/{rp['affected_ticker']}|{rp['affected_ticker']}]]** "
+                    f"（关联节点 `{rp['affected_anchor']}` / 关系 `{rp['affected_relation']}`）  \n"
+                    f"  传导依据：{rp['affected_rationale']}"
+                )
+
+        lines.extend(["", "---", "", "## 3. 逐标的增量异动与红线核查明细"])
+        for r in ticker_results:
+            t = r["ticker"]
+            lines.append(f"### [[04_owner_notes/{t}|{t}]] — {_SEV_BADGE_ZH.get(r['max_severity'], r['max_severity'])}")
+            if not r["signals"]:
+                lines.append("- ✅ 相比既有基线无实质性新公告、无关键财务跳变、无新增自主内部人交易。")
+            else:
+                for s in r["signals"]:
+                    lines.append(f"- **[{s['severity']}] {s['title']}**：{s['detail']}")
+
+            ev = ai_evaluations.get(t)
+            if ev and ev.get("evaluations"):
+                tier_label = "Triage 初筛 → Auditor 升级复核" if ev.get("escalated") else "Triage 轻量初筛"
+                lines.append(
+                    f"\n**证伪红线评估（{tier_label} · `{ev.get('model')}`）**：{ev.get('overall_risk_note')}"
+                )
+                for chk in ev["evaluations"]:
+                    lines.append(
+                        f"- {_KILL_BADGE_ZH.get(chk['status'], chk['status'])} **{chk['metric_or_event']}**（阈值：`{chk['threshold']}`）：{chk['evidence_note']}"
+                    )
+            lines.append("")
+
+        return "\n".join(lines)
+
     lines = [
-        "# 持有期增量异动与证伪红线监控（Delta Monitor）",
+        "# Holding-Period Delta & Falsification Monitor",
         "",
-        f"- **巡检时间**：`{generated_at}` | **导航**：[[README|Vault 首页]] · [[03_curated_kb/evidence_links_readable|全局双链总索引]]",
-        f"- **巡检标的**：{ticker_links}",
-        f"- **总体状态**：{'⚠️ 检测到实质性异动或预警信号，请重点复核下方条目' if any_material else '✅ 无实质性基线变化（已自动过滤日常股价噪音，0 AI Token 消耗）'}",
-        f"- **本次已更新基线**：{', '.join(f'`{t}`' for t in committed_baselines) if committed_baselines else '无（保留旧基线直至 Owner 确认）'}",
+        f"- **Checked At**: `{generated_at}` | **Links**: [[README|Vault Home]] · [[03_curated_kb/evidence_links_readable|Evidence Graph Index]]",
+        f"- **Tickers**: {ticker_links}",
+        f"- **Overall Status**: {'[ALERT] Material fundamental or filing deltas detected; review highlighted items below' if any_material else '[OK] No material baseline changes (routine price noise filtered, 0 AI tokens)'}",
+        f"- **Committed Baselines**: {', '.join(f'`{t}`' for t in committed_baselines) if committed_baselines else 'None (prior baselines retained until confirmed)'}",
         "",
         "---",
         "",
-        "## 1. 巡检总览看板",
+        "## 1. Summary Matrix",
         "",
-        "| 标的 | 原型 | 检测模式 | 最高级别 | 异动条数 (实质) | 导航 |",
+        "| Ticker | Archetype | Mode | Max Severity | Signals (Material) | Links |",
         "| :--- | :--- | :---: | :---: | :---: | :--- |",
     ]
 
     for r in ticker_results:
         t = r["ticker"]
-        mode_zh = "首次建基线" if r["mode"] == "initial_baseline" else "增量对比"
+        mode_en = "Initial Baseline" if r["mode"] == "initial_baseline" else "Incremental Diff"
         lines.append(
-            f"| **[[04_owner_notes/{t}|{t}]]** | `{r['archetype']}` | {mode_zh} | "
-            f"{_SEV_BADGE.get(r['max_severity'], r['max_severity'])} | "
+            f"| **[[04_owner_notes/{t}|{t}]]** | `{r['archetype']}` | {mode_en} | "
+            f"`{_SEV_BADGE_EN.get(r['max_severity'], r['max_severity'])}` | "
             f"{r['signals_count']} ({r['material_signals_count']}) | "
-            f"[[03_curated_kb/{t}/knowledge_readable|定性档案]] · [[03_curated_kb/{t}/backlinks|双链]] |"
+            f"[[03_curated_kb/{t}/knowledge_readable|Qualitative]] · [[03_curated_kb/{t}/backlinks|Backlinks]] |"
         )
 
-    lines.extend(["", "---", "", "## 2. Theme 枢纽跨公司传导预警（ADR-010 Backlink Ripples）"])
+    lines.extend(["", "---", "", "## 2. Cross-Company Theme Ripples"])
     if not ripples:
-        lines.append("- 本次巡检未触发跨公司主题传导预警。")
+        lines.append("- No cross-company theme propagation alerts triggered.")
     else:
         for rp in ripples:
             lines.append(
-                f"- **⚠️ [[04_owner_notes/{rp['trigger_ticker']}|{rp['trigger_ticker']}]]**（`{rp['trigger_severity']}`：{rp['trigger_summary']}）  \n"
-                f"  ↳ 经由中继枢纽 [[03_curated_kb/evidence_links_readable#{rp['via_theme']}|{rp['via_theme']}]] "
-                f"波及关联标的 **[[04_owner_notes/{rp['affected_ticker']}|{rp['affected_ticker']}]]** "
-                f"（关联节点 `{rp['affected_anchor']}` / 关系 `{rp['affected_relation']}`）  \n"
-                f"  传导依据：{rp['affected_rationale']}"
+                f"- **[ALERT] [[04_owner_notes/{rp['trigger_ticker']}|{rp['trigger_ticker']}]]** (`{rp['trigger_severity']}`: {rp['trigger_summary']})  \n"
+                f"  -> Via hub [[03_curated_kb/evidence_links_readable#{rp['via_theme']}|{rp['via_theme']}]] "
+                f"affecting **[[04_owner_notes/{rp['affected_ticker']}|{rp['affected_ticker']}]]** "
+                f"(anchor `{rp['affected_anchor']}` / relation `{rp['affected_relation']}`)  \n"
+                f"  Rationale: {rp['affected_rationale']}"
             )
 
-    lines.extend(["", "---", "", "## 3. 逐标的增量异动与红线核查明细"])
+    lines.extend(["", "---", "", "## 3. Per-Ticker Delta & Kill-Criteria Details"])
     for r in ticker_results:
         t = r["ticker"]
-        lines.append(f"### [[04_owner_notes/{t}|{t}]] — {_SEV_BADGE.get(r['max_severity'], r['max_severity'])}")
+        lines.append(f"### [[04_owner_notes/{t}|{t}]] — `{_SEV_BADGE_EN.get(r['max_severity'], r['max_severity'])}`")
         if not r["signals"]:
-            lines.append("- ✅ 相比既有基线无实质性新公告、无关键财务跳变、无新增自主内部人交易。")
+            lines.append("- No material new SEC filings, financial step-changes, or discretionary insider trades relative to baseline.")
         else:
             for s in r["signals"]:
-                lines.append(
-                    f"- **[{s['severity']}] {s['title']}**：{s['detail']}"
-                )
+                lines.append(f"- **[{s['severity']}] {s['title']}**: {s['detail']}")
 
         ev = ai_evaluations.get(t)
         if ev and ev.get("evaluations"):
-            tier_label = "Triage 初筛 → Auditor 升级复核" if ev.get("escalated") else "Triage 轻量初筛"
+            tier_label = "Triage -> Auditor Escalation" if ev.get("escalated") else "Triage Check"
             lines.append(
-                f"\n**证伪红线评估（{tier_label} · `{ev.get('model')}`）**：{ev.get('overall_risk_note')}"
+                f"\n**Falsification Assessment ({tier_label} · `{ev.get('model')}`)**: {ev.get('overall_risk_note')}"
             )
             for chk in ev["evaluations"]:
                 lines.append(
-                    f"- {_KILL_BADGE.get(chk['status'], chk['status'])} **{chk['metric_or_event']}**（阈值：`{chk['threshold']}`）：{chk['evidence_note']}"
+                    f"- `{_KILL_BADGE_EN.get(chk['status'], chk['status'])}` **{chk['metric_or_event']}** (threshold: `{chk['threshold']}`): {chk['evidence_note']}"
                 )
         lines.append("")
 
@@ -144,6 +224,7 @@ def run_delta_monitor(
     commit_baseline: bool = False,
     llm_client: LlmClient | None = None,
     as_of_date: date | None = None,
+    output_lang: str | None = None,
     progress_cb: ProgressCallback | None = None,
 ) -> dict[str, Any]:
     """
@@ -157,6 +238,7 @@ def run_delta_monitor(
         raise DeltaMonitorError("tickers 列表不能为空")
 
     logger = get_logger("delta_monitor")
+    resolved_lang = resolve_output_lang(config, explicit=output_lang)
     init_workspace(config)
     norm_tickers = [validate_ticker(t) for t in tickers]
 
@@ -209,6 +291,7 @@ def run_delta_monitor(
                         delta_result=r,
                         knowledge=bundles_by_ticker[t].get("knowledge"),
                         escalate_on_alert=escalate_on_alert,
+                        output_lang=resolved_lang,
                     )
                     if ev.get("escalated"):
                         emit("ai_kill_escalate", f"{t} 检出红线预警，已升级 Auditor ({ev.get('auditor_model')}) 复核")
@@ -249,6 +332,7 @@ def run_delta_monitor(
             ripples=ripples,
             ai_evaluations=ai_evaluations,
             committed_baselines=committed_baselines,
+            output_lang=resolved_lang,
         )
 
         # 写入隔离运行目录 runs/ 与同步 Obsidian 视图 data/05_briefings/delta_monitor_latest.md
@@ -259,6 +343,7 @@ def run_delta_monitor(
         data_payload = {
             "schema_version": "1.0.0",
             "generated_at": generated_at,
+            "output_lang": resolved_lang,
             "tickers": norm_tickers,
             "committed_baselines": committed_baselines,
             "ticker_results": ticker_results,

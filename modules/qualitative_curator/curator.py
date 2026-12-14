@@ -28,9 +28,15 @@ from .gate import (
     verify_citations_against_vault,
 )
 from .llm_client import LlmClient, LlmClientError, LlmResponse, summarize_llm_responses
+from .locale import (
+    get_archetype_prompt_guidance,
+    narrative_language_instruction,
+    normalize_output_lang,
+    resolve_output_lang,
+)
 from .slicer import build_source_packet
 
-PROMPT_VERSION = "2.0.0"
+PROMPT_VERSION = "3.0.0"
 ProgressCallback = Callable[[str, str], None]
 
 
@@ -92,6 +98,7 @@ def _load_readonly_metrics_context(config: AppConfig, ticker: str) -> dict[str, 
 def _fast_triage_optional(
     llm: LlmClient,
     ticker: str,
+    archetype: str,
     archetype_cfg: dict[str, Any],
     packet: list[dict[str, Any]],
 ) -> tuple[str | None, LlmResponse | None]:
@@ -103,6 +110,7 @@ def _fast_triage_optional(
     if not aux_docs:
         return None, None
 
+    guidance = get_archetype_prompt_guidance(archetype, archetype_cfg)
     blocks = []
     for d in aux_docs:
         blocks.append(
@@ -110,12 +118,16 @@ def _fast_triage_optional(
             f"{d['excerpt'][:7000]}"
         )
     sys_prompt = (
-        "你是美股投研文档初筛员（Triage）。只负责从 8-K 与 DEF 14A 切片中挑选出对价值投资与资本配置"
-        "最关键的 3-5 条信息点，并原样抄录对应的英文短句（Verbatim Quote，不得改写）。"
-        "输出严格为 JSON: {\"highlights\": [{\"source_doc\": \"...\", \"topic\": \"...\", \"verbatim_quote\": \"...\"}]}"
+        "You are a financial document triage analyst.\n"
+        "Review the 8-K and DEF 14A excerpts below and extract the 3 to 5 most material items "
+        "relevant to business fundamentals, governance incentives, and capital allocation.\n"
+        "Constraints:\n"
+        "1. Each `verbatim_quote` must be copied character-for-character from the English source text.\n"
+        "2. Do not offer investment recommendations or price targets.\n"
+        '3. Output strictly one valid JSON object: {"highlights": [{"source_doc": "...", "topic": "...", "verbatim_quote": "..."}]}.'
     )
     user_prompt = (
-        f"公司: {ticker} | 研究原型关注点: {json.dumps(archetype_cfg['qualitative_focus'], ensure_ascii=False)}\n\n"
+        f"Company: {ticker} | Archetype focus: {json.dumps(guidance['qualitative_focus'], ensure_ascii=False)}\n\n"
         + "\n\n".join(blocks)
     )
     try:
@@ -135,19 +147,31 @@ def _build_extractor_prompts(
     packet: list[dict[str, Any]],
     fast_highlights: str | None,
     now_iso: str,
+    output_lang: str = "en",
 ) -> tuple[str, str]:
     """第 1 步（extractor -> 默认回落 fast）：忠实摘录 profile / cycle_timeline / promise_tracker。"""
+    guidance = get_archetype_prompt_guidance(archetype, archetype_cfg)
+    lang_directive = narrative_language_instruction(output_lang)
+
     system_prompt = (
-        "你是美股价值投资私有数据库的定性事实摘录员（Extractor）。\n"
-        "你的唯一职责是从原始 SEC 财报/公告/电话会底稿中，严格按给定 JSON 模板忠实抽取事实档案"
-        "（仅抽取 `profile`、`cycle_timeline`、`promise_tracker` 三块，不需要设计红队反证）。\n\n"
-        "【最高铁律（违反任何一条都将被程序门禁直接拦截）】：\n"
-        "1. 绝不给出买卖建议或目标价；绝不编造任何财报中未出现的数字（硬数字以提供的 Metrics DB 只读事实为准）。\n"
-        "2. 所有分析描述请使用**简洁、专业的中文**；但每一条 `citations[].quote_snippet` **必须原封不动逐字复制自下方提供文档中的英文原文短句**（建议 8–25 个英文词，不要翻译、不要改写、不要拼接不存在的词），以便程序在原始文件中精确验证！\n"
-        "3. `citations[].source_doc` 必须精确填写下方标注的 `SOURCE_DOC` 相对路径（例如 `sec/10-K/...txt`）。\n"
-        "4. `cycle_timeline` 必须至少覆盖最近 2–3 个有底稿支撑的报告期（按时间由旧到新排列），并在 `delta_vs_prior_quarter` 中具体说明相比上期的口径变化。\n"
-        "5. 每个字段表述务必凝练高密度（每项 1–2 句，引文每块 1–2 条即可），字符串内如出现英文双引号必须严格转义为 `\\\"`。\n"
-        "6. 只输出一个合法 JSON 对象，严禁输出任何 JSON 之外的多余文字。"
+        "You are a factual qualitative research extractor for an equity fundamental database.\n"
+        "Your sole responsibility is to extract structured, verifiable facts from raw SEC filings "
+        "and transcripts strictly matching the JSON schema below (only `profile`, `cycle_timeline`, "
+        "and `promise_tracker`; downside risk modeling is handled in a separate stage).\n\n"
+        "Constraints (schema and citation gates validate every field deterministically):\n"
+        "1. Never provide buy/sell recommendations, position sizing, or price targets. Never invent "
+        "figures not present in the filings or the read-only Metrics DB summary.\n"
+        "2. " + lang_directive + "\n"
+        "3. Every `citations[].quote_snippet` must be an exact, verbatim English substring copied "
+        "character-for-character from the source excerpts below (8-25 words recommended; do not "
+        "translate, paraphrase, or stitch non-contiguous sentences).\n"
+        "4. `citations[].source_doc` must match one of the exact `SOURCE_DOC` relative paths below.\n"
+        "5. `cycle_timeline` must cover at least the most recent 2-3 supported reporting periods in "
+        "chronological order (oldest to newest), detailing sequential tone or guidance changes in "
+        "`delta_vs_prior_quarter`.\n"
+        "6. Keep each field concise and factual (1-2 sentences per item; 1-2 citations per block). "
+        "Escape any literal double quotes inside JSON strings as `\\\"`.\n"
+        "7. Output strictly one valid JSON object with no surrounding prose or markdown fences."
     )
 
     schema_example = {
@@ -156,14 +180,14 @@ def _build_extractor_prompts(
         "archetype": archetype,
         "updated_at": now_iso,
         "profile": {
-            "business_model": "中文概括商业模式与盈利核心",
-            "revenue_drivers": ["驱动因素1", "驱动因素2"],
-            "moat_sources": ["护城河来源1", "护城河来源2"],
-            "moat_erosion_signs": ["当前观察到的潜在侵蚀迹象（若无则写明观察焦点）"],
-            "capital_allocation_incentives": "来自 DEF 14A 的高管年度/长期考核挂钩指标与资本配置纪律评价",
+            "business_model": "Concise summary of core business model and unit economics",
+            "revenue_drivers": ["Primary revenue driver 1", "Primary revenue driver 2"],
+            "moat_sources": ["Competitive advantage source 1", "Competitive advantage source 2"],
+            "moat_erosion_signs": ["Observed erosion indicators, or key monitoring points if none"],
+            "capital_allocation_incentives": "Executive compensation metrics (DEF 14A CD&A) and capital allocation track record",
             "citations": [
                 {
-                    "source_doc": "必须精确匹配提供的 SOURCE_DOC",
+                    "source_doc": "Exact SOURCE_DOC path from documents below",
                     "period": "FY2026",
                     "location": "Item 1 Business / DEF 14A CD&A",
                     "quote_snippet": "exact verbatim English quote copied directly from the filing",
@@ -174,15 +198,15 @@ def _build_extractor_prompts(
             {
                 "fiscal_period": "FY2026Q3",
                 "period_end_date": "2026-05-28",
-                "demand_tone": "中文总结管理层对需求口径",
-                "pricing_power_tone": "中文总结定价/毛利口径",
-                "inventory_or_capacity_note": "中文总结库存/产能/交付口径",
-                "capex_guidance_note": "中文总结资本开支口径",
-                "capital_return_note": "中文总结回购/分红/偿债动作",
-                "delta_vs_prior_quarter": "中文总结相比上一期的关键变化点",
+                "demand_tone": "Management commentary on end-market demand",
+                "pricing_power_tone": "Management commentary on pricing and gross margin trajectory",
+                "inventory_or_capacity_note": "Commentary on inventory levels, capacity utilization, or lead times",
+                "capex_guidance_note": "Capital expenditure plans and investment intensity",
+                "capital_return_note": "Share repurchases, dividends, or debt reduction actions",
+                "delta_vs_prior_quarter": "Key sequential change relative to the prior period",
                 "citations": [
                     {
-                        "source_doc": "必须精确匹配提供的 SOURCE_DOC",
+                        "source_doc": "Exact SOURCE_DOC path from documents below",
                         "period": "FY2026Q3",
                         "location": "Item 2 MD&A",
                         "quote_snippet": "exact verbatim English quote copied directly from the filing",
@@ -193,13 +217,13 @@ def _build_extractor_prompts(
         "promise_tracker": [
             {
                 "made_in_period": "FY2025",
-                "commitment": "管理层在财报/公告中给出的具体战略、CapEx、回购或业务目标",
+                "commitment": "Specific operational, CapEx, margin, or capital-return commitment stated by management",
                 "target_window": "FY2026",
-                "status": "kept | partially_kept | missed | pending | withdrawn 五选一",
-                "verification_note": "结合最新财报事实说明兑现或进展情况",
+                "status": "One of: kept | partially_kept | missed | pending | withdrawn",
+                "verification_note": "Factual progress or outcome based on subsequent filings",
                 "citations": [
                     {
-                        "source_doc": "必须精确匹配提供的 SOURCE_DOC",
+                        "source_doc": "Exact SOURCE_DOC path from documents below",
                         "period": "FY2026",
                         "location": "Item 7 MD&A",
                         "quote_snippet": "exact verbatim English quote copied directly from the filing",
@@ -220,10 +244,10 @@ def _build_extractor_prompts(
         )
 
     parts = [
-        f"目标公司: {ticker} ({metrics_ctx['company'].get('company_name')})",
-        f"已确认原型 (Archetype): {archetype} ({archetype_cfg.get('label_zh')})",
-        f"该原型定性抽取重点: {json.dumps(archetype_cfg['qualitative_focus'], ensure_ascii=False)}",
-        "\n【只读硬数据参考（来自确定性 Metrics DB，仅供背景核对，严禁篡改）】：\n"
+        f"Target company: {ticker} ({metrics_ctx['company'].get('company_name')})",
+        f"Assigned archetype: {archetype} ({guidance['label']})",
+        f"Archetype qualitative focus: {json.dumps(guidance['qualitative_focus'], ensure_ascii=False)}",
+        "\nRead-only deterministic financial context (from Metrics DB; do not alter or extrapolate):\n"
         + json.dumps(
             {
                 "valuation_snapshot": metrics_ctx["valuation_snapshot"],
@@ -234,13 +258,16 @@ def _build_extractor_prompts(
         ),
     ]
     if fast_highlights:
-        parts.append(f"\n【Triage 初筛线索（8-K / DEF 14A 重点提示）】：\n{fast_highlights}")
+        parts.append(f"\nTriage highlights (8-K / DEF 14A index clues):\n{fast_highlights}")
 
     parts.append(
-        "\n【严格输出 JSON 模板（字段名不可增删改拼写）】：\n"
+        "\nStrict JSON output schema (preserve all key names exactly):\n"
         + json.dumps(schema_example, ensure_ascii=False, indent=2)
     )
-    parts.append("\n【原始一手底稿（引文 quote_snippet 必须逐字复制自以下文本）】：\n" + "\n".join(doc_sections))
+    parts.append(
+        "\nPrimary source excerpts (`quote_snippet` must be copied verbatim from these texts):\n"
+        + "\n".join(doc_sections)
+    )
 
     return system_prompt, "\n".join(parts)
 
@@ -296,48 +323,56 @@ def _build_auditor_prompts(
     metrics_ctx: dict[str, Any],
     extracted_facts: dict[str, Any],
     packet: list[dict[str, Any]],
+    output_lang: str = "en",
 ) -> tuple[str, str]:
     """第 2 步（auditor -> 默认回落 curator）：基于精简事实与风险片段专注设计红队与证伪阈值。"""
+    guidance = get_archetype_prompt_guidance(archetype, archetype_cfg)
+    lang_directive = narrative_language_instruction(output_lang)
+
     system_prompt = (
-        "你是美股价值投资私有数据库的首席红队审计官（Auditor）。\n"
-        "上游 Extractor 已完成基础事实摘录，你的唯一职责是结合硬指标、已摘录档案与下方精简风险原文，"
-        "为该公司设计高锐度的 `red_team`（最可能亏大钱的失败路径 + 可量化证伪红线 Kill Criteria）。\n\n"
-        "【铁律】：\n"
-        "1. 绝不给出买卖建议或目标价；严禁编造硬数字。\n"
-        "2. `red_team.top_failure_paths` 至少 2 条、`red_team.kill_criteria` 至少 2 条，必须紧扣该公司所属 `archetype` 的核心风险与可量化阈值。\n"
-        "3. `red_team.citations` 至少 1 条，其中 `source_doc` 必须精确匹配下方提供的 `SOURCE_DOC`，`quote_snippet` 必须一字不差逐字复制自下方原文片段中的英文短句（8–25 词）。\n"
-        "4. 只输出一个合法 JSON 对象，顶层包含 `red_team` 键，严禁输出任何多余文字。"
+        "You are a downside-risk and thesis-falsification analyst for an equity fundamental database.\n"
+        "Using the deterministic financial summary, the extracted qualitative facts, and the risk "
+        "excerpts below, construct the `red_team` section defining primary downside scenarios and "
+        "measurable falsification thresholds (`kill_criteria`).\n\n"
+        "Constraints:\n"
+        "1. Never provide buy/sell recommendations, position sizing, or price targets. Never invent metrics.\n"
+        "2. " + lang_directive + "\n"
+        "3. Provide at least 2 `red_team.top_failure_paths` entries and at least 2 `red_team.kill_criteria` "
+        "entries grounded in the company's archetype risk profile and measurable thresholds.\n"
+        "4. Provide at least 1 `red_team.citations` entry where `source_doc` matches an exact `SOURCE_DOC` "
+        "below and `quote_snippet` is copied verbatim in English (8-25 words).\n"
+        "5. Output strictly one valid JSON object containing the top-level `red_team` key, with no extra text."
     )
 
     schema_example = {
         "red_team": {
             "top_failure_paths": [
                 {
-                    "scenario": "具体亏钱情景名称",
-                    "mechanism": "传导机制（结合公司原型与财务结构）",
-                    "early_warning_signal": "提前可观察到的先兆信号",
+                    "scenario": "Specific downside scenario name",
+                    "mechanism": "Transmission mechanism linking industry cycle or capital structure to impairment",
+                    "early_warning_signal": "Observable leading indicator",
                 },
                 {
-                    "scenario": "第二条失败路径",
-                    "mechanism": "传导机制",
-                    "early_warning_signal": "先兆信号",
+                    "scenario": "Second downside scenario",
+                    "mechanism": "Transmission mechanism",
+                    "early_warning_signal": "Observable leading indicator",
                 },
             ],
             "kill_criteria": [
                 {
-                    "metric_or_event": "可跟踪指标或事件",
-                    "threshold": "明确量化阈值或触发条件",
-                    "rationale": "一旦触发为何意味着原投资逻辑证伪",
+                    "metric_or_event": "Trackable metric or corporate event",
+                    "threshold": "Explicit quantitative threshold or trigger condition",
+                    "rationale": "Why breaching this threshold invalidates the core investment thesis",
                 },
                 {
-                    "metric_or_event": "第二条证伪指标",
-                    "threshold": "量化阈值",
-                    "rationale": "逻辑说明",
+                    "metric_or_event": "Second falsification metric or event",
+                    "threshold": "Quantitative threshold",
+                    "rationale": "Falsification rationale",
                 },
             ],
             "citations": [
                 {
-                    "source_doc": "必须精确匹配提供的 SOURCE_DOC",
+                    "source_doc": "Exact SOURCE_DOC path from excerpts below",
                     "period": "FY2026",
                     "location": "Item 1A Risk Factors",
                     "quote_snippet": "exact verbatim English quote copied directly from the risk excerpt",
@@ -359,10 +394,10 @@ def _build_auditor_prompts(
     }
 
     parts = [
-        f"目标公司: {ticker} ({metrics_ctx['company'].get('company_name')})",
-        f"已确认原型 (Archetype): {archetype} ({archetype_cfg.get('label_zh')})",
-        f"该原型红队唱空主题: {json.dumps(archetype_cfg['red_team_themes'], ensure_ascii=False)}",
-        "\n【只读硬数据摘要（Metrics DB）】：\n"
+        f"Target company: {ticker} ({metrics_ctx['company'].get('company_name')})",
+        f"Assigned archetype: {archetype} ({guidance['label']})",
+        f"Archetype risk themes: {json.dumps(guidance['red_team_themes'], ensure_ascii=False)}",
+        "\nRead-only financial summary (Metrics DB):\n"
         + json.dumps(
             {
                 "valuation_snapshot": metrics_ctx["valuation_snapshot"],
@@ -372,10 +407,10 @@ def _build_auditor_prompts(
             ensure_ascii=False,
             indent=2,
         ),
-        "\n【已抽取结构化事实摘要（由 Extractor 生成）】：\n"
+        "\nExtracted qualitative facts (from Extractor):\n"
         + json.dumps(compact_facts, ensure_ascii=False, indent=2),
-        "\n【严格输出 JSON 模板】：\n" + json.dumps(schema_example, ensure_ascii=False, indent=2),
-        "\n【精简风险与关键词原文片段（red_team.citations.quote_snippet 必须逐字复制自此处）】：\n"
+        "\nStrict JSON output schema:\n" + json.dumps(schema_example, ensure_ascii=False, indent=2),
+        "\nRisk factors and keyword excerpts (`red_team.citations.quote_snippet` must be copied verbatim from here):\n"
         + "\n\n".join(risk_blocks),
     ]
     return system_prompt, "\n".join(parts)
@@ -403,10 +438,11 @@ def _build_localized_repair_prompts(
 ) -> tuple[str, str]:
     """构造仅包含出错区块与必要底稿片段的轻量修复 Prompt（路由至 repair -> fast）。"""
     sys_prompt = (
-        "你是 JSON 入库门禁修复专员（Repair）。\n"
-        "你的唯一职责是严格按照错误清单修正下方指定的 JSON 区块（尤其是把 `quote_snippet` 替换为底稿中一字不差的英文原句，"
-        "确保 `source_doc` 精确来自允许列表），绝不改动其它无关内容。\n"
-        "只输出包含待修区块键名的合法 JSON 对象，严禁输出任何多余文字。"
+        "You are a JSON validation-gate repair specialist.\n"
+        "Fix only the failing sections listed below according to the gate errors (in particular, "
+        "replace invalid `quote_snippet` values with exact verbatim English substrings from the "
+        "source documents and ensure `source_doc` matches an allowed path). Preserve all valid prose.\n"
+        "Output strictly a valid JSON object containing only the failing top-level section keys."
     )
     failing_subset = {sec: candidate.get(sec) for sec in failing_sections}
     valid_docs = [str(p["source_doc"]) for p in packet]
@@ -415,103 +451,180 @@ def _build_localized_repair_prompts(
         for p in packet
     )
     user_prompt = (
-        "以下区块未通过严格入库校验门禁，错误清单如下：\n"
+        "The following sections failed schema or verbatim-citation validation:\n"
         + "\n".join(f"- {e}" for e in gate_errors)
-        + f"\n\n允许的 SOURCE_DOC 精确路径列表: {json.dumps(valid_docs, ensure_ascii=False)}"
-        + f"\n\n请只返回修正后的这几个顶层键 {json.dumps(failing_sections, ensure_ascii=False)} 组成的 JSON 对象：\n"
+        + f"\n\nAllowed exact SOURCE_DOC paths: {json.dumps(valid_docs, ensure_ascii=False)}"
+        + f"\n\nReturn a JSON object containing only these top-level keys {json.dumps(failing_sections, ensure_ascii=False)}:\n"
         + json.dumps(failing_subset, ensure_ascii=False, indent=2)
-        + "\n\n【原始底稿复核参考（quote_snippet 必须逐字复制）】：\n"
+        + "\n\nSource document excerpts for verbatim citation verification:\n"
         + doc_refs
     )
     return sys_prompt, user_prompt
 
 
-def render_readable_markdown(knowledge: dict[str, Any]) -> str:
-    """将结构化定性 JSON 渲染为人类 Owner 易读的 Markdown 档案视图。"""
+def render_readable_markdown(
+    knowledge: dict[str, Any],
+    *,
+    output_lang: str | None = None,
+) -> str:
+    """将结构化定性 JSON 渲染为易读的 Markdown 档案视图（支持 en/zh）。"""
     meta = knowledge.get("curation_meta") or {}
+    lang = normalize_output_lang(output_lang or meta.get("output_lang") or "en")
     prof = knowledge["profile"]
     rt = knowledge["red_team"]
 
     def fmt_cits(cits: list[dict[str, Any]]) -> list[str]:
+        src_label = "来源" if lang == "zh" else "Source"
         out = []
         for c in cits:
             out.append(
-                f"  - 来源: `{c['source_doc']}` ({c['period']} | {c['location']})  \n"
+                f"  - {src_label}: `{c['source_doc']}` ({c['period']} | {c['location']})  \n"
                 f"    > \"{c['quote_snippet']}\""
             )
         return out
 
+    if lang == "zh":
+        lines = [
+            f"# 定性知识档案：{knowledge['ticker']} (`{knowledge['archetype']}`)",
+            "",
+            f"- **更新时间**：`{knowledge['updated_at']}`",
+            f"- **事实摘录模型 (`extractor`)**：`{meta.get('extracted_by_model', 'N/A')}` | **风险分析模型 (`auditor`)**：`{meta.get('audited_by_model', meta.get('extracted_by_model', 'N/A'))}`（Prompt v`{meta.get('prompt_version', PROMPT_VERSION)}`）",
+            f"- **门禁核验通过引文数**：`{meta.get('verified_citations_count', 'N/A')}` 条（100% 在 Raw Vault 原文查证）",
+            "",
+            "---",
+            "",
+            "## 1. 商业模式、护城河与管理层激励（Profile）",
+            f"- **商业模式**：{prof['business_model']}",
+            "- **核心收入驱动**：" + "；".join(prof["revenue_drivers"]),
+            "- **护城河来源**：" + "；".join(prof["moat_sources"]),
+            "- **潜在侵蚀观察点**：" + ("；".join(prof.get("moat_erosion_signs") or []) or "暂无"),
+            f"- **高管激励与资本配置（DEF 14A）**：{prof['capital_allocation_incentives']}",
+            "- **原文佐证**：",
+            *fmt_cits(prof["citations"]),
+            "",
+            "---",
+            "",
+            "## 2. 周期与管理层口径时间线（Append-Only Cycle Timeline）",
+        ]
+        for entry in knowledge["cycle_timeline"]:
+            lines.extend(
+                [
+                    f"### {entry['fiscal_period']}（截止 `{entry['period_end_date']}`）",
+                    f"- **需求口径**：{entry['demand_tone']}",
+                    f"- **定价/毛利口径**：{entry['pricing_power_tone']}",
+                    f"- **库存/产能/交付**：{entry['inventory_or_capacity_note']}",
+                    f"- **CapEx 指引**：{entry['capex_guidance_note']}",
+                    f"- **股东回报/资本动作**：{entry.get('capital_return_note') or '未重点提及'}",
+                    f"- **较上期核心变化（Delta）**：**{entry['delta_vs_prior_quarter']}**",
+                    "- **原文佐证**：",
+                    *fmt_cits(entry["citations"]),
+                    "",
+                ]
+            )
+        lines.extend(["---", "", "## 3. 管理层承诺与兑现追踪（Promise Tracker）"])
+        if not knowledge["promise_tracker"]:
+            lines.append("- 本期暂无可量化追踪的历史承诺条目。")
+        else:
+            for p in knowledge["promise_tracker"]:
+                lines.extend(
+                    [
+                        f"- **[{p['status'].upper()}]**（立项 `{p['made_in_period']}` / 目标窗 `{p['target_window']}`）：{p['commitment']}",
+                        f"  - 核验情况：{p['verification_note']}",
+                        *fmt_cits(p["citations"]),
+                    ]
+                )
+        lines.extend(["", "---", "", "## 4. 下行风险与证伪红线（Red Team & Kill Criteria）", "### 核心下行路径"])
+        for idx, fp in enumerate(rt["top_failure_paths"], start=1):
+            lines.extend(
+                [
+                    f"{idx}. **{fp['scenario']}**",
+                    f"   - 传导机制：{fp['mechanism']}",
+                    f"   - 早期预警信号：{fp['early_warning_signal']}",
+                ]
+            )
+        lines.extend(["", "### 证伪指标（Kill Criteria）"])
+        for idx, kc in enumerate(rt["kill_criteria"], start=1):
+            lines.extend(
+                [
+                    f"{idx}. **{kc['metric_or_event']}** — 阈值：`{kc['threshold']}`",
+                    f"   - 逻辑说明：{kc['rationale']}",
+                ]
+            )
+        lines.extend(["", "- **风险原文佐证**：", *fmt_cits(rt["citations"]), ""])
+        return "\n".join(lines)
+
     lines = [
-        f"# 定性知识档案：{knowledge['ticker']} (`{knowledge['archetype']}`)",
+        f"# Qualitative Dossier: {knowledge['ticker']} (`{knowledge['archetype']}`)",
         "",
-        f"- **更新时间**：`{knowledge['updated_at']}`",
-        f"- **事实摘录模型 (`extractor`)**：`{meta.get('extracted_by_model', 'N/A')}` | **红队审计模型 (`auditor`)**：`{meta.get('audited_by_model', meta.get('extracted_by_model', 'N/A'))}`（Prompt v`{meta.get('prompt_version', PROMPT_VERSION)}`）",
-        f"- **门禁核验通过引文数**：`{meta.get('verified_citations_count', 'N/A')}` 条（100% 在 Raw Vault 原文查证）",
+        f"- **Updated At**: `{knowledge['updated_at']}`",
+        f"- **Extractor (`extractor`)**: `{meta.get('extracted_by_model', 'N/A')}` | **Risk Analyst (`auditor`)**: `{meta.get('audited_by_model', meta.get('extracted_by_model', 'N/A'))}` (Prompt v`{meta.get('prompt_version', PROMPT_VERSION)}`)",
+        f"- **Verified Citations**: `{meta.get('verified_citations_count', 'N/A')}` (100% verified against Raw Vault filings)",
         "",
         "---",
         "",
-        "## 1. 商业模式、护城河与管理层激励（Profile）",
-        f"- **商业模式**：{prof['business_model']}",
-        "- **核心收入驱动**：" + "；".join(prof["revenue_drivers"]),
-        "- **护城河来源**：" + "；".join(prof["moat_sources"]),
-        "- **潜在侵蚀观察点**：" + ("；".join(prof.get("moat_erosion_signs") or []) or "暂无"),
-        f"- **高管激励与资本配置（DEF 14A）**：{prof['capital_allocation_incentives']}",
-        "- **原文佐证**：",
+        "## 1. Business Model, Moat & Governance Incentives (Profile)",
+        f"- **Business Model**: {prof['business_model']}",
+        "- **Revenue Drivers**: " + "; ".join(prof["revenue_drivers"]),
+        "- **Moat Sources**: " + "; ".join(prof["moat_sources"]),
+        "- **Moat Erosion Indicators**: " + ("; ".join(prof.get("moat_erosion_signs") or []) or "None noted"),
+        f"- **Executive Incentives & Capital Allocation (DEF 14A)**: {prof['capital_allocation_incentives']}",
+        "- **Supporting Citations**:",
         *fmt_cits(prof["citations"]),
         "",
         "---",
         "",
-        "## 2. 周期与管理层口径时间线（Append-Only Cycle Timeline）",
+        "## 2. Cycle & Management Commentary Timeline (Append-Only)",
     ]
 
     for entry in knowledge["cycle_timeline"]:
         lines.extend(
             [
-                f"### {entry['fiscal_period']}（截止 `{entry['period_end_date']}`）",
-                f"- **需求口径**：{entry['demand_tone']}",
-                f"- **定价/毛利口径**：{entry['pricing_power_tone']}",
-                f"- **库存/产能/交付**：{entry['inventory_or_capacity_note']}",
-                f"- **CapEx 指引**：{entry['capex_guidance_note']}",
-                f"- **股东回报/资本动作**：{entry.get('capital_return_note') or '未重点提及'}",
-                f"- **较上期核心变化（Delta）**：**{entry['delta_vs_prior_quarter']}**",
-                "- **原文佐证**：",
+                f"### {entry['fiscal_period']} (Period End `{entry['period_end_date']}`)",
+                f"- **Demand Commentary**: {entry['demand_tone']}",
+                f"- **Pricing & Margin Commentary**: {entry['pricing_power_tone']}",
+                f"- **Inventory / Capacity / Lead Times**: {entry['inventory_or_capacity_note']}",
+                f"- **CapEx Guidance**: {entry['capex_guidance_note']}",
+                f"- **Capital Return**: {entry.get('capital_return_note') or 'Not highlighted'}",
+                f"- **Sequential Delta**: **{entry['delta_vs_prior_quarter']}**",
+                "- **Supporting Citations**:",
                 *fmt_cits(entry["citations"]),
                 "",
             ]
         )
 
-    lines.extend(["---", "", "## 3. 管理层承诺与兑现追踪（Promise Tracker）"])
+    lines.extend(["---", "", "## 3. Management Commitment Tracker (Promise Tracker)"])
     if not knowledge["promise_tracker"]:
-        lines.append("- 本期暂无可量化追踪的历史承诺条目。")
+        lines.append("- No trackable historical commitments recorded in this cycle.")
     else:
         for p in knowledge["promise_tracker"]:
             lines.extend(
                 [
-                    f"- **[{p['status'].upper()}]**（立项 `{p['made_in_period']}` / 目标窗 `{p['target_window']}`）：{p['commitment']}",
-                    f"  - 核验情况：{p['verification_note']}",
+                    f"- **[{p['status'].upper()}]** (Made `{p['made_in_period']}` / Target `{p['target_window']}`): {p['commitment']}",
+                    f"  - Verification: {p['verification_note']}",
                     *fmt_cits(p["citations"]),
                 ]
             )
 
-    lines.extend(["", "---", "", "## 4. 红队唱空与证伪红线（Red Team & Kill Criteria）", "### 核心失败路径"])
+    lines.extend(["", "---", "", "## 4. Downside Scenarios & Falsification Criteria (Red Team)"])
+    lines.append("### Primary Downside Pathways")
     for idx, fp in enumerate(rt["top_failure_paths"], start=1):
         lines.extend(
             [
                 f"{idx}. **{fp['scenario']}**",
-                f"   - 传导机制：{fp['mechanism']}",
-                f"   - 早期预警信号：{fp['early_warning_signal']}",
+                f"   - Mechanism: {fp['mechanism']}",
+                f"   - Early Warning Signal: {fp['early_warning_signal']}",
             ]
         )
 
-    lines.extend(["", "### 证伪指标（Kill Criteria）"])
+    lines.extend(["", "### Falsification Thresholds (Kill Criteria)"])
     for idx, kc in enumerate(rt["kill_criteria"], start=1):
         lines.extend(
             [
-                f"{idx}. **{kc['metric_or_event']}** — 阈值：`{kc['threshold']}`",
-                f"   - 逻辑说明：{kc['rationale']}",
+                f"{idx}. **{kc['metric_or_event']}** — Threshold: `{kc['threshold']}`",
+                f"   - Rationale: {kc['rationale']}",
             ]
         )
-    lines.extend(["", "- **红队原文佐证**：", *fmt_cits(rt["citations"]), ""])
+    lines.extend(["", "- **Supporting Risk Citations**:", *fmt_cits(rt["citations"]), ""])
 
     return "\n".join(lines)
 
@@ -523,11 +636,13 @@ def curate_ticker(
     llm_client: LlmClient | None = None,
     enable_fast_triage: bool = True,
     force_overwrite_timeline: bool = False,
+    output_lang: str | None = None,
     progress_cb: ProgressCallback | None = None,
 ) -> dict[str, Any]:
     """抽取单家公司的结构化定性档案，经强制门禁校验后写入 Layer 3 Curated Knowledge。"""
     logger = get_logger("qualitative_curator")
     norm_ticker = validate_ticker(ticker)
+    resolved_lang = resolve_output_lang(config, explicit=output_lang)
     init_workspace(config)
 
     if llm_client is None:
@@ -561,9 +676,9 @@ def curate_ticker(
         fast_highlights: str | None = None
         fast_model_tag: str | None = None
         if enable_fast_triage:
-            emit("triage", "调用轻量 Triage 模型初筛 8-K 与 DEF 14A 重点线索")
+            emit("triage", "Running triage model on 8-K and DEF 14A excerpts")
             fast_highlights, triage_resp = _fast_triage_optional(
-                llm_client, norm_ticker, archetype_cfg, packet
+                llm_client, norm_ticker, archetype, archetype_cfg, packet
             )
             if triage_resp is not None:
                 fast_model_tag = triage_resp.model_tag
@@ -580,8 +695,9 @@ def curate_ticker(
             packet=packet,
             fast_highlights=fast_highlights,
             now_iso=now_iso,
+            output_lang=resolved_lang,
         )
-        emit("extractor", "调用 Extractor 模型摘录 profile / cycle_timeline / promise_tracker")
+        emit("extractor", "Extracting profile / cycle_timeline / promise_tracker")
         facts_candidate, ext_resp = llm_client.chat_json(
             "extractor", ext_sys, ext_user, max_tokens=24576
         )
@@ -595,8 +711,9 @@ def curate_ticker(
             metrics_ctx=metrics_ctx,
             extracted_facts=facts_candidate,
             packet=packet,
+            output_lang=resolved_lang,
         )
-        emit("auditor", "调用 Auditor 模型基于精简事实设计红队失败路径与证伪红线")
+        emit("auditor", "Generating downside pathways and falsification criteria")
         aud_out, aud_resp = llm_client.chat_json("auditor", aud_sys, aud_user, max_tokens=8192)
         responses.append(aud_resp)
 
@@ -669,6 +786,7 @@ def curate_ticker(
             "fast_tier_model": fast_model_tag,
             "repaired_by_model": repaired_by_model,
             "prompt_version": PROMPT_VERSION,
+            "output_lang": resolved_lang,
             "source_docs_used": [p["source_doc"] for p in packet],
             "verified_citations_count": verified_cnt,
             "repair_attempted": repair_attempted,
@@ -679,7 +797,10 @@ def curate_ticker(
             kb_json_path, json.dumps(merged, ensure_ascii=False, indent=2) + "\n"
         )
         kb_md_path = kb_dir / "knowledge_readable.md"
-        _atomic_write_text(kb_md_path, render_readable_markdown(merged))
+        _atomic_write_text(
+            kb_md_path,
+            render_readable_markdown(merged, output_lang=resolved_lang),
+        )
 
         msg = (
             f"extractor={ext_resp.model_tag}, auditor={aud_resp.model_tag}, "
@@ -730,6 +851,7 @@ def curate_tickers(
     llm_client: LlmClient | None = None,
     enable_fast_triage: bool = True,
     force_overwrite_timeline: bool = False,
+    output_lang: str | None = None,
     progress_cb: ProgressCallback | None = None,
 ) -> dict[str, Any]:
     """批量为多家公司执行定性知识抽取与门禁入库。"""
@@ -747,6 +869,7 @@ def curate_tickers(
                 llm_client=llm_client,
                 enable_fast_triage=enable_fast_triage,
                 force_overwrite_timeline=force_overwrite_timeline,
+                output_lang=output_lang,
                 progress_cb=progress_cb,
             )
             succeeded.append(res)

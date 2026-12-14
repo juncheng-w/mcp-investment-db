@@ -8,15 +8,16 @@ from pathlib import Path
 
 from modules.core_store import AppConfig, load_config
 from modules.core_store.config import _parse_dotenv
+from modules.qualitative_curator.locale import resolve_output_lang
 
 
 class McpConfigError(ValueError):
-    """MCP 服务器配置或鉴权凭据缺失/不合法时抛出。"""
+    """Raised when MCP server configuration or authentication credentials are invalid."""
 
 
 @dataclass(frozen=True)
 class SmtpConfig:
-    """QQ 邮箱 / SMTP 告警推送配置（密码绝不落日志）。"""
+    """SMTP notification configuration (passwords are never logged)."""
 
     host: str | None = None
     port: int = 465
@@ -26,6 +27,8 @@ class SmtpConfig:
     enabled: bool = False
     notify_on_job_start: bool = True
     notify_on_daily_tracker: bool = True
+    language: str = "en"
+    timezone: str = "UTC"
 
     @property
     def is_configured(self) -> bool:
@@ -56,19 +59,19 @@ class McpServerConfig:
 
     def validate_for_http(self) -> None:
         if self.port < 0 or self.port > 65535:
-            raise McpConfigError(f"MCP_PORT 非法: {self.port}")
+            raise McpConfigError(f"Invalid MCP_PORT: {self.port}")
         if not self.allow_insecure_local and not self.oauth_enabled and not self.static_bearer_enabled:
             raise McpConfigError(
-                "HTTP 模式必须至少配置一种鉴权方式（MCP_OWNER_PASSWORD 用于 OAuth 2.1，或 MCP_API_TOKEN 用于 Bearer Token）；"
-                "可先运行 `python -m modules.mcp_server init-auth` 生成配置。"
+                "HTTP mode requires at least one authentication mechanism (MCP_OWNER_PASSWORD for "
+                "OAuth 2.1 or MCP_API_TOKEN for Bearer auth); run `python3 -m modules.mcp_server init-auth`."
             )
         if bool(self.oauth_client_id) ^ bool(self.oauth_client_secret):
             raise McpConfigError(
-                "MCP_OAUTH_CLIENT_ID 与 MCP_OAUTH_CLIENT_SECRET 必须成对配置或同时留空（动态注册模式）"
+                "MCP_OAUTH_CLIENT_ID and MCP_OAUTH_CLIENT_SECRET must both be set or both be empty"
             )
         if self.oauth_client_id and not self.owner_password:
             raise McpConfigError(
-                "已配置静态 OAuth 客户端凭据，必须同时设置 MCP_OWNER_PASSWORD 作为浏览器授权页确认密码"
+                "Static OAuth client credentials require MCP_OWNER_PASSWORD to be set for the consent page"
             )
 
 
@@ -139,6 +142,8 @@ def load_smtp_config(
     enabled = _parse_bool_flag(get("NOTIFY_EMAIL_ENABLED"), configured) and configured
     on_start = _parse_bool_flag(get("NOTIFY_ON_JOB_START"), True)
     on_daily = _parse_bool_flag(get("NOTIFY_ON_DAILY_TRACKER"), True)
+    language = resolve_output_lang(resolved_app)
+    tz_spec = get("NOTIFY_TIMEZONE") or "UTC"
     return SmtpConfig(
         host=host,
         port=port,
@@ -148,6 +153,8 @@ def load_smtp_config(
         enabled=enabled,
         notify_on_job_start=on_start,
         notify_on_daily_tracker=on_daily,
+        language=language,
+        timezone=tz_spec,
     )
 
 
@@ -176,7 +183,7 @@ def load_mcp_config(
     try:
         port = int(raw_port)
     except ValueError as exc:
-        raise McpConfigError(f"MCP_PORT 必须为整数: {raw_port!r}") from exc
+        raise McpConfigError(f"MCP_PORT must be an integer: {raw_port!r}") from exc
 
     pub = get("MCP_PUBLIC_BASE_URL")
     if pub:

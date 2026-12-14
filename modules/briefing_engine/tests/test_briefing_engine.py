@@ -468,9 +468,22 @@ class BriefingEngineTestCase(unittest.TestCase):
         self.assertTrue((self.config.curated_kb_dir / "MU" / "backlinks.md").is_file())
         self.assertTrue((self.config.curated_kb_dir / "ORCL" / "backlinks.md").is_file())
         md_text = Path(res["briefing_report_md"]).read_text(encoding="utf-8")
-        self.assertIn("不含任何买卖推荐", md_text)
+        self.assertIn("does **not** provide investment advice", md_text)
+        self.assertIn("buy/sell recommendations", md_text)
         self.assertIn("ORCL:metric:latest:rpo_backlog", md_text)
         self.assertIn("[[04_owner_notes/MU|MU]]", md_text)
+        self.assertNotIn("ORCL TTM 已纳入最新", md_text)
+
+        # Verify output_lang='zh' renders neutral Simplified Chinese report and preserves backlinks
+        res_zh = generate_briefing(
+            self.config,
+            mandate,
+            llm_client=_FakeReasonerClient(self.config, mock_out),
+            output_lang="zh",
+        )
+        md_zh = Path(res_zh["briefing_report_md"]).read_text(encoding="utf-8")
+        self.assertIn("不含任何买卖推荐", md_zh)
+        self.assertIn("## 1. 核心摘要（Executive Summary）", md_zh)
 
     def test_briefing_link_only_repair_uses_repair_tier_without_rerunning_reasoner(self) -> None:
         class _SequenceBriefingClient(LlmClient):
@@ -769,6 +782,68 @@ class BriefingEngineTestCase(unittest.TestCase):
         md_text = Path(res["briefing_report_md"]).read_text(encoding="utf-8")
         for t in ("MU", "ORCL", "V", "FTNT"):
             self.assertIn(f"{t} 一区事实", md_text)
+
+    def test_prompts_are_debiased_and_bilingual_obsidian_helpers_work(self) -> None:
+        from modules.briefing_engine.briefing import (
+            _build_map_batch_prompts,
+            _build_reasoner_prompts,
+            _build_reduce_prompts,
+            _clean_zone_prefix,
+            _collect_briefing_ids_by_ticker,
+        )
+
+        # Build neutral synthetic inputs for an unrelated ticker ACME
+        packet = [
+            {
+                "ticker": "ACME",
+                "bundle": {
+                    "ticker": "ACME",
+                    "company": {"ticker": "ACME", "company_name": "Acme Corp", "archetype": "compounder"},
+                    "period_alignment": {"fy_end_month": "12月"},
+                    "valuation_snapshot": {"price": 100.0},
+                    "annuals": [{"fiscal_year": 2026, "roic": 0.25}],
+                    "quarterlies": [],
+                    "latest_rpo": None,
+                    "knowledge": None,
+                    "owner_note": None,
+                },
+                "exclusion": {"status": "PASS", "flags": []},
+                "confidence": {"overall_coverage": "LOW", "gaps": []},
+            }
+        ]
+        mandate = {
+            "mandate_id": "debias_test",
+            "domain": "Industrial Software",
+            "tickers": ["ACME"],
+            "holding_horizon": "medium",
+            "cycle_thesis": "Evaluate recurring margin durability",
+            "focus_questions": ["How durable is FCF conversion?"],
+        }
+        anchors = {"ACME:metric:FY2026:roic": {"grade": "A", "ticker": "ACME", "label": "ROIC"}}
+        archetypes = {"compounder": {"primary_metrics": ["roic"]}}
+
+        rs_sys, rs_usr = _build_reasoner_prompts(mandate, packet, anchors, archetypes, output_lang="en")
+        mp_sys, mp_usr = _build_map_batch_prompts(mandate, packet, anchors, archetypes, output_lang="en")
+        rd_sys, rd_usr = _build_reduce_prompts(mandate, packet, {"ACME": {}}, [], anchors, output_lang="en")
+
+        for txt in (rs_sys, rs_usr, mp_sys, mp_usr, rd_sys, rd_usr):
+            for bad_case in ("ORCL", "MU", "FY27Q1", "CHIPS", "Taiwan", "台湾", "Hyperscaler_AI_CapEx", "铁律", "言行对撞", "实体硬雷"):
+                self.assertNotIn(bad_case, txt)
+
+        rs_sys_zh, _ = _build_reasoner_prompts(mandate, packet, anchors, archetypes, output_lang="zh")
+        self.assertIn("Simplified Chinese", rs_sys_zh)
+
+        self.assertEqual(_clean_zone_prefix("【一区 · 确定性财务事实 Grade A】：Test body"), "Test body")
+        self.assertEqual(_clean_zone_prefix("[Zone A: Deterministic Financial Facts]: Test body"), "Test body")
+        self.assertEqual(_clean_zone_prefix("Deterministic Financial Facts: Test body"), "Test body")
+
+        bdir = self.config.data_dir / "05_briefings"
+        bdir.mkdir(parents=True, exist_ok=True)
+        (bdir / "en_briefing.md").write_text("- **Covered Tickers**: `ACME`, `BETA`\n", encoding="utf-8")
+        (bdir / "zh_briefing.md").write_text("- **覆盖标的**：`ACME`\n", encoding="utf-8")
+        collected = _collect_briefing_ids_by_ticker(bdir)
+        self.assertEqual(sorted(collected["ACME"]), ["en_briefing", "zh_briefing"])
+        self.assertEqual(collected["BETA"], ["en_briefing"])
 
 
 if __name__ == "__main__":

@@ -6,6 +6,10 @@ import json
 from typing import Any
 
 from modules.qualitative_curator.llm_client import LlmClient, LlmResponse, summarize_llm_responses
+from modules.qualitative_curator.locale import (
+    narrative_language_instruction,
+    resolve_output_lang,
+)
 
 ALLOWED_KILL_STATUSES = frozenset({"SAFE", "APPROACHING", "TRIGGERED", "INSUFFICIENT_DATA"})
 ALERT_KILL_STATUSES = frozenset({"APPROACHING", "TRIGGERED"})
@@ -40,15 +44,15 @@ def evaluate_kill_criteria_with_llm(
     delta_result: dict[str, Any],
     knowledge: dict[str, Any] | None,
     escalate_on_alert: bool = True,
+    output_lang: str | None = None,
 ) -> dict[str, Any]:
     """
-    两阶段节能证伪红线评估：
-      1. Stage A（triage -> 默认回落 fast）：逐条比对快照与 kill_criteria；
-         若全部为 SAFE / INSUFFICIENT_DATA，直接早停（0 高阶模型调用）。
-      2. Stage B（auditor -> 默认回落 curator）：仅当 Stage A 判出 APPROACHING / TRIGGERED
-         且 escalate_on_alert=True 时，升级高阶模型复核是否构成实质性逻辑损伤。
-    严禁编造数据或给出买卖建议。
+    Two-stage falsification-criteria evaluation:
+      1. Stage A (triage -> fast): evaluate snapshot against kill_criteria; early-exit if all SAFE/INSUFFICIENT_DATA.
+      2. Stage B (auditor -> curator): escalate only on APPROACHING/TRIGGERED when escalate_on_alert=True.
     """
+    resolved_lang = resolve_output_lang(getattr(llm_client, "config", None), explicit=output_lang)
+    lang_directive = narrative_language_instruction(resolved_lang)
     kill_criteria = ((knowledge or {}).get("red_team") or {}).get("kill_criteria") or []
     promises = (knowledge or {}).get("promise_tracker") or []
     if not kill_criteria:
@@ -58,28 +62,31 @@ def evaluate_kill_criteria_with_llm(
             "triage_model": None,
             "auditor_model": None,
             "escalated": False,
-            "skipped_reason": "该标的尚未建立 Curated Knowledge 红队证伪红线",
+            "skipped_reason": "No curated kill criteria available for this ticker",
             "evaluations": [],
             "llm_usage": summarize_llm_responses([]),
         }
 
     triage_sys_prompt = (
-        "你是美股价值投资私有数据库的持有期风控初筛员（Triage）。\n"
-        "你的唯一职责：对照下方【最新确定性财务快照与异动信号】，逐条评估该公司既定的【证伪红线 (Kill Criteria)】目前处于哪种状态。\n"
-        "【铁律】：\n"
-        "1. 严禁给出买卖建议或目标价；严禁编造快照中不存在的数字。\n"
-        "2. 每条红线状态严格四选一：`SAFE`（距离红线仍安全）、`APPROACHING`（已逼近预警区间）、`TRIGGERED`（硬事实已触及红线）、`INSUFFICIENT_DATA`（当前快照缺少对应数据，如缺少电话会/ASP/外部评级，绝不瞎猜）。\n"
-        "3. 只输出一个合法 JSON 对象。"
+        "You are a fundamental risk-monitoring triage analyst.\n"
+        "Compare the latest deterministic financial snapshot and detected signals against each "
+        "falsification criterion (`kill_criteria`) and assign its current status.\n\n"
+        "Constraints:\n"
+        "1. Never provide buy/sell recommendations, position sizing, or price targets. Never invent figures.\n"
+        "2. Each criterion `status` must be strictly one of: `SAFE`, `APPROACHING`, `TRIGGERED`, or "
+        "`INSUFFICIENT_DATA` (use `INSUFFICIENT_DATA` whenever the snapshot lacks the required metric).\n"
+        "3. " + lang_directive + "\n"
+        "4. Output strictly one valid JSON object."
     )
 
     template = {
-        "overall_risk_note": "1-2 句总结本次增量变化对原有投资假设的实质影响",
+        "overall_risk_note": "1-2 objective sentences summarizing the incremental impact on the investment thesis",
         "kill_criteria_checks": [
             {
-                "metric_or_event": "原样复述红线指标名称",
-                "threshold": "原样复述阈值",
+                "metric_or_event": "Exact metric_or_event from kill_criteria",
+                "threshold": "Exact threshold from kill_criteria",
                 "status": "SAFE | APPROACHING | TRIGGERED | INSUFFICIENT_DATA",
-                "evidence_note": "1 句基于快照与异动信号的客观依据（无数据则说明缺什么）",
+                "evidence_note": "1 concise sentence citing snapshot numbers or specifying missing data",
             }
         ],
     }
@@ -130,13 +137,16 @@ def evaluate_kill_criteria_with_llm(
 
     # Stage B：仅在初筛检出 APPROACHING/TRIGGERED 时，升级 Auditor 做高阶复核
     auditor_sys_prompt = (
-        "你是美股价值投资私有数据库的首席风控复核官（Auditor）。\n"
-        "轻量 Triage 模型刚刚对下方标的亮起了红线预警（APPROACHING 或 TRIGGERED）。\n"
-        "你的职责是复核该预警：确认是真正的投资假设受损，还是季节性/会计口径/误报造成的虚惊一场，并给出最终裁决。\n"
-        "【铁律】：\n"
-        "1. 严禁给出买卖建议或目标价；严禁编造快照中不存在的数字；切忌对库存/回购变化做机械归因。\n"
-        "2. 每条红线状态严格四选一：`SAFE` / `APPROACHING` / `TRIGGERED` / `INSUFFICIENT_DATA`。\n"
-        "3. 只输出一个合法 JSON 对象。"
+        "You are a senior fundamental risk review analyst.\n"
+        "The triage tier flagged one or more falsification criteria as `APPROACHING` or `TRIGGERED`.\n"
+        "Review the alert calmly against the financial snapshot and detected signals to determine "
+        "whether it represents genuine thesis impairment or seasonality, accounting timing, or a false positive.\n\n"
+        "Constraints:\n"
+        "1. Never provide buy/sell recommendations, position sizing, or price targets. Never invent figures, "
+        "and avoid unsubstantiated attribution of inventory or share-repurchase shifts.\n"
+        "2. Each criterion `status` must be strictly one of: `SAFE`, `APPROACHING`, `TRIGGERED`, `INSUFFICIENT_DATA`.\n"
+        "3. " + lang_directive + "\n"
+        "4. Output strictly one valid JSON object."
     )
     auditor_user_prompt = json.dumps(
         {

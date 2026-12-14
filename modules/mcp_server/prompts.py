@@ -1,0 +1,235 @@
+"""MCP prompt templates exposing standard institutional research workflows."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from modules.core_store import validate_ticker
+
+
+class PromptError(ValueError):
+    """Raised when an MCP prompt request references an unknown name or invalid arguments."""
+
+
+class McpPromptRegistry:
+    """Registry for MCP `prompts/list` and `prompts/get` workflow templates."""
+
+    def list_prompts(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "name": "deep-dive-ticker",
+                "description": (
+                    "Synthesize an evidence-grounded equity research overview for a single ticker "
+                    "using deterministic financials, curated qualitative dossiers, and primary SEC filings."
+                ),
+                "arguments": [
+                    {
+                        "name": "ticker",
+                        "description": "US equity ticker symbol (e.g., AAPL, MSFT).",
+                        "required": True,
+                    },
+                    {
+                        "name": "holding_horizon",
+                        "description": "Optional evaluation horizon: short, medium, or long.",
+                        "required": False,
+                    },
+                ],
+            },
+            {
+                "name": "peer-comparison",
+                "description": (
+                    "Compare two or more companies across valuation percentiles, capital intensity, "
+                    "balance-sheet leverage, management commentary, and shared Theme links."
+                ),
+                "arguments": [
+                    {
+                        "name": "tickers",
+                        "description": "Comma-separated list of ticker symbols (e.g., AAPL,MSFT).",
+                        "required": True,
+                    },
+                    {
+                        "name": "holding_horizon",
+                        "description": "Optional evaluation horizon: short, medium, or long.",
+                        "required": False,
+                    },
+                    {
+                        "name": "cycle_thesis",
+                        "description": "Optional sector or cycle hypothesis to test across peers.",
+                        "required": False,
+                    },
+                ],
+            },
+            {
+                "name": "red-team-audit",
+                "description": (
+                    "Audit downside scenarios, falsification criteria, recent deltas, and "
+                    "primary-source filing footnotes for a single company."
+                ),
+                "arguments": [
+                    {
+                        "name": "ticker",
+                        "description": "US equity ticker symbol.",
+                        "required": True,
+                    },
+                ],
+            },
+            {
+                "name": "update-research-note",
+                "description": (
+                    "Draft and preview a scoped update to 04_owner_notes (macro, theme, or ticker) "
+                    "using the mandatory two-phase propose -> user approval -> commit workflow."
+                ),
+                "arguments": [
+                    {
+                        "name": "scope",
+                        "description": "Target note scope: ticker, macro, or theme.",
+                        "required": True,
+                    },
+                    {
+                        "name": "target",
+                        "description": "Ticker symbol (for scope=ticker) or Theme:<Slug> (for scope=theme).",
+                        "required": False,
+                    },
+                ],
+            },
+        ]
+
+    def get_prompt(
+        self, name: str, arguments: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        args = arguments if isinstance(arguments, dict) else {}
+
+        if name == "deep-dive-ticker":
+            raw_t = str(args.get("ticker") or "").strip()
+            if not raw_t:
+                raise PromptError("Missing required argument: ticker")
+            try:
+                ticker = validate_ticker(raw_t)
+            except ValueError as exc:
+                raise PromptError(str(exc)) from exc
+            horizon = str(args.get("holding_horizon") or "medium").strip().lower()
+            if horizon not in ("short", "medium", "long"):
+                horizon = "medium"
+            text = (
+                f"Conduct a structured fundamental review of {ticker} (evaluation horizon: {horizon}).\n\n"
+                "Workflow:\n"
+                f"1. Call `get_decision_dossier(tickers=['{ticker}'], detail_level='standard')` to inspect "
+                "deterministic financial metrics (TTM, FY, Latest Q), through-cycle valuation percentiles, "
+                "source coverage gaps, curated qualitative records, layered research notes, and insider activity.\n"
+                f"2. Call `check_deltas(tickers=['{ticker}'], with_ai=False)` to inspect any recent material "
+                "filing or metric changes.\n"
+                "3. If a key figure, covenant, debt maturity, or footnote detail requires primary-source "
+                f"verification, call `search_raw_filings(ticker='{ticker}', keywords=[...])`.\n"
+                "4. Present a concise, neutral institutional memo covering: (a) financial trajectory & "
+                "valuation context with explicit period labels, (b) management commentary vs. financial "
+                "execution, (c) primary downside risks and falsification thresholds, and (d) explicit data gaps. "
+                "Do not provide buy/sell recommendations or price targets."
+            )
+            return {
+                "description": f"Structured fundamental deep dive for {ticker}.",
+                "messages": [
+                    {"role": "user", "content": {"type": "text", "text": text}}
+                ],
+            }
+
+        if name == "peer-comparison":
+            raw_tickers = str(args.get("tickers") or "").strip()
+            if not raw_tickers:
+                raise PromptError("Missing required argument: tickers")
+            parsed_tickers: list[str] = []
+            for part in raw_tickers.replace(" ", ",").split(","):
+                tok = part.strip()
+                if tok:
+                    try:
+                        parsed_tickers.append(validate_ticker(tok))
+                    except ValueError as exc:
+                        raise PromptError(str(exc)) from exc
+            if len(parsed_tickers) < 2:
+                raise PromptError("peer-comparison requires at least 2 valid tickers")
+            horizon = str(args.get("holding_horizon") or "medium").strip().lower()
+            if horizon not in ("short", "medium", "long"):
+                horizon = "medium"
+            thesis = str(args.get("cycle_thesis") or "").strip()
+            thesis_line = f" Core hypothesis to evaluate: {thesis}." if thesis else ""
+            text = (
+                f"Compare {', '.join(parsed_tickers)} on a {horizon} holding horizon.{thesis_line}\n\n"
+                "Workflow:\n"
+                f"1. Call `get_decision_dossier(tickers={parsed_tickers}, detail_level='compact')` and "
+                "`get_evidence_links()` to inspect aligned TTM/FY/Latest Q metrics, valuation percentiles, "
+                "and shared Theme links.\n"
+                "2. Compare relative margins of safety, capital intensity (CapEx/Depreciation, ex-SBC FCF "
+                "conversion), balance-sheet leverage, and management execution across peers.\n"
+                "3. Highlight shared sector exposures and where peers diverge. Do not issue buy/sell "
+                "recommendations or price targets."
+            )
+            return {
+                "description": f"Cross-company comparison for {', '.join(parsed_tickers)}.",
+                "messages": [
+                    {"role": "user", "content": {"type": "text", "text": text}}
+                ],
+            }
+
+        if name == "red-team-audit":
+            raw_t = str(args.get("ticker") or "").strip()
+            if not raw_t:
+                raise PromptError("Missing required argument: ticker")
+            try:
+                ticker = validate_ticker(raw_t)
+            except ValueError as exc:
+                raise PromptError(str(exc)) from exc
+            text = (
+                f"Run a focused downside and falsification audit on {ticker}.\n\n"
+                "Workflow:\n"
+                f"1. Call `get_decision_dossier(tickers=['{ticker}'], detail_level='standard')` and "
+                f"`check_deltas(tickers=['{ticker}'], with_ai=False)`.\n"
+                f"2. Use `search_raw_filings(ticker='{ticker}', keywords=[...], match_mode='all')` to "
+                "verify primary-source risk disclosures, debt covenants, customer/geographic concentration, "
+                "or accounting assumptions behind the key kill criteria.\n"
+                "3. Summarize: (a) strongest counter-evidence against the existing thesis, (b) mitigating "
+                "buffers documented in filings, (c) status of measurable falsification thresholds, and "
+                "(d) remaining evidence gaps requiring manual review. Maintain a neutral, non-sensationalist tone."
+            )
+            return {
+                "description": f"Downside and falsification audit for {ticker}.",
+                "messages": [
+                    {"role": "user", "content": {"type": "text", "text": text}}
+                ],
+            }
+
+        if name == "update-research-note":
+            scope = str(args.get("scope") or "").strip().lower()
+            if scope not in ("ticker", "macro", "theme"):
+                raise PromptError("scope must be one of: ticker, macro, theme")
+            target = str(args.get("target") or "").strip()
+            if scope == "ticker":
+                if not target:
+                    raise PromptError("target (ticker symbol) is required when scope='ticker'")
+                try:
+                    target = validate_ticker(target)
+                except ValueError as exc:
+                    raise PromptError(str(exc)) from exc
+                target_clause = f"ticker='{target}'"
+            elif scope == "theme":
+                if not target:
+                    raise PromptError("target (Theme:<Slug>) is required when scope='theme'")
+                target_clause = f"theme_id='{target}'"
+            else:
+                target_clause = "macro market note (_macro/MARKET.md)"
+
+            text = (
+                f"Prepare a scoped update to `04_owner_notes` (`scope='{scope}'`, {target_clause}).\n\n"
+                "Workflow:\n"
+                "1. Inspect the current note state first (`get_decision_dossier` or `get_evidence_links`).\n"
+                "2. Call `propose_owner_note_update` with `scope`, target identifier, `action_type` "
+                "(`add` | `revise` | `overturn`), `reason_summary`, and updated structured sections.\n"
+                "3. Present the proposed diff/preview verbatim to the user and ask for explicit approval.\n"
+                "4. Only after the user explicitly confirms, call `commit_owner_note_update(proposal_id=..., confirmed=true)`."
+            )
+            return {
+                "description": f"Two-phase research note update ({scope}).",
+                "messages": [
+                    {"role": "user", "content": {"type": "text", "text": text}}
+                ],
+            }
+
+        raise PromptError(f"Unknown prompt: {name}")

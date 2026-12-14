@@ -16,13 +16,16 @@ from .owner_notes import (
     propose_owner_note_update,
     rollback_owner_note,
 )
+from .prompts import McpPromptRegistry, PromptError
 
 __all__ = [
     "EmailNotifier",
     "JobManager",
     "McpConfigError",
+    "McpPromptRegistry",
     "McpServerConfig",
     "OwnerNotesError",
+    "PromptError",
     "SmtpConfig",
     "apply_proxy_env_from_dotenv",
     "commit_owner_note_update",

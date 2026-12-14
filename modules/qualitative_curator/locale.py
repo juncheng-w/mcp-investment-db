@@ -1,0 +1,197 @@
+"""Zero-dependency locale, timezone, and archetype prompt guidance helpers."""
+
+from __future__ import annotations
+
+import os
+import re
+from datetime import datetime, timedelta, timezone, tzinfo
+from pathlib import Path
+from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from modules.core_store import AppConfig
+from modules.core_store.config import _parse_dotenv
+
+_FIXED_OFFSET_RE = re.compile(
+    r"^(?:UTC|GMT)?\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?$",
+    re.IGNORECASE,
+)
+
+ARCHETYPE_GUIDANCE_EN: dict[str, dict[str, Any]] = {
+    "compounder": {
+        "label": "High-Quality Compounder / Asset-Light Franchise",
+        "qualitative_focus": [
+            "Changes in network effects, pricing power, and customer switching costs",
+            "Signs of take-rate, fee, or margin compression",
+            "True SBC dilution and whether buybacks offset equity grants",
+            "Management M&A discipline and capital allocation incentives (DEF 14A CD&A)",
+        ],
+        "red_team_themes": [
+            "Antitrust scrutiny, regulatory fee caps, or interchange legislation",
+            "Structural moat erosion from emerging payment rails or alternative platforms",
+            "Valuation multiple compression triggered by modest deceleration from elevated multiples",
+        ],
+    },
+    "cyclical": {
+        "label": "Capital-Intensive / Inventory & Capacity Cycle",
+        "qualitative_focus": [
+            "Sequential changes (delta) in management commentary on end-demand, pricing, and channel inventory",
+            "CapEx discipline, wafer/capacity expansion, and utilization rates across company and peers",
+            "Through-cycle liquidity cushion and balance-sheet resilience during downturns",
+        ],
+        "red_team_themes": [
+            "False recovery driven by downstream restocking rather than final end-demand",
+            "Industry-wide counter-cyclical capacity expansion preventing supply discipline",
+            "High fixed-cost operating leverage colliding with a double-dip pricing downturn or liquidity squeeze",
+        ],
+    },
+    "transition_capex": {
+        "label": "CapEx-Heavy Transition / Leveraged Expansion",
+        "qualitative_focus": [
+            "Backlog / RPO scale, contract duration, take-or-pay protections, and unit margins behind elevated CapEx",
+            "Cash-generation durability of legacy core businesses funding transition spend",
+            "Debt maturity schedule, refinancing rate sensitivity, and credit-rating thresholds",
+        ],
+        "red_team_themes": [
+            "CapEx intensity driving future depreciation faster than incremental ROIC exceeds cost of capital",
+            "Customer concentration or counterparty cancellation/default risk in long-dated backlog",
+            "Elevated leverage combined with negative FCF constraining capital returns or triggering refinancing stress",
+        ],
+    },
+    "deep_value": {
+        "label": "Turnaround / Asset Discount",
+        "qualitative_focus": [
+            "Whether headwinds reflect a temporary cyclical trough or secular business-model impairment",
+            "Execution timeline and milestones for non-core divestitures, cost reductions, or restructuring",
+            "Open-market insider purchases (Form 4) at depressed valuations",
+        ],
+        "red_team_themes": [
+            "Value trap: structural revenue shrinkage paired with balance-sheet asset write-down risk",
+            "Capital misallocation or reluctance to exit value-destructive legacy segments",
+            "Debt covenant breach or highly dilutive equity issuance near trough prices",
+        ],
+    },
+}
+
+
+def normalize_output_lang(raw: str | None) -> str:
+    """Normalize language codes to 'en' or 'zh' (defaults to 'en')."""
+    if not raw:
+        return "en"
+    val = raw.strip().lower()
+    if val in ("zh", "zh-cn", "zh-hans", "zh_cn", "chinese", "cn"):
+        return "zh"
+    if val in ("en", "en-us", "en-gb", "english"):
+        return "en"
+    return "en"
+
+
+def _read_dotenv_value(config: AppConfig | None, key: str) -> str | None:
+    if config is None:
+        return None
+    dotenv_path: Path = config.project_root / ".env"
+    if not dotenv_path.is_file():
+        return None
+    try:
+        values = _parse_dotenv(dotenv_path)
+    except Exception:
+        return None
+    raw = values.get(key)
+    if raw is None:
+        return None
+    s = raw.strip()
+    return s or None
+
+
+def resolve_output_lang(
+    config: AppConfig | None = None,
+    *,
+    explicit: str | None = None,
+) -> str:
+    """Resolve OUTPUT_LANG with priority: explicit > env > .env > 'en'."""
+    if explicit is not None and explicit.strip():
+        return normalize_output_lang(explicit)
+    env_val = os.environ.get("OUTPUT_LANG")
+    if env_val and env_val.strip():
+        return normalize_output_lang(env_val)
+    dotenv_val = _read_dotenv_value(config, "OUTPUT_LANG")
+    if dotenv_val:
+        return normalize_output_lang(dotenv_val)
+    return "en"
+
+
+def resolve_timezone(
+    tz_spec: str | None = None,
+    *,
+    config: AppConfig | None = None,
+) -> tuple[tzinfo, str]:
+    """Resolve NOTIFY_TIMEZONE to (tzinfo, display_label); defaults to (UTC, 'UTC')."""
+    raw = tz_spec.strip() if tz_spec and tz_spec.strip() else None
+    if raw is None:
+        env_val = os.environ.get("NOTIFY_TIMEZONE")
+        if env_val and env_val.strip():
+            raw = env_val.strip()
+    if raw is None:
+        raw = _read_dotenv_value(config, "NOTIFY_TIMEZONE")
+    if not raw:
+        return timezone.utc, "UTC"
+
+    upper = raw.upper()
+    if upper in ("UTC", "Z", "GMT"):
+        return timezone.utc, "UTC"
+    if upper == "CST":
+        return timezone(timedelta(hours=8)), "CST"
+
+    m = _FIXED_OFFSET_RE.fullmatch(raw)
+    if m:
+        sign = 1 if m.group(1) == "+" else -1
+        hours = int(m.group(2))
+        minutes = int(m.group(3) or 0)
+        if hours <= 23 and minutes < 60:
+            delta = timedelta(hours=hours, minutes=minutes) * sign
+            label = f"UTC{m.group(1)}{hours:02d}:{minutes:02d}" if minutes else f"UTC{m.group(1)}{hours}"
+            return timezone(delta), label
+
+    try:
+        zi = ZoneInfo(raw)
+        abbr = datetime.now(zi).tzname() or raw
+        return zi, abbr
+    except (ZoneInfoNotFoundError, ValueError, KeyError):
+        return timezone.utc, "UTC"
+
+
+def narrative_language_instruction(output_lang: str) -> str:
+    """Return an LLM directive separating English reasoning/citations from output prose locale."""
+    lang = normalize_output_lang(output_lang)
+    if lang == "zh":
+        return (
+            "Perform all analysis rigorously against the English source filings, and write all "
+            "narrative string values (summaries, rationales, assessments, notes, and risk descriptions) "
+            "in concise, neutral, professional Simplified Chinese—free of colloquial metaphors or "
+            "sensationalist phrasing. Keep all JSON keys, enum tokens, Anchor IDs, and verbatim "
+            "`quote_snippet` citations strictly in original English."
+        )
+    return (
+        "Write all narrative string values (summaries, rationales, assessments, notes, and risk "
+        "descriptions) in concise, neutral, evidence-first institutional English—free of colloquialisms, "
+        "dramatic adjectives, or speculation. Keep all JSON keys, enum tokens, Anchor IDs, and "
+        "verbatim `quote_snippet` citations strictly in original English."
+    )
+
+
+def get_archetype_prompt_guidance(
+    archetype: str, archetype_cfg: dict[str, Any]
+) -> dict[str, Any]:
+    """Return clean English archetype guidance for standard archetypes, falling back to config."""
+    en_entry = ARCHETYPE_GUIDANCE_EN.get(archetype)
+    if en_entry is not None:
+        return {
+            "label": en_entry["label"],
+            "qualitative_focus": list(en_entry["qualitative_focus"]),
+            "red_team_themes": list(en_entry["red_team_themes"]),
+        }
+    return {
+        "label": str(archetype_cfg.get("label_en") or archetype_cfg.get("label_zh") or archetype),
+        "qualitative_focus": list(archetype_cfg.get("qualitative_focus") or []),
+        "red_team_themes": list(archetype_cfg.get("red_team_themes") or []),
+    }
