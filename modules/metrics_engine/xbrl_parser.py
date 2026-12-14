@@ -72,6 +72,9 @@ FLOW_TAGS: dict[str, tuple[str, ...]] = {
         "WeightedAverageNumberOfDilutedSharesOutstanding",
         "AdjustedWeightedAverageShares",
     ),
+    "sga": ("SellingGeneralAndAdministrativeExpense",),
+    "rd": ("ResearchAndDevelopmentExpense",),
+    "other_nonoperating": ("OtherNonoperatingIncomeExpense", "OtherNonoperatingIncome"),
 }
 
 # 时点科目（资产负债表与积压订单）优先级候选标签
@@ -729,6 +732,28 @@ def _extract_segmented_cost_of_revenue_from_filings(
     return filled
 
 
+def _derive_operating_income_fallback(
+    gp: float | None,
+    sga: float | None,
+    rd: float | None,
+    pretax_income: float | None,
+    interest_expense: float | None,
+    other_nonoperating: float | None,
+) -> float | None:
+    """
+    仅当 SEC XBRL 未报出 OperatingIncomeLoss/ProfitLossFromOperatingActivities 时启用（如 ETN / KLAC）：
+    同时用利润表自上而下（GrossProfit - SG&A - R&D）与自下而上（Pretax + |Interest| - OtherNonop）
+    双向交叉验算，仅当两者偏差 <= 10% 时采纳，防止异常非经常性项目污染营业利润。
+    """
+    if gp is None or sga is None or pretax_income is None or interest_expense is None:
+        return None
+    oi_top = gp - sga - (rd or 0.0)
+    oi_bot = pretax_income + abs(interest_expense) - (other_nonoperating or 0.0)
+    if abs(oi_top - oi_bot) / max(abs(oi_bot), 1.0) <= 0.10:
+        return oi_bot
+    return None
+
+
 def parse_company_facts(
     companyfacts_path: Path, ticker_vault: Path | None = None, *, min_year: int = 2014
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -866,6 +891,16 @@ def parse_company_facts(
         capex_raw = g_fy("capex")
         capex = abs(capex_raw) if capex_raw is not None else None
         da = resolve_da(g_fy("da_combined"), g_fy("depreciation_only"), g_fy("amortization_only"))
+        oi = g_fy("operating_income")
+        if oi is None:
+            oi = _derive_operating_income_fallback(
+                gp,
+                g_fy("sga"),
+                g_fy("rd"),
+                g_fy("pretax_income"),
+                g_fy("interest_expense"),
+                g_fy("other_nonoperating"),
+            )
         bs = assemble_balance_sheet(end_s)
 
         annual_rows.append(
@@ -879,7 +914,7 @@ def parse_company_facts(
                 "revenue": rev,
                 "cost_of_revenue": cor,
                 "gross_profit": gp,
-                "operating_income": g_fy("operating_income"),
+                "operating_income": oi,
                 "net_income": g_fy("net_income"),
                 "eps_diluted": g_fy("eps_diluted"),
                 "interest_expense": g_fy("interest_expense"),
@@ -951,6 +986,15 @@ def parse_company_facts(
             quarterly_flows["depreciation_only"].get(end_s),
             quarterly_flows["amortization_only"].get(end_s),
         )
+        if oi is None:
+            oi = _derive_operating_income_fallback(
+                gp,
+                quarterly_flows["sga"].get(end_s),
+                quarterly_flows["rd"].get(end_s),
+                quarterly_flows["pretax_income"].get(end_s),
+                quarterly_flows["interest_expense"].get(end_s),
+                quarterly_flows["other_nonoperating"].get(end_s),
+            )
         bs = assemble_balance_sheet(end_s)
         fy_y, fp_q = infer_fiscal_year_and_quarter(end_s)
         meta = q_dates_meta.get(end_s) or fy_dates_meta.get(end_s) or {}

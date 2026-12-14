@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import date, timedelta
 from typing import Any
 
@@ -160,6 +161,82 @@ def _sum_ttm(quarters: list[dict[str, Any]], field: str) -> float | None:
     return float(sum(vals))  # type: ignore[arg-type]
 
 
+def _pick_shares(row: dict[str, Any] | None) -> float | None:
+    if row is None:
+        return None
+    return row.get("diluted_shares") or row.get("common_shares_out")
+
+
+def _adjust_shares_for_splits(
+    rows: list[dict[str, Any]],
+    splits: list[dict[str, Any]],
+) -> dict[str, float | None]:
+    """
+    将 SEC 历史股数对齐到与 Yahoo 拆股复权收盘价一致的当期股本口径。
+    自最新期间向历史回溯：仅当区间之后存在拆股事件且乘以拆股倍数显著修复与后一期间的连续性时，
+    才乘以对应拆股因子（避免对已在后续 10-K 重述过的年份二次乘除，也绝不误伤无拆股的增发/并购跳变）。
+    """
+    sorted_rows = sorted(rows, key=lambda r: r["period_end_date"])
+    valid_splits: list[tuple[str, float]] = []
+    for sp in splits:
+        d = sp.get("date")
+        num = sp.get("numerator")
+        den = sp.get("denominator")
+        if d and num and den and float(den) > 0 and float(num) > 0:
+            ratio = float(num) / float(den)
+            if abs(ratio - 1.0) > 1e-4:
+                valid_splits.append((str(d), ratio))
+
+    if not valid_splits or not sorted_rows:
+        return {r["period_end_date"]: _pick_shares(r) for r in sorted_rows}
+
+    adj: dict[str, float | None] = {}
+    prev_adj: float | None = None
+    for idx in range(len(sorted_rows) - 1, -1, -1):
+        r = sorted_rows[idx]
+        d = r["period_end_date"]
+        fdate = str(r.get("filing_date") or "")
+        sh = _pick_shares(r)
+        if sh is None or sh <= 0:
+            adj[d] = None
+            continue
+
+        future_splits = [(sd, ratio) for sd, ratio in valid_splits if sd > d]
+        if not future_splits:
+            adj[d] = sh
+            prev_adj = sh
+            continue
+
+        # 最新一期若在财报披露后又发生拆股，直接补乘该期披露日之后的拆股倍数
+        if prev_adj is None:
+            mult = 1.0
+            for sd, ratio in future_splits:
+                if not fdate or sd > fdate:
+                    mult *= ratio
+            adj[d] = sh * mult
+            prev_adj = adj[d]
+            continue
+
+        cands = [1.0]
+        for _, ratio in future_splits:
+            cands = cands + [c * ratio for c in cands]
+
+        best_m = 1.0
+        best_err = abs(math.log(sh / prev_adj))
+        for m in set(cands):
+            if abs(m - 1.0) <= 1e-4:
+                continue
+            err = abs(math.log((sh * m) / prev_adj))
+            if err < best_err and err < math.log(1.45):
+                best_err = err
+                best_m = m
+
+        adj[d] = sh * best_m
+        prev_adj = adj[d]
+
+    return adj
+
+
 def compute_valuation_snapshot(
     *,
     ticker: str,
@@ -215,13 +292,20 @@ def compute_valuation_snapshot(
     fcf_std_ttm = ttm_val("fcf_standard")
     fcf_ex_sbc_ttm = ttm_val("fcf_ex_sbc")
 
-    # 股数优先取最新可用稀释股数，其次普通股流通股数
-    def pick_shares(row: dict[str, Any] | None) -> float | None:
-        if row is None:
-            return None
-        return row.get("diluted_shares") or row.get("common_shares_out")
+    splits = market_history.get("splits") or []
+    adj_annual_shares = _adjust_shares_for_splits(sorted_annual, splits)
+    adj_quarterly_shares = _adjust_shares_for_splits(sorted_quarterly, splits)
 
-    shares_latest = pick_shares(latest_bs) or pick_shares(latest_annual)
+    # 股数优先取最新可用稀释股数（并对齐披露期后的拆股事件），其次普通股流通股数
+    if latest_bs is latest_quarter and latest_quarter is not None:
+        shares_latest = adj_quarterly_shares.get(latest_quarter["period_end_date"])
+    elif latest_bs is not None:
+        shares_latest = adj_annual_shares.get(latest_bs["period_end_date"])
+    else:
+        shares_latest = None
+    if shares_latest is None:
+        shares_latest = _pick_shares(latest_bs) or _pick_shares(latest_annual)
+
     market_cap = (
         price * shares_latest
         if (price is not None and shares_latest is not None and shares_latest > 0)
@@ -244,10 +328,40 @@ def compute_valuation_snapshot(
     fcf_yield_ex_sbc = _round_opt(_safe_div(fcf_ex_sbc_ttm, market_cap), 6)
 
     # 过去 12 个月净股本缩减率（正值=净回购缩股，负值=净增发/SBC 稀释）
+    # 优先对比最新单季与去年同期单季（真 TTM YoY），无季报时（如外企 20-F）回退最近两份年报
     net_buyback_yield: float | None = None
-    if len(sorted_annual) >= 2:
-        s_curr = pick_shares(sorted_annual[-1])
-        s_prev = pick_shares(sorted_annual[-2])
+    if sorted_quarterly:
+        q_curr = sorted_quarterly[-1]
+        s_curr_q = adj_quarterly_shares.get(q_curr["period_end_date"])
+        if s_curr_q is not None and s_curr_q > 0:
+            q_prev = next(
+                (
+                    q
+                    for q in reversed(sorted_quarterly[:-1])
+                    if q.get("fiscal_period") == q_curr.get("fiscal_period")
+                    and q.get("fiscal_year") == (q_curr.get("fiscal_year") or 0) - 1
+                    and adj_quarterly_shares.get(q["period_end_date"])
+                ),
+                None,
+            )
+            if q_prev is None:
+                curr_d = date.fromisoformat(q_curr["period_end_date"])
+                best_gap = 999
+                for q in sorted_quarterly[:-1]:
+                    if not adj_quarterly_shares.get(q["period_end_date"]):
+                        continue
+                    gap = (curr_d - date.fromisoformat(q["period_end_date"])).days
+                    if 330 <= gap <= 400 and abs(gap - 365) < best_gap:
+                        best_gap = abs(gap - 365)
+                        q_prev = q
+            if q_prev is not None:
+                s_prev_q = adj_quarterly_shares.get(q_prev["period_end_date"])
+                if s_prev_q is not None and s_prev_q > 0:
+                    net_buyback_yield = round((s_prev_q - s_curr_q) / s_prev_q, 6)
+
+    if net_buyback_yield is None and len(sorted_annual) >= 2:
+        s_curr = adj_annual_shares.get(sorted_annual[-1]["period_end_date"])
+        s_prev = adj_annual_shares.get(sorted_annual[-2]["period_end_date"])
         if s_curr is not None and s_prev is not None and s_prev > 0:
             net_buyback_yield = round((s_prev - s_curr) / s_prev, 6)
 
@@ -263,7 +377,7 @@ def compute_valuation_snapshot(
         )
         dividend_yield = round(div_ttm / price, 6)
 
-    # 计算 10 年历史周期估值分位（在每个历史年报截止日取对应历史股价算当年倍数）
+    # 计算 10 年历史周期估值分位（在每个历史年报截止日取对应复权股价 × 对齐股本算当年倍数）
     hist_pb: list[float] = []
     hist_ev_sales: list[float] = []
     hist_ev_ebitda: list[float] = []
@@ -272,7 +386,7 @@ def compute_valuation_snapshot(
 
     for ann in sorted_annual:
         p_hist = _find_closest_price(bars_by_date, ann["period_end_date"])
-        sh_hist = pick_shares(ann)
+        sh_hist = adj_annual_shares.get(ann["period_end_date"])
         if p_hist is None or sh_hist is None or sh_hist <= 0:
             continue
         mcap_h = p_hist * sh_hist

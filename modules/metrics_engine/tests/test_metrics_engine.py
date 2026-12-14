@@ -593,6 +593,264 @@ class MetricsEngineTestCase(unittest.TestCase):
         self.assertEqual(by_gp["2026-10-31"]["total_debt"], 1_930_000_000.0)
         self.assertEqual(by_gp["2026-10-31"]["net_debt"], 1_930_000_000.0 - 3_055_000_000.0)
 
+    def test_split_adjusted_hist_percentiles_and_no_split_jump_guard(self) -> None:
+        """ADR-019: 拆股前未复权历史股本向后对齐（含混合重述年份与多轮拆股），且无拆股的增发跳变绝不被误乘。"""
+        # 1. 单次 10:1 拆股（KLAC 模式）：2022-2023 未复权(~150M)，2024-2026 已重述(~1500M)，2026-06-12 拆股
+        annual_rows_1 = [
+            {"fiscal_year": 2022, "period_end_date": "2022-06-30", "filing_date": "2022-08-05", "revenue": 1000.0, "ebitda": 400.0, "shareholders_equity": 500.0, "net_debt": 0.0, "fcf_ex_sbc": 300.0, "diluted_shares": 150.0},
+            {"fiscal_year": 2023, "period_end_date": "2023-06-30", "filing_date": "2023-08-05", "revenue": 1000.0, "ebitda": 400.0, "shareholders_equity": 500.0, "net_debt": 0.0, "fcf_ex_sbc": 300.0, "diluted_shares": 148.0},
+            {"fiscal_year": 2024, "period_end_date": "2024-06-30", "filing_date": "2026-08-06", "revenue": 1000.0, "ebitda": 400.0, "shareholders_equity": 500.0, "net_debt": 0.0, "fcf_ex_sbc": 300.0, "diluted_shares": 1450.0},
+            {"fiscal_year": 2025, "period_end_date": "2025-06-30", "filing_date": "2026-08-06", "revenue": 1000.0, "ebitda": 400.0, "shareholders_equity": 500.0, "net_debt": 0.0, "fcf_ex_sbc": 300.0, "diluted_shares": 1420.0},
+            {"fiscal_year": 2026, "period_end_date": "2026-06-30", "filing_date": "2026-08-06", "revenue": 1000.0, "ebitda": 400.0, "shareholders_equity": 500.0, "net_debt": 0.0, "fcf_ex_sbc": 300.0, "diluted_shares": 1400.0},
+        ]
+        # 复权后历史股价：2022-2025 均为 20.0（历史 P/B = 20*1400+/500 ≈ 56-60x），2026 跌至 10.0（当前 P/B = 28x，应处于 20% 历史低位而非 80% 假高位）
+        mh_1 = {
+            "splits": [{"date": "2026-06-12", "numerator": 10.0, "denominator": 1.0}],
+            "daily_bars": [
+                {"date": "2022-06-30", "close": 20.0},
+                {"date": "2023-06-30", "close": 20.0},
+                {"date": "2024-06-28", "close": 20.0},
+                {"date": "2025-06-30", "close": 20.0},
+                {"date": "2026-06-30", "close": 10.0},
+            ],
+        }
+        snap_1 = compute_valuation_snapshot(
+            ticker="KLAC",
+            annual_rows=annual_rows_1,
+            quarterly_rows=[],
+            market_history=mh_1,
+            market_snapshot={"snapshot_date": "2026-12-11", "price": 10.0},
+        )
+        self.assertEqual(snap_1["pb_hist_percentile"], 0.2)
+        self.assertEqual(snap_1["ev_ebitda_hist_percentile"], 0.2)
+
+        # 2. 两轮 3:1 拆股（TPL 模式）：2021(10M) -> 2022(30M, 3x) -> 2023-2025(90M, 9x)
+        annual_rows_2 = [
+            {"fiscal_year": 2021, "period_end_date": "2021-12-31", "revenue": 500.0, "ebitda": 300.0, "shareholders_equity": 400.0, "net_debt": 0.0, "fcf_ex_sbc": 200.0, "diluted_shares": 10.0},
+            {"fiscal_year": 2022, "period_end_date": "2022-12-31", "revenue": 500.0, "ebitda": 300.0, "shareholders_equity": 400.0, "net_debt": 0.0, "fcf_ex_sbc": 200.0, "diluted_shares": 30.0},
+            {"fiscal_year": 2024, "period_end_date": "2024-12-31", "revenue": 500.0, "ebitda": 300.0, "shareholders_equity": 400.0, "net_debt": 0.0, "fcf_ex_sbc": 200.0, "diluted_shares": 90.0},
+            {"fiscal_year": 2025, "period_end_date": "2025-12-31", "revenue": 500.0, "ebitda": 300.0, "shareholders_equity": 400.0, "net_debt": 0.0, "fcf_ex_sbc": 200.0, "diluted_shares": 90.0},
+        ]
+        mh_2 = {
+            "splits": [
+                {"date": "2024-03-27", "numerator": 3.0, "denominator": 1.0},
+                {"date": "2025-12-23", "numerator": 3.0, "denominator": 1.0},
+            ],
+            "daily_bars": [
+                {"date": "2021-12-31", "close": 10.0},
+                {"date": "2022-12-30", "close": 10.0},
+                {"date": "2024-12-31", "close": 10.0},
+                {"date": "2025-12-31", "close": 5.0},
+            ],
+        }
+        snap_2 = compute_valuation_snapshot(
+            ticker="TPL",
+            annual_rows=annual_rows_2,
+            quarterly_rows=[],
+            market_history=mh_2,
+            market_snapshot={"snapshot_date": "2026-12-11", "price": 5.0},
+        )
+        self.assertEqual(snap_2["pb_hist_percentile"], 0.25)
+        self.assertEqual(snap_2["ev_sales_hist_percentile"], 0.25)
+
+        # 3. 无拆股但因 IPO/并购股本翻倍（COIN/LIN 模式）绝不被误改
+        annual_rows_3 = [
+            {"fiscal_year": 2022, "period_end_date": "2022-12-31", "revenue": 500.0, "ebitda": 200.0, "shareholders_equity": 300.0, "net_debt": 0.0, "fcf_ex_sbc": 100.0, "diluted_shares": 100.0},
+            {"fiscal_year": 2023, "period_end_date": "2023-12-31", "revenue": 500.0, "ebitda": 200.0, "shareholders_equity": 300.0, "net_debt": 0.0, "fcf_ex_sbc": 100.0, "diluted_shares": 220.0},
+            {"fiscal_year": 2024, "period_end_date": "2024-12-31", "revenue": 500.0, "ebitda": 200.0, "shareholders_equity": 300.0, "net_debt": 0.0, "fcf_ex_sbc": 100.0, "diluted_shares": 230.0},
+            {"fiscal_year": 2025, "period_end_date": "2025-12-31", "revenue": 500.0, "ebitda": 200.0, "shareholders_equity": 300.0, "net_debt": 0.0, "fcf_ex_sbc": 100.0, "diluted_shares": 240.0},
+        ]
+        snap_3 = compute_valuation_snapshot(
+            ticker="COIN",
+            annual_rows=annual_rows_3,
+            quarterly_rows=[],
+            market_history={
+                "splits": [],
+                "daily_bars": [
+                    {"date": "2022-12-30", "close": 10.0},
+                    {"date": "2023-12-29", "close": 10.0},
+                    {"date": "2024-12-31", "close": 10.0},
+                    {"date": "2025-12-31", "close": 10.0},
+                ],
+            },
+            market_snapshot={"snapshot_date": "2026-12-11", "price": 10.0},
+        )
+        # 2022 市值维持 1000（P/B=3.33），2023-2025 均为 2200-2400（P/B=7.33-8.0），当前 8.0 应为 100%
+        self.assertEqual(snap_3["pb_hist_percentile"], 1.0)
+
+    def test_ttm_quarterly_net_buyback_yield_split_safe_and_annual_fallback(self) -> None:
+        """ADR-019: net_buyback_yield 优先取最新季报 YoY（兼容跨拆股对齐），无季报时回退年报。"""
+        annual_rows = [
+            {"fiscal_year": 2024, "period_end_date": "2024-12-31", "revenue": 100.0, "ebitda": 40.0, "shareholders_equity": 50.0, "net_debt": 0.0, "fcf_ex_sbc": 20.0, "diluted_shares": 1000.0},
+            {"fiscal_year": 2025, "period_end_date": "2025-12-31", "revenue": 110.0, "ebitda": 44.0, "shareholders_equity": 55.0, "net_debt": 0.0, "fcf_ex_sbc": 22.0, "diluted_shares": 980.0},
+        ]
+        # 年报显示 +2.0% 回购，但最新 Q3 同比已反转为稀释 -1.5%（1000 -> 1015），且去年 Q3 前后跨过 10:1 拆股（100 -> 1000）
+        quarterly_rows = [
+            {"fiscal_year": 2025, "fiscal_period": "Q3", "period_end_date": "2025-09-30", "revenue": 25.0, "ebitda": 10.0, "net_debt": 0.0, "fcf_ex_sbc": 5.0, "diluted_shares": 100.0},
+            {"fiscal_year": 2025, "fiscal_period": "Q4", "period_end_date": "2025-12-31", "revenue": 25.0, "ebitda": 10.0, "net_debt": 0.0, "fcf_ex_sbc": 5.0, "diluted_shares": 980.0},
+            {"fiscal_year": 2026, "fiscal_period": "Q1", "period_end_date": "2026-03-31", "revenue": 26.0, "ebitda": 11.0, "net_debt": 0.0, "fcf_ex_sbc": 5.0, "diluted_shares": 990.0},
+            {"fiscal_year": 2026, "fiscal_period": "Q2", "period_end_date": "2026-06-30", "revenue": 27.0, "ebitda": 11.0, "net_debt": 0.0, "fcf_ex_sbc": 5.0, "diluted_shares": 1005.0},
+            {"fiscal_year": 2026, "fiscal_period": "Q3", "period_end_date": "2026-09-30", "revenue": 28.0, "ebitda": 12.0, "net_debt": 0.0, "fcf_ex_sbc": 5.0, "diluted_shares": 1015.0},
+        ]
+        mh = {
+            "splits": [{"date": "2025-11-01", "numerator": 10.0, "denominator": 1.0}],
+            "daily_bars": [{"date": "2026-12-11", "close": 10.0}],
+        }
+        snap_q = compute_valuation_snapshot(
+            ticker="GOOGL",
+            annual_rows=annual_rows,
+            quarterly_rows=quarterly_rows,
+            market_history=mh,
+            market_snapshot={"snapshot_date": "2026-12-11", "price": 10.0},
+        )
+        self.assertEqual(snap_q["net_buyback_yield"], -0.015)
+
+        # 无季报时（如外企 20-F）回退年报 YoY (+2.0%)
+        snap_a = compute_valuation_snapshot(
+            ticker="CHKP",
+            annual_rows=annual_rows,
+            quarterly_rows=[],
+            market_history={"splits": [], "daily_bars": [{"date": "2026-12-11", "close": 10.0}]},
+            market_snapshot={"snapshot_date": "2026-12-11", "price": 10.0},
+        )
+        self.assertEqual(snap_a["net_buyback_yield"], 0.02)
+
+    def test_operating_income_xbrl_fallback_with_cross_check(self) -> None:
+        """ADR-019: 缺失 OperatingIncomeLoss 时用利润表双向验算推导；偏差超 10% 拒绝；已有标准标签绝不覆盖。"""
+        cf_path = self.tmp_dir / "oi_fallback_cf.json"
+        cf_path.write_text(
+            json.dumps(
+                {
+                    "facts": {
+                        "us-gaap": {
+                            "Revenues": {
+                                "units": {
+                                    "USD": [
+                                        # FY2025: 双向完全一致 -> 采纳 oi_bot = 5210
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 27_448_000_000, "form": "10-K", "filed": "2026-02-26"},
+                                        # FY2024: 模拟大额非经营偏差（>10%） -> 必须拒绝返回 None
+                                        {"start": "2024-01-01", "end": "2024-12-31", "val": 25_000_000_000, "form": "10-K", "filed": "2025-02-26"},
+                                        # Q1 2026: 双向一致 -> 采纳
+                                        {"start": "2026-01-01", "end": "2026-03-31", "val": 7_451_000_000, "form": "10-Q", "filed": "2026-05-05"},
+                                    ]
+                                }
+                            },
+                            "GrossProfit": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 10_317_000_000, "form": "10-K", "filed": "2026-02-26"},
+                                        {"start": "2024-01-01", "end": "2024-12-31", "val": 9_000_000_000, "form": "10-K", "filed": "2025-02-26"},
+                                        {"start": "2026-01-01", "end": "2026-03-31", "val": 2_652_000_000, "form": "10-Q", "filed": "2026-05-05"},
+                                    ]
+                                }
+                            },
+                            "SellingGeneralAndAdministrativeExpense": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 4_311_000_000, "form": "10-K", "filed": "2026-02-26"},
+                                        {"start": "2024-01-01", "end": "2024-12-31", "val": 4_000_000_000, "form": "10-K", "filed": "2025-02-26"},
+                                        {"start": "2026-01-01", "end": "2026-03-31", "val": 1_270_000_000, "form": "10-Q", "filed": "2026-05-05"},
+                                    ]
+                                }
+                            },
+                            "ResearchAndDevelopmentExpense": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 797_000_000, "form": "10-K", "filed": "2026-02-26"},
+                                        {"start": "2024-01-01", "end": "2024-12-31", "val": 800_000_000, "form": "10-K", "filed": "2025-02-26"},
+                                        {"start": "2026-01-01", "end": "2026-03-31", "val": 210_000_000, "form": "10-Q", "filed": "2026-05-05"},
+                                    ]
+                                }
+                            },
+                            "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 4_932_000_000, "form": "10-K", "filed": "2026-02-26"},
+                                        {"start": "2024-01-01", "end": "2024-12-31", "val": 6_000_000_000, "form": "10-K", "filed": "2025-02-26"},
+                                        {"start": "2026-01-01", "end": "2026-03-31", "val": 1_106_000_000, "form": "10-Q", "filed": "2026-05-05"},
+                                    ]
+                                }
+                            },
+                            "InterestExpenseNonoperating": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 241_000_000, "form": "10-K", "filed": "2026-02-26"},
+                                        {"start": "2024-01-01", "end": "2024-12-31", "val": 200_000_000, "form": "10-K", "filed": "2025-02-26"},
+                                        {"start": "2026-01-01", "end": "2026-03-31", "val": 106_000_000, "form": "10-Q", "filed": "2026-05-05"},
+                                    ]
+                                }
+                            },
+                            "OtherNonoperatingIncomeExpense": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": -37_000_000, "form": "10-K", "filed": "2026-02-26"},
+                                        {"start": "2024-01-01", "end": "2024-12-31", "val": 0, "form": "10-K", "filed": "2025-02-26"},
+                                    ]
+                                }
+                            },
+                            "OtherNonoperatingIncome": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2026-01-01", "end": "2026-03-31", "val": 41_000_000, "form": "10-Q", "filed": "2026-05-05"},
+                                    ]
+                                }
+                            },
+                            "DepreciationDepletionAndAmortization": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 1_006_000_000, "form": "10-K", "filed": "2026-02-26"},
+                                        {"start": "2026-01-01", "end": "2026-03-31", "val": 272_000_000, "form": "10-Q", "filed": "2026-05-05"},
+                                    ]
+                                }
+                            },
+                            "StockholdersEquity": {
+                                "units": {
+                                    "USD": [
+                                        {"end": "2025-12-31", "val": 19_425_000_000, "form": "10-K", "filed": "2026-02-26"},
+                                        {"end": "2026-03-31", "val": 19_721_000_000, "form": "10-Q", "filed": "2026-05-05"},
+                                    ]
+                                }
+                            },
+                            # FY2024 若已有标准标签（模拟只存在某一年）绝不覆盖：这里故意不提供 OperatingIncomeLoss 测试拒绝
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        ann, qtr = parse_company_facts(cf_path)
+        by_fy = {r["fiscal_year"]: enrich_financial_period(r) for r in ann}
+        self.assertEqual(by_fy[2025]["operating_income"], 5_210_000_000.0)
+        self.assertEqual(by_fy[2025]["ebitda"], 6_216_000_000.0)
+        self.assertIsNotNone(by_fy[2025]["roic"])
+        self.assertIsNone(by_fy[2024]["operating_income"])  # 偏差 > 10%，拒绝采纳
+
+        q1 = enrich_financial_period(qtr[0])
+        self.assertEqual(q1["operating_income"], 1_171_000_000.0)
+        self.assertEqual(q1["ebitda"], 1_443_000_000.0)
+
+        # 验证已有 OperatingIncomeLoss 绝不被覆盖
+        cf_path2 = self.tmp_dir / "oi_existing_cf.json"
+        cf_path2.write_text(
+            json.dumps(
+                {
+                    "facts": {
+                        "us-gaap": {
+                            "Revenues": {"units": {"USD": [{"start": "2025-01-01", "end": "2025-12-31", "val": 1000.0, "form": "10-K", "filed": "2026-02-01"}]}},
+                            "GrossProfit": {"units": {"USD": [{"start": "2025-01-01", "end": "2025-12-31", "val": 600.0, "form": "10-K", "filed": "2026-02-01"}]}},
+                            "OperatingIncomeLoss": {"units": {"USD": [{"start": "2025-01-01", "end": "2025-12-31", "val": 250.0, "form": "10-K", "filed": "2026-02-01"}]}},
+                            "SellingGeneralAndAdministrativeExpense": {"units": {"USD": [{"start": "2025-01-01", "end": "2025-12-31", "val": 300.0, "form": "10-K", "filed": "2026-02-01"}]}},
+                            "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest": {"units": {"USD": [{"start": "2025-01-01", "end": "2025-12-31", "val": 280.0, "form": "10-K", "filed": "2026-02-01"}]}},
+                            "InterestExpenseNonoperating": {"units": {"USD": [{"start": "2025-01-01", "end": "2025-12-31", "val": 20.0, "form": "10-K", "filed": "2026-02-01"}]}},
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        ann2, _ = parse_company_facts(cf_path2)
+        self.assertEqual(ann2[0]["operating_income"], 250.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -169,3 +169,13 @@
   2. **L1/L2 英文推理骨架 + Prompt 去过拟合**：将 `qualitative_curator`（`PROMPT_VERSION="3.0.0"`）、`briefing_engine`（`BRIEFING_PROMPT_VERSION="2.0.0"`）与 `delta_monitor` 的系统提示词统一为中性英文骨架，清除个股/个案硬编码与戏剧化人设，并保留 `quote_snippet` 严格逐字英文引文门禁。
   3. **可配置展示输出层（默认 `OUTPUT_LANG=en`、`NOTIFY_TIMEZONE=UTC`）**：通过 `modules/qualitative_curator/locale.py` 读取 `.env` / 环境变量中的 `OUTPUT_LANG`（`en` | `zh`）与 `NOTIFY_TIMEZONE`，控制落盘 Markdown 档案/简报、LLM 叙事字段语言及 SMTP 邮件模板与时区格式（`JobManager` 同时保留 `estimated_finish_at_cst` 向下兼容字段）。
 - **原因**：保持“英文控制面与思维链 + 可配置展示输出层”，消除跨语言翻译损耗与个人风格过拟合，同时兼顾开源默认英文体验与中文用户可选中文报告的诉求。
+
+## ADR-019：`metrics_engine` 临时解锁修复拆股历史分位错配、TTM 净回购率滞后与营业利润 XBRL 回退（已重新锁定）
+- **日期**：2026-12-14
+- **状态**：Accepted（Owner 明确授权临时解锁 `metrics_engine` 实施修复，验收并全库重算后立即恢复 `locked`；`core_store` 与 `contracts/` 零变更）
+- **背景**：全库审计暴露出 3 类底层硬指标算账偏差：① Yahoo 10 年日线股价为拆股复权价，而 SEC XBRL 拆股前历史年报股本未追溯复权，导致 `KLAC`（10:1）、`FTNT`（5:1）、`TPL`（9:1）、`GOOGL`（20:1）、`PANW`（6:1）拆股前市值被缩小 5–20 倍，10 年历史分位虚高并锁死击球区自动升级阈值；② `net_buyback_yield` 仅对比最近两年年报而非最新单季同比，导致 `GOOGL`（`+1.74%` vs 真实 `-1.35%`）、`PANW`（`-7.76%` vs `-18.19%`）等 7 家标的滞后或正负反转；③ `ETN`、`KLAC` 未在 SEC `us-gaap` 报出 `OperatingIncomeLoss`，导致 `operating_income`、`ebitda`、`roic` 与 `ev_ebitda` 全空。
+- **决策内容**：
+  1. **拆股后向校准与连续性门禁（`calculator.py`）**：自最新期间向历史回溯读取 Yahoo `splits` 事件，仅当区间之后存在拆股且乘以拆股倍数显著修复与后一期连续性时才校准历史股本，避免对已在后续 10-K 重述过的年份二次乘除，也绝不误伤无拆股公司的增发/IPO/并购股本跳变。
+  2. **真 TTM 季报同比 `net_buyback_yield`（`calculator.py`）**：优先对比经拆股校准后的最新单季与去年同期单季稀释股数，无季报时（如外企 20-F `CHKP`）安全回退最近两年年报对比。
+  3. **双向验算营业利润 XBRL 回退（`xbrl_parser.py`）**：仅当 `OperatingIncomeLoss` / `ProfitLossFromOperatingActivities` 均缺失时，提取 `SellingGeneralAndAdministrativeExpense`、`ResearchAndDevelopmentExpense` 与 `OtherNonoperatingIncomeExpense` / `OtherNonoperatingIncome`，以 `GrossProfit - SG&A - R&D` 与 `PretaxIncome + |InterestExpense| - OtherNonop` 双向交叉验算（偏差 ≤ 10% 才采纳），不覆盖已有标准标签；同时确认 `ETN` SBC、`COIN` CapEx、`TPL` CapEx 因原始 10-K/标准 XBRL 未单列而保持诚实 `NULL`。
+  4. **验收与重锁**：全部 8 模块 78 项单元测试通过，17 家全库重算完毕且黄金样本 `V`/`MU`/`ORCL` 零回归，`metrics_engine` 立即恢复 `locked` 状态。
