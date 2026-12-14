@@ -68,18 +68,20 @@ External Sources (SEC EDGAR XBRL/Filings/Form 4 + Yahoo Finance Chart/RSS + Manu
 
 ## LLM Roles & Model Routing
 
-To run the full research pipeline (`qualitative_curator`, `briefing_engine`, and AI-assisted `delta_monitor` / MCP `dispatch_*` workflows), **at least one OpenAI-compatible LLM API key and the 3 base model tiers (`LLM_MODEL_FAST`, `LLM_MODEL_CURATOR`, `LLM_MODEL_REASONER`) are required**. (Only the L0 deterministic ingestion and SQLite metrics modules run without an LLM key.)
+To run the full research pipeline (`qualitative_curator`, `briefing_engine`, and AI-assisted `delta_monitor` / MCP `dispatch_*` workflows), **at least one OpenAI-compatible LLM API key and model routing for the 5 functional AI roles are required**. (Only the L0 deterministic ingestion and SQLite metrics modules run without an LLM key.)
 
-Tasks are routed by cognitive difficulty across **5 internal LLM roles** (plus the external L3 MCP client) to minimize cost while isolating hallucination risk:
+Rather than routing entire modules to a single expensive model, every LLM call in the codebase invokes one of **5 explicit functional roles** (plus the external L3 MCP client):
 
-| Role / Layer | Env Variable (Fallback) | Modules | Responsibility |
+| Role / Layer | Env Variable (Optional Shorthand Fallback) | Modules | Responsibility |
 | :--- | :--- | :--- | :--- |
-| **`triage`** (Tier 1) | `LLM_MODEL_TRIAGE` (`-> LLM_MODEL_FAST`) | `qualitative_curator`, `delta_monitor` | Extracts 3–5 index highlights from 8-K / DEF 14A filings; batch-triages market/RSS events (`NO_IMPACT` / `REINFORCES` / `CHALLENGES`) and performs initial kill-criteria screening (`SAFE` / `APPROACHING` / `TRIGGERED` / `INSUFFICIENT_DATA`). |
-| **`extractor`** (Tier 1) | `LLM_MODEL_EXTRACTOR` (`-> LLM_MODEL_FAST`) | `qualitative_curator` | Digests sliced 10-K/20-F/10-Q/8-K/6-K/DEF 14A filings and transcripts to extract `profile`, append-only `cycle_timeline`, and `promise_tracker` with verbatim English quotes. |
-| **`repair`** (Tier 1) | `LLM_MODEL_REPAIR` (`-> LLM_MODEL_FAST`) | `qualitative_curator`, `briefing_engine` | Performs localized JSON/citation or Anchor ID repair when validation gates reject a block, avoiding expensive full re-runs. |
-| **`auditor`** (Tier 2) | `LLM_MODEL_AUDITOR` (`-> LLM_MODEL_CURATOR`) | `qualitative_curator`, `briefing_engine`, `delta_monitor` | Models downside failure pathways & quantitative `kill_criteria`; runs Map-stage single-company drafts when a briefing covers `> 3` tickers; performs budget-gated Stage B escalation reviews (`core` / `strike_zone` only). |
-| **`reasoner`** (Tier 3) | `LLM_MODEL_REASONER` (required) | `briefing_engine` | Synthesizes single-pass briefings (`<= 3` tickers) or Stage B Reduce cross-company synthesis and `Theme:` hub evidence links (`> 3` tickers). |
+| **`triage`** | `LLM_MODEL_TRIAGE` (`-> LLM_MODEL_FAST`) | `qualitative_curator`, `delta_monitor` | Extracts 3–5 index highlights from 8-K / DEF 14A filings; batch-triages market/RSS events (`NO_IMPACT` / `REINFORCES` / `CHALLENGES`) and performs initial kill-criteria screening (`SAFE` / `APPROACHING` / `TRIGGERED` / `INSUFFICIENT_DATA`). |
+| **`extractor`** | `LLM_MODEL_EXTRACTOR` (`-> LLM_MODEL_FAST`) | `qualitative_curator` | Digests large sliced 10-K/20-F/10-Q/8-K/6-K/DEF 14A filings and transcripts to extract `profile`, append-only `cycle_timeline`, and `promise_tracker` with verbatim English quotes. |
+| **`repair`** | `LLM_MODEL_REPAIR` (`-> LLM_MODEL_FAST`) | `qualitative_curator`, `briefing_engine` | Performs localized JSON/citation or Anchor ID repair when validation gates reject a block, avoiding expensive full re-runs. |
+| **`auditor`** | `LLM_MODEL_AUDITOR` (`-> LLM_MODEL_CURATOR`) | `qualitative_curator`, `briefing_engine`, `delta_monitor` | Models downside failure pathways & quantitative `kill_criteria`; runs Map-stage single-company drafts when a briefing covers `> 3` tickers; performs budget-gated Stage B escalation reviews (`core` / `strike_zone` only). |
+| **`reasoner`** | `LLM_MODEL_REASONER` | `briefing_engine` | Synthesizes single-pass briefings (`<= 3` tickers) or Stage B Reduce cross-company synthesis and `Theme:` hub evidence links (`> 3` tickers). |
 | **External L3 AI** | Connected via MCP client (e.g. Claude, Gemini, Cursor) | `mcp_server` | Queries 0-token dossiers & raw filings, debates theses with the user, proposes scoped `04_owner_notes/` updates (`propose -> confirm -> commit`), and dispatches background pipeline jobs. |
+
+> **Convenience Fallbacks**: Production code never calls `fast` or `curator` directly—`LLM_MODEL_FAST` (for `triage`/`extractor`/`repair`) and `LLM_MODEL_CURATOR` (for `auditor`) exist purely as optional shorthand fallbacks if you prefer a minimal 3-line setup instead of configuring all 5 roles explicitly.
 
 > **Language Separation (`ADR-018`)**: Internal LLM reasoning prompts, MCP tool schemas, and verbatim SEC `quote_snippet` citations always remain in English. Set `OUTPUT_LANG=en` (default) or `OUTPUT_LANG=zh` and `NOTIFY_TIMEZONE=UTC` (or e.g. `Asia/Shanghai`) in `.env` to control generated Markdown reports and SMTP email notifications.
 
@@ -99,7 +101,7 @@ cp .env.example .env
 ```
 Edit `.env` and fill in:
 - `SEC_USER_AGENT=YourAppName your_email@example.com`
-- **Required for the AI pipeline**: at least one provider key (`DEEPSEEK_API_KEY`, `GOOGLE_API_KEY`, or `LLM_API_KEY` + `LLM_BASE_URL`) and the 3 base model tiers (`LLM_MODEL_FAST`, `LLM_MODEL_CURATOR`, `LLM_MODEL_REASONER`), plus optional `LLM_MODEL_TRIAGE` / `EXTRACTOR` / `REPAIR` / `AUDITOR` overrides.
+- **Required for the AI pipeline**: at least one provider key (`DEEPSEEK_API_KEY`, `GOOGLE_API_KEY`, or `LLM_API_KEY` + `LLM_BASE_URL`) and model routing for the 5 functional roles (`LLM_MODEL_TRIAGE`, `LLM_MODEL_EXTRACTOR`, `LLM_MODEL_REPAIR`, `LLM_MODEL_AUDITOR`, `LLM_MODEL_REASONER` — or use `LLM_MODEL_FAST` / `LLM_MODEL_CURATOR` as shared fallbacks).
 - Optional localization: `OUTPUT_LANG=en` (`en` or `zh`) and `NOTIFY_TIMEZONE=UTC` (e.g. `Asia/Shanghai`).
 
 ### 3. Initialize Storage & Run the L0 Deterministic Pipeline

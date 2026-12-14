@@ -41,18 +41,20 @@
 
 ## LLM 分层角色与职责分工
 
-要跑通完整的投研流水线（`qualitative_curator`、`briefing_engine` 及带 AI 核查的 `delta_monitor` / MCP `dispatch_*` 派单），**必须配置至少一个 OpenAI 兼容大模型 API 密钥以及 3 个基础层级路由（`LLM_MODEL_FAST`、`LLM_MODEL_CURATOR`、`LLM_MODEL_REASONER`）**（仅 L0 确定性采集与 SQLite 算账可无密钥独立运行）。
+要跑通完整的投研流水线（`qualitative_curator`、`briefing_engine` 及带 AI 核查的 `delta_monitor` / MCP `dispatch_*` 派单），**必须配置至少一个 OpenAI 兼容大模型 API 密钥，以及 5 个功能角色对应的模型路由**（仅 L0 确定性采集与 SQLite 算账可无密钥独立运行）。
 
-系统按认知难度将任务拆分给 **5 个内部 AI 角色**（外加外部 L3 MCP 客户端），在压低 Token 成本的同时隔离幻觉风险：
+系统代码内没有任何直接调用粗糙层级的地方，**所有 LLM 调用均按 5 个细粒度功能角色发起**（外加外部 L3 MCP 客户端），从而把大文档吞吐与高频初筛压到低价模型、把高阶模型留给关键推理：
 
-| 角色 / 层级 | 环境变量（未配置时回落） | 调用模块 | 负责内容 |
+| 角色 / 层级 | 环境变量（可选共享缺省） | 调用模块 | 负责内容 |
 | :--- | :--- | :--- | :--- |
-| **`triage`**（Tier 1） | `LLM_MODEL_TRIAGE`（`-> LLM_MODEL_FAST`） | `qualitative_curator`、`delta_monitor` | 从 `8-K / DEF 14A` 提炼 3–5 条关键原文线索；对突发新闻 / RSS 事件做批量假设初筛（`NO_IMPACT` / `REINFORCES` / `CHALLENGES`）及红线初评（`SAFE` / `APPROACHING` / `TRIGGERED` / `INSUFFICIENT_DATA`）。 |
-| **`extractor`**（Tier 1） | `LLM_MODEL_EXTRACTOR`（`-> LLM_MODEL_FAST`） | `qualitative_curator` | 消化切片后的财报/公告/电话会底稿，抽取 `profile`、Append-Only `cycle_timeline` 与 `promise_tracker`，并附上严格逐字的英文原话引文。 |
-| **`repair`**（Tier 1） | `LLM_MODEL_REPAIR`（`-> LLM_MODEL_FAST`） | `qualitative_curator`、`briefing_engine` | 当引用门禁、Anchor ID 或 JSON 结构校验失败时，仅对出错区块做局部修复，避免整包重跑浪费高阶模型费用。 |
-| **`auditor`**（Tier 2） | `LLM_MODEL_AUDITOR`（`-> LLM_MODEL_CURATOR`） | `qualitative_curator`、`briefing_engine`、`delta_monitor` | 设计下行风险路径与可量化证伪指标（`kill_criteria`）；当简报标的数 `> 3` 时负责 Map 阶段单公司分批初审；在预算门控放行时（仅 `core` / 阈值区）对受挑战假设做 Stage B 复核裁决。 |
-| **`reasoner`**（Tier 3） | `LLM_MODEL_REASONER`（必填） | `briefing_engine` | 执行 `<= 3` 标的的单次全量简报推演，或 `> 3` 标的 Map-Reduce Reduce 阶段的跨公司横向总装与 `Theme:` 枢纽双链构建。 |
+| **`triage`** | `LLM_MODEL_TRIAGE`（`-> LLM_MODEL_FAST`） | `qualitative_curator`、`delta_monitor` | 从 `8-K / DEF 14A` 提炼 3–5 条关键原文线索；对突发新闻 / RSS 事件做批量假设初筛（`NO_IMPACT` / `REINFORCES` / `CHALLENGES`）及红线初评（`SAFE` / `APPROACHING` / `TRIGGERED` / `INSUFFICIENT_DATA`）。 |
+| **`extractor`** | `LLM_MODEL_EXTRACTOR`（`-> LLM_MODEL_FAST`） | `qualitative_curator` | 消化大上下文切片底稿（`10-K / 20-F / 10-Q / 8-K / 6-K / DEF 14A` 与电话会），抽取 `profile`、Append-Only `cycle_timeline` 与 `promise_tracker`，并附上严格逐字的英文原话引文。 |
+| **`repair`** | `LLM_MODEL_REPAIR`（`-> LLM_MODEL_FAST`） | `qualitative_curator`、`briefing_engine` | 当引用门禁、Anchor ID 或 JSON 结构校验失败时，仅对出错区块做局部修复，避免整包重跑浪费高阶模型费用。 |
+| **`auditor`** | `LLM_MODEL_AUDITOR`（`-> LLM_MODEL_CURATOR`） | `qualitative_curator`、`briefing_engine`、`delta_monitor` | 设计下行风险路径与可量化证伪指标（`kill_criteria`）；当简报标的数 `> 3` 时负责 Map 阶段单公司分批初审；在预算门控放行时（仅 `core` / 阈值区）对受挑战假设做 Stage B 复核裁决。 |
+| **`reasoner`** | `LLM_MODEL_REASONER` | `briefing_engine` | 执行 `<= 3` 标的的单次全量简报推演，或 `> 3` 标的 Map-Reduce Reduce 阶段的跨公司横向总装与 `Theme:` 枢纽双链构建。 |
 | **外部 L3 AI** | 经 MCP 客户端接入（如 Claude、Gemini、Cursor） | `mcp_server` | 调用 0 Token 只读档案与 SEC 原文检索工具，与用户辩论逻辑、发起两段式笔记提案（`propose -> confirm -> commit`）并派发异步后台任务。 |
+
+> **共享缺省快捷写法**：`LLM_MODEL_FAST`（服务于 `triage` / `extractor` / `repair`）与 `LLM_MODEL_CURATOR`（服务于 `auditor`）仅作为可选共享缺省保留。如果这 5 个功能角色都已显式配置，无需再填 `FAST` 与 `CURATOR`；仅在只想用 3 行简化起步时才需要它们。
 
 > **语言分离设计（`ADR-018`）**：内部 LLM 推理骨架、MCP 工具控制面与 SEC `quote_snippet` 原文引文始终保持英文；通过 `.env` 中的 `OUTPUT_LANG=en|zh`（开源默认 `en`）与 `NOTIFY_TIMEZONE=UTC`（如改为 `Asia/Shanghai`）即可切换落盘 Markdown 档案/简报与 SMTP 通知邮件的语言和时区。
 
@@ -67,7 +69,7 @@
   cp .env.example .env
   ```
   - 仅跑 L0 确定性采集与算账，只需配置 `SEC_USER_AGENT`（格式：`YourAppName your_email@example.com`）。
-  - 完整运行 L1/L2 定性抽取、简报推演与动态跟踪管线时，**必须**配置 `DEEPSEEK_API_KEY` / `GOOGLE_API_KEY`（或自定义 `LLM_API_KEY` + `LLM_BASE_URL`）及基础 3 级路由 `LLM_MODEL_FAST`、`LLM_MODEL_CURATOR`、`LLM_MODEL_REASONER`（并可按需覆盖 `TRIAGE` / `EXTRACTOR` / `REPAIR` / `AUDITOR`）。
+  - 完整运行 L1/L2 定性抽取、简报推演与动态跟踪管线时，**必须**配置 `DEEPSEEK_API_KEY` / `GOOGLE_API_KEY`（或自定义 `LLM_API_KEY` + `LLM_BASE_URL`）及 5 个功能角色路由 `LLM_MODEL_TRIAGE`、`LLM_MODEL_EXTRACTOR`、`LLM_MODEL_REPAIR`、`LLM_MODEL_AUDITOR`、`LLM_MODEL_REASONER`（也可改用 `LLM_MODEL_FAST` / `LLM_MODEL_CURATOR` 作为共享缺省）。
   - 可按需配置输出语言与通知时区：`OUTPUT_LANG=zh`（开源默认 `en`）与 `NOTIFY_TIMEZONE=Asia/Shanghai`（开源默认 `UTC`）。
 
 ### 2. 初始化并跑通 L0 确定性流水线
