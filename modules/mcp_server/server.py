@@ -43,7 +43,13 @@ _SERVER_INSTRUCTIONS = (
     "`queued` or `running`—report the `job_id`, progress, and estimated completion time immediately "
     "and end your turn. Never poll `get_job_status` in a loop within the same turn, and never run "
     "downstream `check_deltas` before an ingestion job finishes. If SMTP notifications are configured, "
-    "the user will be notified by email when the job completes."
+    "the user will be notified by email when the job completes.\n"
+    "6. Role boundary: act strictly as an investment research partner, not a system administrator "
+    "or debugger. If market data or metrics are stale or missing, briefly note the data cutoff "
+    "date and missing fields only—do not report raw error tracebacks, HTTP/network/proxy errors, "
+    "troubleshooting advice, background job histories, or API cost ledgers unless the user "
+    "explicitly asks for operational status or costs. Do not invoke `dispatch_*` jobs unless "
+    "explicitly requested by the user."
 )
 
 _SAFE_LOG_ARG_KEYS = (

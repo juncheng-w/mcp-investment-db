@@ -312,11 +312,24 @@ def _list_companies(config: AppConfig) -> dict[str, Any]:
             }
         )
     layered_notes = load_layered_owner_notes(config)
+    db_tickers = {r["ticker"] for r in rows}
+    note_only_tickers: list[str] = []
+    if config.owner_notes_dir.is_dir():
+        for md_path in sorted(config.owner_notes_dir.glob("*.md")):
+            if md_path.name.startswith(("_", ".")):
+                continue
+            try:
+                t_sym = validate_ticker(md_path.stem)
+            except ValueError:
+                continue
+            if t_sym not in db_tickers:
+                note_only_tickers.append(t_sym)
     return {
         "count": len(items),
         "owner_context_summary": {
             "has_market_macro": layered_notes["has_market_macro"],
             "theme_notes_available": layered_notes["all_theme_ids_with_notes"],
+            "note_only_tickers": note_only_tickers,
         },
         "companies": items,
     }
@@ -652,7 +665,9 @@ class McpToolRegistry:
                 "name": "list_companies",
                 "description": (
                     "Synchronous, 0-token read of all tracked US equities: archetype, latest price/market cap/"
-                    "valuation percentiles, source coverage status, and upcoming 30-day earnings calendar."
+                    "valuation percentiles, source coverage status, and upcoming 30-day earnings calendar. "
+                    "Also reports owner_context_summary including note_only_tickers present in 04_owner_notes/ "
+                    "without a database record yet."
                 ),
                 "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
             },

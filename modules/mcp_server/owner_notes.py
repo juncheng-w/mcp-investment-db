@@ -28,6 +28,8 @@ from modules.core_store.logging_utils import utc_now_iso
 
 ALLOWED_SCOPES = frozenset({"ticker", "macro", "theme"})
 ALLOWED_ACTION_TYPES = frozenset({"add", "revise", "overturn"})
+_CONFIRMED_ARCHETYPE_RE = re.compile(r"已确认原型（Archetype）[^`]*`([a-z_]+)`")
+_VALID_ARCHETYPES = frozenset({"compounder", "cyclical", "transition_capex", "deep_value"})
 _ACTION_LABELS = {
     "add": "新增判断",
     "revise": "修正假设",
@@ -562,6 +564,19 @@ def commit_owner_note_update(
         backup_path_str = str(backup_path)
 
     _atomic_write(note_path, proposal["proposed_content"])
+    if target["scope"] == "ticker" and target["ticker"]:
+        arch_match = _CONFIRMED_ARCHETYPE_RE.search(proposal["proposed_content"])
+        if arch_match and arch_match.group(1) in _VALID_ARCHETYPES:
+            conn = get_db_connection(config)
+            try:
+                conn.execute(
+                    "UPDATE companies SET archetype = ?, archetype_confirmed_by_owner = 1, updated_at = ? "
+                    "WHERE ticker = ?",
+                    (arch_match.group(1), utc_now_iso(), target["ticker"]),
+                )
+                conn.commit()
+            finally:
+                conn.close()
     proposal["status"] = "committed"
     proposal["committed_at"] = utc_now_iso()
     proposal["backup_snapshot"] = backup_path_str

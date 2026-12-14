@@ -1354,6 +1354,93 @@ class McpServerTests(unittest.TestCase):
         assert missing_arg is not None
         self.assertEqual(missing_arg["error"]["code"], -32602)
 
+    def test_role_boundary_instructions_note_only_tickers_and_archetype_sync(self) -> None:
+        import re
+        from modules.mcp_server.prompts import McpPromptRegistry
+        from modules.mcp_server.server import McpProtocolHandler
+        from modules.mcp_server.tools import McpToolRegistry
+
+        jm = JobManager(self.app_cfg.data_dir / "_mcp_state_role_test")
+        reg = McpToolRegistry(self.app_cfg, jm)
+        proto = McpProtocolHandler(reg, McpPromptRegistry())
+
+        # 1. Role boundary in initialize instructions (pure English)
+        init_resp = proto.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-11-25"},
+            }
+        )
+        assert init_resp is not None
+        instructions = init_resp["result"]["instructions"]
+        self.assertIn("Role boundary", instructions)
+        self.assertIn("debugger", instructions)
+        self.assertIsNone(re.search(r"[\u4e00-\u9fff]", instructions))
+
+        # 2. Note-only ticker (ANT.md) surfaced in list_companies without altering count/companies
+        (self.app_cfg.owner_notes_dir / "ANT.md").write_text(
+            "# Owner Notes: ANT\n\n- **已确认原型（Archetype）**：`待确认`\n",
+            encoding="utf-8",
+        )
+        (self.app_cfg.owner_notes_dir / "_helper.md").write_text("# ignored\n", encoding="utf-8")
+        listed = reg.call_tool("list_companies", {})
+        self.assertEqual(listed["count"], 1)
+        self.assertEqual([c["ticker"] for c in listed["companies"]], ["MU"])
+        self.assertEqual(listed["owner_context_summary"]["note_only_tickers"], ["ANT"])
+
+        # 3. Committing a ticker owner note syncs companies.archetype_confirmed_by_owner = 1
+        conn = get_db_connection(self.app_cfg)
+        try:
+            before_row = conn.execute(
+                "SELECT archetype, archetype_confirmed_by_owner FROM companies WHERE ticker='MU'"
+            ).fetchone()
+            self.assertEqual(before_row["archetype_confirmed_by_owner"], 0)
+        finally:
+            conn.close()
+
+        prop_mu = reg.call_tool(
+            "propose_owner_note_update",
+            {
+                "scope": "ticker",
+                "ticker": "MU",
+                "action_type": "revise",
+                "reason_summary": "Confirm cyclical archetype on commit",
+                "investment_thesis_and_horizon": "- Keep cyclical horizon",
+            },
+        )
+        reg.call_tool(
+            "commit_owner_note_update",
+            {"proposal_id": prop_mu["proposal_id"], "confirmed": True},
+        )
+        conn = get_db_connection(self.app_cfg)
+        try:
+            after_row = conn.execute(
+                "SELECT archetype, archetype_confirmed_by_owner FROM companies WHERE ticker='MU'"
+            ).fetchone()
+            self.assertEqual(after_row["archetype"], "cyclical")
+            self.assertEqual(after_row["archetype_confirmed_by_owner"], 1)
+        finally:
+            conn.close()
+
+        # 4. Committing a note-only ticker (ANT) succeeds cleanly even with 0 DB rows
+        prop_ant = reg.call_tool(
+            "propose_owner_note_update",
+            {
+                "scope": "ticker",
+                "ticker": "ANT",
+                "action_type": "add",
+                "reason_summary": "Update note-only anchor",
+                "investment_thesis_and_horizon": "- Watch IPO lockup and compute commitments",
+            },
+        )
+        res_ant = reg.call_tool(
+            "commit_owner_note_update",
+            {"proposal_id": prop_ant["proposal_id"], "confirmed": True},
+        )
+        self.assertEqual(res_ant["status"], "committed")
+
 
 if __name__ == "__main__":
     unittest.main()
