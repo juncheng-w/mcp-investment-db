@@ -674,9 +674,11 @@ class BriefingEngineTestCase(unittest.TestCase):
                 super().__init__(cfg, max_retries=0)
                 self.fail_second_batch = fail_second_batch
                 self.calls: list[str] = []
+                self.max_tokens_by_tier: list[tuple[str, int]] = []
 
             def chat_json(self, tier: str, system_prompt: str, user_prompt: str, *, max_tokens: int = 32768):
                 self.calls.append(tier)
+                self.max_tokens_by_tier.append((tier, max_tokens))
                 if tier == "auditor":
                     if "V, FTNT" in user_prompt:
                         if self.fail_second_batch:
@@ -774,6 +776,7 @@ class BriefingEngineTestCase(unittest.TestCase):
         self.assertEqual(res["execution_mode"], "map_reduce")
         self.assertEqual(res["checkpoint_reused_tickers"], ["MU", "ORCL"])
         self.assertEqual(client2.calls, ["auditor", "reasoner"])
+        self.assertIn(("reasoner", 32768), client2.max_tokens_by_tier)
         self.assertEqual(res["auditor_model"], "google:gemini-4-hydrogen")
         self.assertEqual(res["reasoner_model"], "google:gemini-4-neon")
         self.assertGreaterEqual(res["accepted_links_count"], 2)
@@ -844,6 +847,34 @@ class BriefingEngineTestCase(unittest.TestCase):
         collected = _collect_briefing_ids_by_ticker(bdir)
         self.assertEqual(sorted(collected["ACME"]), ["en_briefing", "zh_briefing"])
         self.assertEqual(collected["BETA"], ["en_briefing"])
+
+    def test_default_briefing_llm_client_uses_extended_first_token_timeout(self) -> None:
+        from unittest import mock
+
+        created_clients: list[dict[str, Any]] = []
+
+        class _StubClient:
+            def __init__(self, cfg: Any, **kwargs: Any) -> None:
+                created_clients.append(kwargs)
+                raise RuntimeError("stop after client init")
+
+        mandate = {
+            "schema_version": "1.0.0",
+            "mandate_id": "timeout_init_test",
+            "domain": "Semiconductors",
+            "tickers": ["MU"],
+            "holding_horizon": "medium",
+            "cycle_thesis": "Test client timeout initialization",
+        }
+        with (
+            mock.patch.object(type(self.config), "require_credentials", return_value=None),
+            mock.patch("modules.briefing_engine.briefing.LlmClient", side_effect=_StubClient),
+        ):
+            with self.assertRaises(RuntimeError):
+                generate_briefing(self.config, mandate)
+
+        self.assertEqual(len(created_clients), 1)
+        self.assertEqual(created_clients[0].get("timeout_sec"), 240.0)
 
 
 if __name__ == "__main__":

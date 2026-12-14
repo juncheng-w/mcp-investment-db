@@ -1219,7 +1219,8 @@ def generate_briefing(
             else ["LLM_REASONER", "LLM_REPAIR"]
         )
         config.require_credentials(req_tiers)
-        llm_client = LlmClient(config)
+        # 为强推理模型首包思考/排队留足窗口（240s），同时仍受 600s 总墙钟上限约束
+        llm_client = LlmClient(config, timeout_sec=240.0)
 
     run_ticker = mandate["tickers"][0] if len(mandate["tickers"]) == 1 else None
     run_id = start_pipeline_run(config, "briefing_engine", ticker=run_ticker)
@@ -1402,7 +1403,7 @@ def generate_briefing(
                 output_lang=resolved_lang,
             )
             reduce_out, reasoner_resp = llm_client.chat_json(
-                "reasoner", r_sys, r_user, max_tokens=16384
+                "reasoner", r_sys, r_user, max_tokens=32768
             )
             responses.append(reasoner_resp)
 
