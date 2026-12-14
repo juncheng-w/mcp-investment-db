@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RawVaultManifest",
+  "description": "Layer 1 (data/01_raw_vault/<TICKER>/manifest.json) 原始底稿索引契约，由 ingestor 追加更新。",
+  "type": "object",
+  "required": ["schema_version", "ticker", "updated_at", "artifacts"],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0.0" },
+    "ticker": { "type": "string", "pattern": "^[A-Z0-9.-]+$" },
+    "cik": { "type": ["string", "null"] },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "artifact_id",
+          "source",
+          "doc_type",
+          "relative_path",
+          "fetched_at",
+          "sha256",
+          "status"
+        ],
+        "properties": {
+          "artifact_id": { "type": "string", "description": "唯一标识，如 fmp_income_quarterly_2026Q2 或 sec_10K_2026-08-28" },
+          "source": { "type": "string", "enum": ["fmp", "sec_edgar", "yahoo_finance", "manual"] },
+          "doc_type": {
+            "type": "string",
+            "enum": [
+              "fmp_profile",
+              "fmp_income_statement",
+              "fmp_balance_sheet",
+              "fmp_cash_flow",
+              "fmp_quote_history",
+              "fmp_transcript",
+              "fmp_insider_trading",
+              "sec_submissions",
+              "sec_company_facts",
+              "sec_10k",
+              "sec_10q",
+              "sec_8k",
+              "sec_def14a",
+              "sec_form4",
+              "market_quote_history",
+              "market_snapshot",
+              "manual_transcript"
+            ]
+          },
+          "fiscal_period": { "type": ["string", "null"], "description": "如 FY2026Q2 / FY2026 / null" },
+          "period_end_date": { "type": ["string", "null"], "description": "YYYY-MM-DD 或 null" },
+          "filing_date": { "type": ["string", "null"], "description": "YYYY-MM-DD 或 null" },
+          "source_url": { "type": ["string", "null"] },
+          "relative_path": { "type": "string", "description": "相对于 data/01_raw_vault/<TICKER>/ 的路径" },
+          "fetched_at": { "type": "string", "format": "date-time" },
+          "sha256": { "type": "string" },
+          "status": { "type": "string", "enum": ["ok", "empty", "error"] },
+          "error_message": { "type": ["string", "null"] }
+        }
+      }
+    }
+  }
+}

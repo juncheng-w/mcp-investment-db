@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "EvidenceLinksIndex",
+  "description": "ADR-009/010 轻量双链证据网索引契约（存于 data/03_curated_kb/evidence_links.json），支持同公司内部言行对撞与经由 Theme:<slug> 中继节点的 O(N) 跨公司双向溯源。",
+  "type": "object",
+  "required": ["schema_version", "updated_at", "links"],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0.0" },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "links": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "link_id",
+          "source_id",
+          "source_ticker",
+          "source_grade",
+          "relation",
+          "target_id",
+          "target_ticker",
+          "target_grade",
+          "rationale",
+          "mandate_id",
+          "created_at"
+        ],
+        "properties": {
+          "link_id": { "type": "string" },
+          "source_id": { "type": "string", "description": "确定性 Anchor ID，如 MU:timeline:FY2026 或 Theme:Hyperscaler_AI_CapEx" },
+          "source_ticker": { "type": "string", "description": "股票代码或 'THEME'" },
+          "source_grade": { "type": "string", "enum": ["A", "B", "C"] },
+          "relation": {
+            "type": "string",
+            "enum": ["supports", "contradicts", "depends_on", "falsifies"]
+          },
+          "target_id": { "type": "string", "description": "确定性 Anchor ID，如 ORCL:metric:FY2026:capex_to_dep 或 Theme:Hyperscaler_AI_CapEx" },
+          "target_ticker": { "type": "string", "description": "股票代码或 'THEME'" },
+          "target_grade": { "type": "string", "enum": ["A", "B", "C"] },
+          "rationale": { "type": "string", "minLength": 5 },
+          "mandate_id": { "type": "string" },
+          "created_at": { "type": "string", "format": "date-time" }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,598 @@
+"""metrics_engine 单元测试：覆盖确定性公式、YTD 单季现金流还原、Form 4 解析、历史分位与异常边界。"""
+
+from __future__ import annotations
+
+import csv
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from modules.core_store import (
+    get_db_connection,
+    init_workspace,
+    load_config,
+    record_artifact,
+    seed_golden_samples,
+)
+from modules.metrics_engine import MetricsEngineError, compute_ticker_metrics
+from modules.metrics_engine.calculator import compute_valuation_snapshot, enrich_financial_period
+from modules.metrics_engine.form4_parser import parse_form4_xml
+from modules.metrics_engine.xbrl_parser import parse_company_facts
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+class MetricsEngineTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp_dir = Path(tempfile.mkdtemp(prefix="harness_metrics_engine_test_"))
+        shutil.copytree(REPO_ROOT / "contracts", self.tmp_dir / "contracts")
+        self._env_patch = mock.patch.dict(os.environ, {}, clear=True)
+        self._env_patch.start()
+        self.config = load_config(project_root=self.tmp_dir)
+        init_workspace(self.config)
+        seed_golden_samples(self.config)
+
+    def tearDown(self) -> None:
+        self._env_patch.stop()
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    # --- 1. 确定性比率公式与缺失值红线测试 ---
+
+    def test_enrich_financial_period_math_and_null_safety(self) -> None:
+        row = {
+            "period_type": "annual",
+            "revenue": 1000.0,
+            "cost_of_revenue": 400.0,
+            "gross_profit": 600.0,
+            "operating_income": 300.0,
+            "tax_expense": 60.0,
+            "pretax_income": 300.0,  # 有效税率 20% -> NOPAT = 240
+            "depreciation_amortization": 50.0,
+            "ocf": 400.0,
+            "capex": 100.0,
+            "sbc": 40.0,
+            "cash_and_st_inv": 200.0,
+            "total_debt": 500.0,
+            "shareholders_equity": 900.0,  # Invested Capital = 500 + 900 - 200 = 1200 -> ROIC = 20%
+            "inventory": 100.0,  # DIO = 100 / 400 * 365 = 91.25
+            "accounts_receivable": 100.0,  # DSO = 100 / 1000 * 365 = 36.5
+            "interest_expense": 30.0,
+        }
+        enriched = enrich_financial_period(row)
+        self.assertEqual(enriched["ebitda"], 350.0)
+        self.assertEqual(enriched["fcf_standard"], 300.0)
+        self.assertEqual(enriched["fcf_ex_sbc"], 260.0)
+        self.assertEqual(enriched["net_debt"], 300.0)
+        self.assertAlmostEqual(enriched["gross_margin"], 0.6)
+        self.assertAlmostEqual(enriched["operating_margin"], 0.3)
+        self.assertAlmostEqual(enriched["roic"], 0.2)
+        self.assertAlmostEqual(enriched["capex_to_dep"], 2.0)
+        self.assertAlmostEqual(enriched["ocf_to_capex"], 4.0)
+        self.assertAlmostEqual(enriched["interest_coverage"], 10.0)
+        self.assertAlmostEqual(enriched["dio"], 91.25)
+        self.assertAlmostEqual(enriched["dso"], 36.5)
+
+        # 缺失值与 0 分母必须返回 None，绝不报错或填 0
+        sparse = enrich_financial_period(
+            {
+                "period_type": "annual",
+                "revenue": 0.0,
+                "operating_income": -100.0,
+                "depreciation_amortization": 0.0,
+                "ocf": 50.0,
+                "capex": 0.0,
+                "sbc": None,
+                "cash_and_st_inv": None,
+                "total_debt": None,
+                "shareholders_equity": -50.0,
+                "inventory": None,
+                "accounts_receivable": None,
+                "interest_expense": 0.0,
+            }
+        )
+        self.assertIsNone(sparse["fcf_ex_sbc"])
+        self.assertIsNone(sparse["gross_margin"])
+        self.assertIsNone(sparse["capex_to_dep"])
+        self.assertIsNone(sparse["ocf_to_capex"])
+        self.assertIsNone(sparse["roic"])
+        self.assertIsNone(sparse["net_debt_to_ebitda"])
+        self.assertIsNone(sparse["interest_coverage"])
+
+    # --- 2. SEC XBRL 累计现金流还原单季流量测试 ---
+
+    def test_xbrl_derives_standalone_quarterly_cash_flows_from_ytd(self) -> None:
+        facts = {
+            "facts": {
+                "us-gaap": {
+                    "Revenues": {
+                        "units": {
+                            "USD": [
+                                {"start": "2025-01-01", "end": "2025-03-31", "val": 100, "form": "10-Q", "filed": "2025-05-01"},
+                                {"start": "2025-04-01", "end": "2025-06-30", "val": 110, "form": "10-Q", "filed": "2025-08-01"},
+                                {"start": "2025-07-01", "end": "2025-09-30", "val": 120, "form": "10-Q", "filed": "2025-11-01"},
+                                {"start": "2025-01-01", "end": "2025-12-31", "val": 470, "form": "10-K", "filed": "2026-02-15"},
+                            ]
+                        }
+                    },
+                    "NetCashProvidedByUsedInOperatingActivities": {
+                        "units": {
+                            "USD": [
+                                # 典型美股 10-Q 现金流只报 3M / 6M / 9M / 12M 累计值
+                                {"start": "2025-01-01", "end": "2025-03-31", "val": 30, "form": "10-Q", "filed": "2025-05-01"},
+                                {"start": "2025-01-01", "end": "2025-06-30", "val": 70, "form": "10-Q", "filed": "2025-08-01"},
+                                {"start": "2025-01-01", "end": "2025-09-30", "val": 120, "form": "10-Q", "filed": "2025-11-01"},
+                                {"start": "2025-01-01", "end": "2025-12-31", "val": 180, "form": "10-K", "filed": "2026-02-15"},
+                            ]
+                        }
+                    },
+                }
+            }
+        }
+        fp = self.tmp_dir / "facts.json"
+        fp.write_text(json.dumps(facts), encoding="utf-8")
+        ann, qtrs = parse_company_facts(fp)
+
+        self.assertEqual(len(ann), 1)
+        self.assertEqual(ann[0]["ocf"], 180.0)
+        by_end = {q["period_end_date"]: q for q in qtrs}
+        # Q1=30, Q2=70-30=40, Q3=120-70=50, Q4=180-120=60; Q4 Rev = 470 - (100+110+120) = 140
+        self.assertEqual(by_end["2025-03-31"]["ocf"], 30.0)
+        self.assertEqual(by_end["2025-06-30"]["ocf"], 40.0)
+        self.assertEqual(by_end["2025-09-30"]["ocf"], 50.0)
+        self.assertEqual(by_end["2025-12-31"]["ocf"], 60.0)
+        self.assertEqual(by_end["2025-12-31"]["revenue"], 140.0)
+
+    def test_diluted_shares_never_subtracted_and_52week_q4_labeled_correctly(self) -> None:
+        """回归测试：diluted_shares 严禁做 YTD 差值，且 52/53 周跨月年报截止日必须标为 Q4。"""
+        facts = {
+            "facts": {
+                "us-gaap": {
+                    "Revenues": {
+                        "units": {
+                            "USD": [
+                                {"start": "2024-08-30", "end": "2025-05-29", "val": 26000, "form": "10-Q", "filed": "2025-06-25"},
+                                {"start": "2025-02-28", "end": "2025-05-29", "val": 9000, "form": "10-Q", "filed": "2025-06-25"},
+                                {"start": "2024-08-30", "end": "2025-08-28", "val": 37000, "form": "10-K", "filed": "2025-10-03"},
+                                {"start": "2025-08-29", "end": "2025-11-27", "val": 13000, "form": "10-Q", "filed": "2025-12-18"},
+                                {"start": "2025-11-28", "end": "2026-02-26", "val": 23000, "form": "10-Q", "filed": "2026-03-19"},
+                                {"start": "2026-02-27", "end": "2026-05-28", "val": 41000, "form": "10-Q", "filed": "2026-06-25"},
+                                {"start": "2025-08-29", "end": "2026-09-03", "val": 133000, "form": "10-K", "filed": "2026-10-09"},
+                            ]
+                        }
+                    },
+                    "WeightedAverageNumberOfDilutedSharesOutstanding": {
+                        "units": {
+                            "shares": [
+                                {"start": "2024-08-30", "end": "2025-08-28", "val": 1125_000_000, "form": "10-K", "filed": "2025-10-03"},
+                                {"start": "2025-08-29", "end": "2026-05-28", "val": 1142_000_000, "form": "10-Q", "filed": "2026-06-25"},
+                                {"start": "2026-02-27", "end": "2026-05-28", "val": 1145_000_000, "form": "10-Q", "filed": "2026-06-25"},
+                                {"start": "2025-08-29", "end": "2026-09-03", "val": 1143_000_000, "form": "10-K", "filed": "2026-10-09"},
+                            ]
+                        }
+                    },
+                }
+            }
+        }
+        fp = self.tmp_dir / "facts_52w.json"
+        fp.write_text(json.dumps(facts), encoding="utf-8")
+        _, qtrs = parse_company_facts(fp)
+        by_end = {q["period_end_date"]: q for q in qtrs}
+        # 2025-08-28 虽在 8 月（2026 在 9 月），仍必须正确标为 FY2025 Q4
+        self.assertEqual(by_end["2025-08-28"]["fiscal_period"], "Q4")
+        self.assertEqual(by_end["2025-08-28"]["fiscal_year"], 2025)
+        # Q4 股数必须沿用 FY2026 1143M，绝不能被算成 1143M - 1142M = 1M
+        self.assertEqual(by_end["2026-09-03"]["diluted_shares"], 1143_000_000.0)
+        self.assertEqual(by_end["2026-05-28"]["diluted_shares"], 1145_000_000.0)
+
+    # --- 3. Form 4 XML 解析测试 ---
+
+    def test_parse_form4_xml_extracts_trades_and_10b5_1(self) -> None:
+        xml_content = """<?xml version="1.0"?>
+        <ownershipDocument>
+            <aff10b5One>1</aff10b5One>
+            <reportingOwner>
+                <reportingOwnerId><rptOwnerName>JANE DOE</rptOwnerName></reportingOwnerId>
+                <reportingOwnerRelationship><officerTitle>CFO</officerTitle></reportingOwnerRelationship>
+            </reportingOwner>
+            <nonDerivativeTable>
+                <nonDerivativeTransaction>
+                    <transactionDate><value>2026-10-15</value></transactionDate>
+                    <transactionCoding><transactionCode>P</transactionCode></transactionCoding>
+                    <transactionAmounts>
+                        <transactionShares><value>1000</value></transactionShares>
+                        <transactionPricePerShare><value>50.25</value></transactionPricePerShare>
+                    </transactionAmounts>
+                </nonDerivativeTransaction>
+            </nonDerivativeTable>
+        </ownershipDocument>"""
+        p = self.tmp_dir / "f4.xml"
+        p.write_text(xml_content, encoding="utf-8")
+        trades = parse_form4_xml(p, ticker="MU", filing_date="2026-10-16", source_doc="sec/Form4/f4.xml")
+        self.assertEqual(len(trades), 1)
+        self.assertEqual(trades[0]["insider_name"], "JANE DOE")
+        self.assertEqual(trades[0]["insider_title"], "CFO")
+        self.assertEqual(trades[0]["transaction_type"], "P-Purchase")
+        self.assertEqual(trades[0]["is_10b5_1"], 1)
+        self.assertEqual(trades[0]["total_value"], 50250.0)
+
+    # --- 4. 估值历史分位：样本不足返回 None ---
+
+    def test_valuation_percentiles_none_when_insufficient_history(self) -> None:
+        annual = [
+            enrich_financial_period(
+                {
+                    "period_type": "annual",
+                    "fiscal_year": 2025,
+                    "fiscal_period": "FY",
+                    "period_end_date": "2025-12-31",
+                    "revenue": 1000.0,
+                    "operating_income": 200.0,
+                    "depreciation_amortization": 50.0,
+                    "net_income": 150.0,
+                    "ocf": 250.0,
+                    "capex": 50.0,
+                    "sbc": 20.0,
+                    "cash_and_st_inv": 100.0,
+                    "total_debt": 200.0,
+                    "shareholders_equity": 500.0,
+                    "diluted_shares": 100.0,
+                }
+            )
+        ]
+        snap = compute_valuation_snapshot(
+            ticker="MU",
+            annual_rows=annual,
+            quarterly_rows=[],
+            market_history={"daily_bars": [{"date": "2025-12-31", "close": 20.0}], "dividends": []},
+            market_snapshot={"snapshot_date": "2026-12-10", "price": 25.0},
+        )
+        self.assertEqual(snap["market_cap"], 2500.0)
+        self.assertEqual(snap["pb"], 5.0)
+        # 仅 1 年历史，不足 4 期样本，分位数必须为 None
+        self.assertIsNone(snap["pb_hist_percentile"])
+
+    # --- 5. 异常边界：Raw Vault 缺失时显式报错并记录 failed ---
+
+    def test_missing_raw_vault_fails_loudly_and_logs_pipeline_error(self) -> None:
+        with self.assertRaises(MetricsEngineError):
+            compute_ticker_metrics(self.config, "ORCL")
+
+        conn = get_db_connection(self.config)
+        try:
+            row = conn.execute(
+                "SELECT status, message FROM pipeline_runs WHERE module_name='metrics_engine' AND ticker='ORCL'"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row["status"], "failed")
+
+    # --- 6. 端到端写入 SQLite 与导出 CSV 幂等测试 ---
+
+    def test_end_to_end_compute_and_csv_export(self) -> None:
+        mu_vault = self.config.raw_vault_dir / "MU"
+        facts_path = mu_vault / "sec" / "companyfacts.json"
+        facts_path.parent.mkdir(parents=True, exist_ok=True)
+        facts_path.write_text(
+            json.dumps(
+                {
+                    "facts": {
+                        "us-gaap": {
+                            "Revenues": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 5_000_000_000, "form": "10-K", "filed": "2026-02-01"}
+                                    ]
+                                }
+                            },
+                            "OperatingIncomeLoss": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 1_000_000_000, "form": "10-K", "filed": "2026-02-01"}
+                                    ]
+                                }
+                            },
+                            "NetCashProvidedByUsedInOperatingActivities": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 1_500_000_000, "form": "10-K", "filed": "2026-02-01"}
+                                    ]
+                                }
+                            },
+                            "PaymentsToAcquirePropertyPlantAndEquipment": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 500_000_000, "form": "10-K", "filed": "2026-02-01"}
+                                    ]
+                                }
+                            },
+                            "ShareBasedCompensation": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 100_000_000, "form": "10-K", "filed": "2026-02-01"}
+                                    ]
+                                }
+                            },
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        record_artifact(
+            self.config,
+            "MU",
+            {
+                "artifact_id": "sec_company_facts_latest",
+                "source": "sec_edgar",
+                "doc_type": "sec_company_facts",
+                "relative_path": "sec/companyfacts.json",
+                "status": "ok",
+            },
+        )
+        res = compute_ticker_metrics(self.config, "MU")
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(res["annual_periods"], 1)
+
+        csv_path = Path(res["exports"]["annual_csv"])
+        self.assertTrue(csv_path.is_file())
+        with csv_path.open("r", encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["revenue_usd_m"], "5000.00")
+        self.assertEqual(rows[0]["fcf_standard_usd_m"], "1000.00")
+        self.assertEqual(rows[0]["fcf_ex_sbc_usd_m"], "900.00")
+
+    def test_multiline_multiclass_shares_and_segmented_cogs_fallback(self) -> None:
+        # 1. 验证 2019 竖排 10-K 多类别股本解析能避开文末季度附注陷阱并校验 NetIncome/Shares ≈ EPS
+        v_vault = self.config.raw_vault_dir / "V"
+        (v_vault / "sec" / "10-K").mkdir(parents=True, exist_ok=True)
+        (v_vault / "sec" / "10-K" / "2019-11-14_v10k.txt").write_text(
+            "\n".join(
+                [
+                    "=== SEC FILING METADATA ===",
+                    "ReportDate: 2019-09-30",
+                    "===========================",
+                    "Table of Contents",
+                    "CONSOLIDATED STATEMENTS OF OPERATIONS",
+                    "Diluted Earnings Per Share (Note 15)",
+                    "Class A common stock",
+                    "$",
+                    "5.32",
+                    "$",
+                    "4.42",
+                    "Diluted Weighted-average Shares Outstanding (Note 15)",
+                    "Class A common stock",
+                    "2,272",
+                    "2,329",
+                    "Class B common stock",
+                    "245",
+                    "Notes to Consolidated Financial Statements",
+                    "Diluted earnings per share",
+                    "Class A common stock",
+                    "$",
+                    "1.34",
+                    "$",
+                    "1.37",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        v_cf = v_vault / "sec" / "companyfacts.json"
+        v_cf.write_text(
+            json.dumps(
+                {
+                    "facts": {
+                        "us-gaap": {
+                            "Revenues": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2018-10-01", "end": "2019-09-30", "val": 22_977_000_000, "form": "10-K", "filed": "2019-11-14"},
+                                        {"start": "2017-10-01", "end": "2018-09-30", "val": 20_609_000_000, "form": "10-K", "filed": "2019-11-14"},
+                                    ]
+                                }
+                            },
+                            "NetIncomeLoss": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2018-10-01", "end": "2019-09-30", "val": 12_080_000_000, "form": "10-K", "filed": "2019-11-14"},
+                                        {"start": "2017-10-01", "end": "2018-09-30", "val": 10_301_000_000, "form": "10-K", "filed": "2019-11-14"},
+                                    ]
+                                }
+                            },
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        ann_v, _ = parse_company_facts(v_cf, v_vault)
+        by_fy = {r["fiscal_year"]: r for r in ann_v}
+        self.assertEqual(by_fy[2019]["diluted_shares"], 2_272_000_000.0)
+        self.assertEqual(by_fy[2018]["diluted_shares"], 2_329_000_000.0)
+
+        # 2. 验证 Oracle 分部成本利润表（Cloud and software + Hardware + Services）三重算术核验回填
+        o_vault = self.config.raw_vault_dir / "ORCL"
+        (o_vault / "sec" / "10-K").mkdir(parents=True, exist_ok=True)
+        (o_vault / "sec" / "10-Q").mkdir(parents=True, exist_ok=True)
+        (o_vault / "sec" / "10-K" / "2026-06-22_orcl10k.txt").write_text(
+            "\n".join(
+                [
+                    "FilingDate: 2026-06-22",
+                    "Total revenues",
+                    "67,357",
+                    "Operating expenses:",
+                    "Cloud and software(1)",
+                    "17,597",
+                    "Hardware(1)",
+                    "868",
+                    "Services(1)",
+                    "4,556",
+                    "Sales and marketing",
+                    "8,331",
+                    "Research and development",
+                    "10,272",
+                    "General and administrative",
+                    "1,618",
+                    "Amortization of intangible assets",
+                    "1,671",
+                    "Restructuring and other",
+                    "1,838",
+                    "Total operating expenses",
+                    "46,751",
+                    "Operating income",
+                    "20,606",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        o_cf = o_vault / "sec" / "companyfacts.json"
+        o_cf.write_text(
+            json.dumps(
+                {
+                    "facts": {
+                        "us-gaap": {
+                            "Revenues": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2025-06-01", "end": "2026-05-31", "val": 67_357_000_000, "form": "10-K", "filed": "2026-06-22"},
+                                    ]
+                                }
+                            },
+                            "OperatingIncomeLoss": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2025-06-01", "end": "2026-05-31", "val": 20_606_000_000, "form": "10-K", "filed": "2026-06-22"},
+                                    ]
+                                }
+                            },
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        ann_o, _ = parse_company_facts(o_cf, o_vault)
+        self.assertEqual(ann_o[0]["cost_of_revenue"], 23_021_000_000.0)
+        self.assertEqual(ann_o[0]["gross_profit"], 44_336_000_000.0)
+
+    def test_fpi_20f_convertible_debt_split_cash_and_zero_debt(self) -> None:
+        """ADR-013: 验证 20-F 解析、可转债标签（PANW/RBRK/CHKP）、拆分现金（GEN）与安全零负债判定（FFIV）。"""
+        # 1. CHKP 20-F + ConvertibleLongTermNotesPayable
+        chkp_cf = self.tmp_dir / "chkp_cf.json"
+        chkp_cf.write_text(
+            json.dumps(
+                {
+                    "facts": {
+                        "us-gaap": {
+                            "Revenues": {"units": {"USD": [{"start": "2025-01-01", "end": "2025-12-31", "val": 2_725_400_000, "form": "20-F", "filed": "2026-03-17"}]}},
+                            "OperatingIncomeLoss": {"units": {"USD": [{"start": "2025-01-01", "end": "2025-12-31", "val": 831_100_000, "form": "20-F", "filed": "2026-03-17"}]}},
+                            "CashCashEquivalentsAndShortTermInvestments": {"units": {"USD": [{"end": "2025-12-31", "val": 4_341_700_000, "form": "20-F", "filed": "2026-03-17"}]}},
+                            "ConvertibleLongTermNotesPayable": {"units": {"USD": [{"end": "2025-12-31", "val": 1_972_100_000, "form": "20-F", "filed": "2026-03-17"}]}},
+                            "StockholdersEquity": {"units": {"USD": [{"end": "2025-12-31", "val": 2_882_100_000, "form": "20-F", "filed": "2026-03-17"}]}},
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        ann_c, _ = parse_company_facts(chkp_cf)
+        self.assertEqual(len(ann_c), 1)
+        enr_c = enrich_financial_period(ann_c[0])
+        self.assertEqual(enr_c["total_debt"], 1_972_100_000.0)
+        self.assertEqual(enr_c["net_debt"], 1_972_100_000.0 - 4_341_700_000.0)
+
+        # 2. FFIV 完整资产负债表但零金融负债（应安全判定 total_debt=0.0）；若缺 Assets/Liabilities 则保持 None
+        ffiv_cf = self.tmp_dir / "ffiv_cf.json"
+        ffiv_cf.write_text(
+            json.dumps(
+                {
+                    "facts": {
+                        "us-gaap": {
+                            "Revenues": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2024-10-01", "end": "2025-09-30", "val": 2_800_000_000, "form": "10-K", "filed": "2025-11-10"},
+                                        {"start": "2025-10-01", "end": "2026-09-30", "val": 3_000_000_000, "form": "10-K", "filed": "2026-11-10"},
+                                    ]
+                                }
+                            },
+                            # 2026-09-30 资产/权益/现金齐全，零金融负债 -> 0.0
+                            "Assets": {"units": {"USD": [{"end": "2026-09-30", "val": 5_000_000_000, "form": "10-K", "filed": "2026-11-10"}]}},
+                            "StockholdersEquity": {
+                                "units": {
+                                    "USD": [
+                                        {"end": "2025-09-30", "val": 2_900_000_000, "form": "10-K", "filed": "2025-11-10"},
+                                        {"end": "2026-09-30", "val": 3_200_000_000, "form": "10-K", "filed": "2026-11-10"},
+                                    ]
+                                }
+                            },
+                            "CashAndCashEquivalentsAtCarryingValue": {
+                                "units": {
+                                    "USD": [
+                                        {"end": "2025-09-30", "val": 1_200_000_000, "form": "10-K", "filed": "2025-11-10"},
+                                        {"end": "2026-09-30", "val": 1_590_000_000, "form": "10-K", "filed": "2026-11-10"},
+                                    ]
+                                }
+                            },
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        ann_f, _ = parse_company_facts(ffiv_cf)
+        by_f = {r["period_end_date"]: enrich_financial_period(r) for r in ann_f}
+        self.assertIsNone(by_f["2025-09-30"]["total_debt"])  # 缺 Assets/Liabilities 锚点，绝不瞎填 0
+        self.assertEqual(by_f["2026-09-30"]["total_debt"], 0.0)
+        self.assertEqual(by_f["2026-09-30"]["net_debt"], -1_590_000_000.0)
+
+        # 3. GEN 拆分现金 (Cash + CashEquivalentsAtCarryingValue) 与 PANW 可转债 (ConvertibleDebtCurrent)
+        gen_panw_cf = self.tmp_dir / "gen_panw_cf.json"
+        gen_panw_cf.write_text(
+            json.dumps(
+                {
+                    "facts": {
+                        "us-gaap": {
+                            "Revenues": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2026-04-04", "end": "2026-07-03", "val": 1_000_000_000, "form": "10-Q", "filed": "2026-08-06"},
+                                        {"start": "2026-08-01", "end": "2026-10-31", "val": 2_200_000_000, "form": "10-Q", "filed": "2026-11-20"},
+                                    ]
+                                }
+                            },
+                            "StockholdersEquity": {
+                                "units": {
+                                    "USD": [
+                                        {"end": "2026-07-03", "val": 2_000_000_000, "form": "10-Q", "filed": "2026-08-06"},
+                                        {"end": "2026-10-31", "val": 5_500_000_000, "form": "10-Q", "filed": "2026-11-20"},
+                                    ]
+                                }
+                            },
+                            "CashAndCashEquivalentsAtCarryingValue": {"units": {"USD": [{"end": "2026-10-31", "val": 2_594_000_000, "form": "10-Q", "filed": "2026-11-20"}]}},
+                            "ShortTermInvestments": {"units": {"USD": [{"end": "2026-10-31", "val": 461_000_000, "form": "10-Q", "filed": "2026-11-20"}]}},
+                            "ConvertibleDebtCurrent": {"units": {"USD": [{"end": "2026-10-31", "val": 1_930_000_000, "form": "10-Q", "filed": "2026-11-20"}]}},
+                            "Cash": {"units": {"USD": [{"end": "2026-07-03", "val": 420_000_000, "form": "10-Q", "filed": "2026-08-06"}]}},
+                            "CashEquivalentsAtCarryingValue": {"units": {"USD": [{"end": "2026-07-03", "val": 163_000_000, "form": "10-Q", "filed": "2026-08-06"}]}},
+                            "LongTermDebtNoncurrent": {"units": {"USD": [{"end": "2026-07-03", "val": 7_036_000_000, "form": "10-Q", "filed": "2026-08-06"}]}},
+                            "LongTermDebtCurrent": {"units": {"USD": [{"end": "2026-07-03", "val": 1_080_000_000, "form": "10-Q", "filed": "2026-08-06"}]}},
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        _, q_gp = parse_company_facts(gen_panw_cf)
+        by_gp = {r["period_end_date"]: enrich_financial_period(r) for r in q_gp}
+        self.assertEqual(by_gp["2026-07-03"]["cash_and_st_inv"], 583_000_000.0)
+        self.assertEqual(by_gp["2026-07-03"]["net_debt"], 8_116_000_000.0 - 583_000_000.0)
+        self.assertEqual(by_gp["2026-10-31"]["total_debt"], 1_930_000_000.0)
+        self.assertEqual(by_gp["2026-10-31"]["net_debt"], 1_930_000_000.0 - 3_055_000_000.0)
+
+
+if __name__ == "__main__":
+    unittest.main()

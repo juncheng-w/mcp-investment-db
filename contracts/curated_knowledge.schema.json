@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CuratedCompanyKnowledge",
+  "description": "Layer 3 (data/03_curated_kb/<TICKER>/) 定性知识库契约，所有事实声明必须带 citations 出处，且时间线只追加不覆写历史。",
+  "type": "object",
+  "required": ["schema_version", "ticker", "archetype", "updated_at", "profile", "cycle_timeline", "promise_tracker", "red_team"],
+  "definitions": {
+    "citation": {
+      "type": "object",
+      "required": ["source_doc", "period", "location", "quote_snippet"],
+      "properties": {
+        "source_doc": { "type": "string", "description": "Raw Vault 中的相对路径或 artifact_id" },
+        "period": { "type": "string", "description": "如 FY2026Q2" },
+        "location": { "type": "string", "description": "如 Item 7 MD&A / Q&A - CEO发言" },
+        "quote_snippet": { "type": "string", "minLength": 5, "description": "原文短摘录，用于门禁存在性核验" }
+      }
+    }
+  },
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0.0" },
+    "ticker": { "type": "string" },
+    "archetype": { "type": "string", "enum": ["compounder", "cyclical", "transition_capex", "deep_value"] },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "profile": {
+      "type": "object",
+      "required": ["business_model", "revenue_drivers", "moat_sources", "capital_allocation_incentives", "citations"],
+      "properties": {
+        "business_model": { "type": "string" },
+        "revenue_drivers": { "type": "array", "items": { "type": "string" } },
+        "moat_sources": { "type": "array", "items": { "type": "string" } },
+        "moat_erosion_signs": { "type": "array", "items": { "type": "string" } },
+        "capital_allocation_incentives": { "type": "string", "description": "来自 DEF 14A 的高管考核与激励挂钩指标" },
+        "citations": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/citation" } }
+      }
+    },
+    "cycle_timeline": {
+      "type": "array",
+      "description": "Append-Only 按季追加的周期口径时间线，禁止覆盖历史记录",
+      "items": {
+        "type": "object",
+        "required": ["fiscal_period", "period_end_date", "demand_tone", "pricing_power_tone", "inventory_or_capacity_note", "capex_guidance_note", "delta_vs_prior_quarter", "citations"],
+        "properties": {
+          "fiscal_period": { "type": "string" },
+          "period_end_date": { "type": "string" },
+          "demand_tone": { "type": "string" },
+          "pricing_power_tone": { "type": "string" },
+          "inventory_or_capacity_note": { "type": "string" },
+          "capex_guidance_note": { "type": "string" },
+          "capital_return_note": { "type": "string" },
+          "delta_vs_prior_quarter": { "type": "string", "description": "相比上一季度最实质的口径转向" },
+          "citations": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/citation" } }
+        }
+      }
+    },
+    "promise_tracker": {
+      "type": "array",
+      "description": "管理层公开指引/承诺 vs 实际兑现记录",
+      "items": {
+        "type": "object",
+        "required": ["made_in_period", "commitment", "target_window", "status", "verification_note", "citations"],
+        "properties": {
+          "made_in_period": { "type": "string" },
+          "commitment": { "type": "string" },
+          "target_window": { "type": "string" },
+          "status": { "type": "string", "enum": ["pending", "kept", "partially_kept", "missed", "withdrawn"] },
+          "verification_note": { "type": "string" },
+          "citations": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/citation" } }
+        }
+      }
+    },
+    "red_team": {
+      "type": "object",
+      "required": ["top_failure_paths", "kill_criteria", "citations"],
+      "properties": {
+        "top_failure_paths": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "object",
+            "required": ["scenario", "mechanism", "early_warning_signal"],
+            "properties": {
+              "scenario": { "type": "string" },
+              "mechanism": { "type": "string" },
+              "early_warning_signal": { "type": "string" }
+            }
+          }
+        },
+        "kill_criteria": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "object",
+            "required": ["metric_or_event", "threshold", "rationale"],
+            "properties": {
+              "metric_or_event": { "type": "string" },
+              "threshold": { "type": "string" },
+              "rationale": { "type": "string" }
+            }
+          }
+        },
+        "citations": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/citation" } }
+      }
+    }
+  }
+}

@@ -1,0 +1,287 @@
+"""Layer 1–4 目录初始化、SQLite 建库（严格读取契约 SQL）与基础表访问工具。"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import uuid
+from pathlib import Path
+from typing import Any
+
+from .config import AppConfig
+from .logging_utils import utc_now_iso
+from .manifest import validate_ticker
+
+EXPECTED_TABLES = frozenset(
+    {
+        "companies",
+        "financial_periods",
+        "valuation_snapshots",
+        "insider_trades",
+        "pipeline_runs",
+    }
+)
+
+# 依据 SPEC.md 第 7 节已敲定的三家黄金样本
+GOLDEN_SAMPLES: tuple[dict[str, str], ...] = (
+    {
+        "ticker": "V",
+        "company_name": "Visa Inc.",
+        "archetype": "compounder",
+        "notes_summary": "黄金测试样本：高质量轻资产支付网络复利型，重点盯扣 SBC 真实 FCF 与监管/替代轨道风险。",
+    },
+    {
+        "ticker": "MU",
+        "company_name": "Micron Technology, Inc.",
+        "archetype": "cyclical",
+        "notes_summary": "黄金测试样本：重资产存储芯片库存与资本开支周期股，重点盯 P/B、EV/Sales 分位、DIO 与行业 CapEx 纪律。",
+    },
+    {
+        "ticker": "ORCL",
+        "company_name": "Oracle Corporation",
+        "archetype": "transition_capex",
+        "notes_summary": "黄金测试样本：传统软件现金牛叠加 AI 算力重 CapEx 转型与高杠杆，重点盯 RPO、增量 ROIC 与利息覆盖。",
+    },
+)
+
+
+class StorageError(RuntimeError):
+    """存储层初始化或数据库操作异常。"""
+
+
+def load_archetypes(config: AppConfig) -> dict[str, Any]:
+    """读取 contracts/archetypes.json 作为唯一权威原型定义。"""
+    path = config.contracts_dir / "archetypes.json"
+    if not path.is_file():
+        raise StorageError(f"缺少契约文件: {path}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise StorageError(f"archetypes.json 解析失败: {exc}") from exc
+
+    archetypes = data.get("archetypes")
+    if not isinstance(archetypes, dict) or not archetypes:
+        raise StorageError("archetypes.json 缺少有效的 'archetypes' 定义")
+    return archetypes
+
+
+def get_db_connection(config: AppConfig) -> sqlite3.Connection:
+    """获取启用外键约束与按列名读取的 SQLite 连接。"""
+    if not config.metrics_db_path.parent.exists():
+        raise StorageError(
+            f"Metrics DB 目录尚未初始化，请先运行 init_workspace: {config.metrics_db_path.parent}"
+        )
+    conn = sqlite3.connect(config.metrics_db_path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON;")
+    return conn
+
+
+def init_workspace(config: AppConfig) -> dict[str, Any]:
+    """幂等初始化四层数据目录、运行目录及 Metrics DB SQLite 表结构。"""
+    sql_path = config.contracts_dir / "metrics_tables.sql"
+    if not sql_path.is_file():
+        raise StorageError(f"缺少数据库契约 SQL 文件: {sql_path}")
+
+    # 1. 创建全部基础目录
+    required_dirs = (
+        config.raw_vault_dir,
+        config.metrics_db_dir,
+        config.metrics_exports_dir,
+        config.curated_kb_dir,
+        config.owner_notes_dir,
+        config.mandates_dir,
+        config.runs_dir,
+    )
+    for directory in required_dirs:
+        directory.mkdir(parents=True, exist_ok=True)
+
+    # 2. 按 contracts/metrics_tables.sql 建表（单点权威来源）
+    ddl = sql_path.read_text(encoding="utf-8")
+    conn = get_db_connection(config)
+    try:
+        conn.executescript(ddl)
+        rows = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';"
+        ).fetchall()
+        existing_tables = {row["name"] for row in rows}
+    finally:
+        conn.close()
+
+    missing_tables = EXPECTED_TABLES - existing_tables
+    if missing_tables:
+        raise StorageError(f"建库后缺少预期数据表: {', '.join(sorted(missing_tables))}")
+
+    return {
+        "initialized_at": utc_now_iso(),
+        "directories": [str(d) for d in required_dirs],
+        "metrics_db_path": str(config.metrics_db_path),
+        "tables": sorted(existing_tables),
+    }
+
+
+def upsert_company(
+    conn: sqlite3.Connection,
+    config: AppConfig,
+    ticker: str,
+    *,
+    company_name: str | None = None,
+    cik: str | None = None,
+    sector: str | None = None,
+    industry: str | None = None,
+    exchange: str | None = None,
+    archetype: str | None = None,
+    archetype_confirmed_by_owner: int | None = None,
+    notes_summary: str | None = None,
+) -> None:
+    """幂等写入或局部更新公司主表，严格校验 archetype 合法性且不静默清空既有字段。"""
+    norm_ticker = validate_ticker(ticker)
+    if archetype is not None:
+        valid_archetypes = load_archetypes(config)
+        if archetype not in valid_archetypes:
+            raise StorageError(
+                f"非法 archetype: {archetype!r}，允许值为: {', '.join(sorted(valid_archetypes))}"
+            )
+    if archetype_confirmed_by_owner is not None and archetype_confirmed_by_owner not in (0, 1):
+        raise StorageError("archetype_confirmed_by_owner 只能为 0 或 1")
+
+    now = utc_now_iso()
+    existing = conn.execute(
+        "SELECT * FROM companies WHERE ticker = ?", (norm_ticker,)
+    ).fetchone()
+
+    if existing is None:
+        conn.execute(
+            """
+            INSERT INTO companies (
+                ticker, company_name, cik, sector, industry, exchange,
+                archetype, archetype_confirmed_by_owner, notes_summary, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                norm_ticker,
+                company_name,
+                cik,
+                sector,
+                industry,
+                exchange,
+                archetype,
+                0 if archetype_confirmed_by_owner is None else archetype_confirmed_by_owner,
+                notes_summary,
+                now,
+            ),
+        )
+    else:
+        conn.execute(
+            """
+            UPDATE companies
+            SET company_name = COALESCE(?, company_name),
+                cik = COALESCE(?, cik),
+                sector = COALESCE(?, sector),
+                industry = COALESCE(?, industry),
+                exchange = COALESCE(?, exchange),
+                archetype = COALESCE(?, archetype),
+                archetype_confirmed_by_owner = COALESCE(?, archetype_confirmed_by_owner),
+                notes_summary = COALESCE(?, notes_summary),
+                updated_at = ?
+            WHERE ticker = ?
+            """,
+            (
+                company_name,
+                cik,
+                sector,
+                industry,
+                exchange,
+                archetype,
+                archetype_confirmed_by_owner,
+                notes_summary,
+                now,
+                norm_ticker,
+            ),
+        )
+    conn.commit()
+
+
+def seed_golden_samples(config: AppConfig) -> list[str]:
+    """将 V / MU / ORCL 写入 companies 表，并为其生成只写一次的 Owner Notes 初始模板。"""
+    conn = get_db_connection(config)
+    seeded: list[str] = []
+    try:
+        for sample in GOLDEN_SAMPLES:
+            upsert_company(
+                conn,
+                config,
+                sample["ticker"],
+                company_name=sample["company_name"],
+                archetype=sample["archetype"],
+                archetype_confirmed_by_owner=1,
+                notes_summary=sample["notes_summary"],
+            )
+            # 保护 Layer 4：仅在文件不存在时创建初始空白笔记，绝不覆盖 Owner 已有记录
+            note_path = config.owner_notes_dir / f"{sample['ticker']}.md"
+            if not note_path.exists():
+                note_path.write_text(
+                    (
+                        f"# Owner Notes: {sample['ticker']} ({sample['company_name']})\n\n"
+                        f"- **已确认原型（Archetype）**：`{sample['archetype']}`\n"
+                        f"- **核心定位备注**：{sample['notes_summary']}\n\n"
+                        "## 我的周期判断与持有期设定\n"
+                        "- （仅由 Owner 人工维护，AI 只读不改）\n\n"
+                        "## 我的估值心理锚与证伪红线\n"
+                        "- （待补充）\n"
+                    ),
+                    encoding="utf-8",
+                )
+            seeded.append(sample["ticker"])
+    finally:
+        conn.close()
+    return seeded
+
+
+def start_pipeline_run(
+    config: AppConfig, module_name: str, ticker: str | None = None
+) -> str:
+    """在 pipeline_runs 表中登记一条运行开始审计记录，返回 run_id。"""
+    norm_ticker = validate_ticker(ticker) if ticker is not None else None
+    run_id = f"{module_name}_{uuid.uuid4().hex[:12]}"
+    conn = get_db_connection(config)
+    try:
+        conn.execute(
+            """
+            INSERT INTO pipeline_runs (run_id, module_name, ticker, status, records_written, started_at)
+            VALUES (?, ?, ?, 'running', 0, ?)
+            """,
+            (run_id, module_name, norm_ticker, utc_now_iso()),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    return run_id
+
+
+def finish_pipeline_run(
+    config: AppConfig,
+    run_id: str,
+    status: str,
+    *,
+    records_written: int = 0,
+    message: str | None = None,
+) -> None:
+    """更新 pipeline_runs 审计记录状态。"""
+    if status not in ("success", "partial", "failed"):
+        raise StorageError(f"非法 pipeline 结束状态: {status!r}")
+    conn = get_db_connection(config)
+    try:
+        cur = conn.execute(
+            """
+            UPDATE pipeline_runs
+            SET status = ?, records_written = ?, message = ?, finished_at = ?
+            WHERE run_id = ?
+            """,
+            (status, records_written, message, utc_now_iso(), run_id),
+        )
+        if cur.rowcount == 0:
+            raise StorageError(f"未找到指定的 pipeline run_id: {run_id}")
+        conn.commit()
+    finally:
+        conn.close()

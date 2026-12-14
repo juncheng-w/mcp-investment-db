@@ -1,0 +1,33 @@
+[Unit]
+Description=US Equity Research Harness MCP Server (Streamable HTTP + OAuth 2.1)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 请根据云服务器实际用户与项目路径修改以下 3 行：
+User=root
+WorkingDirectory=/opt/harness
+EnvironmentFile=/opt/harness/.env
+
+# 固定监听本地回环端口 28080，对外仅经由反向代理或 cloudflared 暴露 HTTPS
+ExecStart=/usr/bin/python3 -m modules.mcp_server serve --host 127.0.0.1 --port 28080
+
+Restart=on-failure
+RestartSec=5s
+
+# === 低内存共享主机内存与调度护栏 ===
+# 空闲常驻仅 ~35 MB；单并发重任务峰值 < 200 MB；超过 256M 优先换页让路，512M 硬封顶防止拖垮同机服务
+MemoryLow=64M
+MemoryHigh=256M
+MemoryMax=512M
+# 极端缺内存时内核优先牺牲可重启的 Python MCP，保护同机核心负载
+OOMScoreAdjust=300
+Nice=10
+CPUQuota=150%
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

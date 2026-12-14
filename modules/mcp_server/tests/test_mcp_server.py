@@ -1,0 +1,1233 @@
+"""mcp_server 单元测试与端到端 HTTP/OAuth/stdio/两段式驾驶舱回归测试。"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import http.client
+import json
+import os
+import secrets
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+from modules.core_store import (
+    get_db_connection,
+    init_workspace,
+    load_config,
+    record_artifact,
+    upsert_company,
+)
+from modules.mcp_server import (
+    JobManager,
+    McpConfigError,
+    load_mcp_config,
+)
+from modules.mcp_server.server import create_http_server
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        return None
+
+
+def _http_call(
+    url: str,
+    *,
+    method: str = "GET",
+    body: bytes | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, dict[str, str], bytes]:
+    req = urllib.request.Request(url, data=body, method=method, headers=headers or {})
+    opener = urllib.request.build_opener(_NoRedirectHandler())
+    try:
+        with opener.open(req, timeout=5) as resp:
+            return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read()
+    except urllib.error.HTTPError as exc:
+        return exc.code, {k.lower(): v for k, v in exc.headers.items()}, exc.read()
+
+
+class McpServerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        src_contracts = Path(__file__).resolve().parents[3] / "contracts"
+        dst_contracts = self.root / "contracts"
+        dst_contracts.mkdir(parents=True, exist_ok=True)
+        for f in src_contracts.iterdir():
+            if f.is_file():
+                (dst_contracts / f.name).write_bytes(f.read_bytes())
+
+        (self.root / ".env").write_text(
+            "\n".join(
+                [
+                    "SEC_USER_AGENT=TestBot test@example.com",
+                    "MCP_API_TOKEN=static_test_token_123",
+                    "MCP_OAUTH_CLIENT_ID=gemini_web_cid",
+                    "MCP_OAUTH_CLIENT_SECRET=gemini_web_csec",
+                    "MCP_OWNER_PASSWORD=owner_pin_999",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        self.app_cfg = load_config(project_root=self.root)
+        init_workspace(self.app_cfg)
+        self._seed_fixture()
+
+        self.mcp_cfg = load_mcp_config(
+            project_root=self.root,
+            host_override="127.0.0.1",
+            port_override=0,
+        )
+        self.httpd = create_http_server(self.mcp_cfg)
+        self.port = self.httpd.server_address[1]
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.tmp.cleanup()
+
+    def _seed_fixture(self) -> None:
+        conn = get_db_connection(self.app_cfg)
+        try:
+            upsert_company(
+                conn,
+                self.app_cfg,
+                "MU",
+                company_name="Micron Technology, Inc.",
+                archetype="cyclical",
+            )
+            conn.execute(
+                """
+                INSERT INTO financial_periods (
+                    ticker, period_type, fiscal_year, fiscal_period, period_end_date,
+                    filing_date, source, revenue, gross_profit, gross_margin,
+                    fcf_ex_sbc, capex, capex_to_dep, dio, net_debt_to_ebitda, rpo_backlog, updated_at
+                ) VALUES ('MU', 'annual', 2026, 'FY', '2026-09-03', '2026-10-15', 'sec_edgar',
+                    37000000000, 30000000000, 0.81, 50000000000, 14000000000, 3.2, 147.4, -0.2, 134000000000, '2026-12-10T00:00:00Z')
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO valuation_snapshots (
+                    ticker, snapshot_date, price, market_cap, enterprise_value,
+                    pb, pb_hist_percentile, ev_ebitda, ev_ebitda_hist_percentile,
+                    fcf_yield_ex_sbc, history_years_used, source, updated_at
+                ) VALUES ('MU', '2026-12-10', 120.0, 140000000000, 138000000000,
+                    2.5, 0.65, 5.2, 0.25, 0.071, 10.0, 'yahoo_finance', '2026-12-10T00:00:00Z')
+                """
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        # Raw vault 10-K sample for search_raw_filings
+        sec_dir = self.app_cfg.raw_vault_dir / "MU" / "sec" / "10-K"
+        sec_dir.mkdir(parents=True, exist_ok=True)
+        f10k = sec_dir / "2026-10-15_mu_10k.txt"
+        f10k.write_text(
+            "Note 22 Geographic Information: Approximately 43.1% of our property, plant and equipment is located in Taiwan. "
+            "Under the CHIPS Act agreement, share repurchases are restricted for two years.",
+            encoding="utf-8",
+        )
+        record_artifact(
+            self.app_cfg,
+            "MU",
+            {
+                "artifact_id": "sec_10k_2026-10-15_acc1",
+                "doc_type": "sec_10k",
+                "source": "sec_edgar",
+                "relative_path": "sec/10-K/2026-10-15_mu_10k.txt",
+                "filing_date": "2026-10-15",
+                "period_end_date": "2026-09-03",
+                "status": "ok",
+            },
+        )
+        (self.app_cfg.owner_notes_dir / "MU.md").write_text(
+            "# Owner Notes: MU\n\n- **已确认原型（Archetype）**：`cyclical`\n- **核心定位备注**：初始存储周期观察\n\n"
+            "## 我的周期判断与持有期设定\n- 初期看多 HBM 景气延续 1-2 年\n\n"
+            "## 我的估值心理锚与证伪红线\n- P/B < 3x 持有\n",
+            encoding="utf-8",
+        )
+
+    def _mcp_rpc(
+        self,
+        payload: dict[str, Any],
+        *,
+        token: str,
+        session_id: str | None = None,
+    ) -> tuple[int, dict[str, str], dict[str, Any]]:
+        hdrs = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
+        if session_id:
+            hdrs["Mcp-Session-Id"] = session_id
+        st, rh, raw = _http_call(
+            f"{self.base}/mcp",
+            method="POST",
+            body=json.dumps(payload).encode("utf-8"),
+            headers=hdrs,
+        )
+        return st, rh, json.loads(raw.decode("utf-8"))
+
+    def test_requires_auth_config_for_http_and_401_challenge(self) -> None:
+        # 1. 未配置鉴权时启动 HTTP 必须 fail loudly
+        noauth_root = self.root / "noauth"
+        noauth_root.mkdir()
+        (noauth_root / "contracts").mkdir()
+        for f in (self.root / "contracts").iterdir():
+            (noauth_root / "contracts" / f.name).write_bytes(f.read_bytes())
+        cfg = load_mcp_config(project_root=noauth_root, env_file=noauth_root / ".env")
+        with self.assertRaises(McpConfigError):
+            create_http_server(cfg)
+
+        # 2. 未带 token 请求 /mcp 必须返回 401 + WWW-Authenticate resource_metadata
+        st, hdrs, _ = _http_call(
+            f"{self.base}/mcp",
+            method="POST",
+            body=b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}',
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(st, 401)
+        self.assertIn("oauth-protected-resource", hdrs.get("www-authenticate", ""))
+
+        # 3. /health 探针正常无泄漏
+        st_h, _, raw_h = _http_call(f"{self.base}/health")
+        self.assertEqual(st_h, 200)
+        self.assertEqual(json.loads(raw_h.decode("utf-8"))["status"], "ok")
+
+    def test_full_oauth21_pkce_flow_and_dcr_and_mcp_dossier(self) -> None:
+        # 1. RFC 9728 / RFC 8414 元数据发现
+        st1, _, prm_raw = _http_call(f"{self.base}/.well-known/oauth-protected-resource")
+        self.assertEqual(st1, 200)
+        prm = json.loads(prm_raw.decode("utf-8"))
+        self.assertTrue(prm["resource"].endswith("/mcp"))
+
+        st2, _, asm_raw = _http_call(f"{self.base}/.well-known/oauth-authorization-server")
+        self.assertEqual(st2, 200)
+        asm = json.loads(asm_raw.decode("utf-8"))
+        self.assertEqual(asm["code_challenge_methods_supported"], ["S256"])
+
+        # 2. Gemini Web 静态客户端 + PKCE S256 流程
+        verifier = "v_" + secrets.token_urlsafe(32)
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
+        redir = "https://gemini.google.com/oauth/callback"
+
+        # GET /oauth/authorize 页面可渲染
+        auth_qs = urllib.parse.urlencode(
+            {
+                "client_id": "gemini_web_cid",
+                "redirect_uri": redir,
+                "response_type": "code",
+                "state": "st_xyz",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+            }
+        )
+        st_page, _, html_raw = _http_call(f"{self.base}/oauth/authorize?{auth_qs}")
+        self.assertEqual(st_page, 200)
+        self.assertIn("MCP_OWNER_PASSWORD", html_raw.decode("utf-8"))
+
+        # 错误密码拦截 401
+        bad_form = urllib.parse.urlencode(
+            {
+                "client_id": "gemini_web_cid",
+                "redirect_uri": redir,
+                "state": "st_xyz",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "owner_password": "wrong_password",
+            }
+        ).encode("utf-8")
+        st_bad, _, _ = _http_call(f"{self.base}/oauth/authorize", method="POST", body=bad_form)
+        self.assertEqual(st_bad, 401)
+
+        # 正确密码 302 跳转并带出一次性 code
+        ok_form = urllib.parse.urlencode(
+            {
+                "client_id": "gemini_web_cid",
+                "redirect_uri": redir,
+                "state": "st_xyz",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "owner_password": "owner_pin_999",
+            }
+        ).encode("utf-8")
+        st_ok, ok_hdrs, _ = _http_call(f"{self.base}/oauth/authorize", method="POST", body=ok_form)
+        self.assertEqual(st_ok, 302)
+        loc = ok_hdrs["location"]
+        loc_qs = urllib.parse.parse_qs(urllib.parse.urlparse(loc).query)
+        self.assertEqual(loc_qs["state"][0], "st_xyz")
+        auth_code = loc_qs["code"][0]
+
+        # 错误 verifier 被拒
+        bad_tok_body = urllib.parse.urlencode(
+            {
+                "grant_type": "authorization_code",
+                "code": auth_code,
+                "redirect_uri": redir,
+                "client_id": "gemini_web_cid",
+                "client_secret": "gemini_web_csec",
+                "code_verifier": "wrong_verifier",
+            }
+        ).encode("utf-8")
+        st_bt, _, _ = _http_call(f"{self.base}/oauth/token", method="POST", body=bad_tok_body)
+        self.assertEqual(st_bt, 400)
+
+        # 注意：auth_code 是一次性的，重新签发再用正确 verifier 换取 token
+        st_ok2, ok_hdrs2, _ = _http_call(f"{self.base}/oauth/authorize", method="POST", body=ok_form)
+        self.assertEqual(st_ok2, 302)
+        auth_code2 = urllib.parse.parse_qs(urllib.parse.urlparse(ok_hdrs2["location"]).query)["code"][0]
+
+        tok_body = urllib.parse.urlencode(
+            {
+                "grant_type": "authorization_code",
+                "code": auth_code2,
+                "redirect_uri": redir,
+                "client_id": "gemini_web_cid",
+                "client_secret": "gemini_web_csec",
+                "code_verifier": verifier,
+            }
+        ).encode("utf-8")
+        st_tok, _, tok_raw = _http_call(f"{self.base}/oauth/token", method="POST", body=tok_body)
+        self.assertEqual(st_tok, 200)
+        tok_json = json.loads(tok_raw.decode("utf-8"))
+        access_token = tok_json["access_token"]
+        refresh_token = tok_json["refresh_token"]
+
+        # 3. 用 OAuth access_token 调用 MCP initialize -> tools/list -> get_decision_dossier & search_raw_filings
+        st_init, init_hdrs, init_resp = self._mcp_rpc(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}},
+            token=access_token,
+        )
+        self.assertEqual(st_init, 200)
+        sid = init_hdrs["mcp-session-id"]
+        self.assertEqual(init_resp["result"]["serverInfo"]["name"], "harness-investment-db")
+
+        st_dos, _, dos_resp = self._mcp_rpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "get_decision_dossier", "arguments": {"tickers": ["MU"]}},
+            },
+            token=access_token,
+            session_id=sid,
+        )
+        self.assertEqual(st_dos, 200)
+        self.assertFalse(dos_resp["result"]["isError"])
+        sc = dos_resp["result"]["structuredContent"]
+        self.assertEqual(sc["dossiers"][0]["latest_annual"]["rpo_backlog"], 134000000000)
+
+        # search_raw_filings 直接搜出 43.1% Taiwan & CHIPS Act
+        _, _, srch_resp = self._mcp_rpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "search_raw_filings", "arguments": {"ticker": "MU", "keywords": ["Taiwan", "CHIPS"]}},
+            },
+            token=access_token,
+            session_id=sid,
+        )
+        self.assertGreaterEqual(srch_resp["result"]["structuredContent"]["hits_count"], 1)
+
+        # 4. 测试 refresh_token 刷新 & 动态客户端注册 (DCR)
+        ref_body = urllib.parse.urlencode(
+            {
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+                "client_id": "gemini_web_cid",
+                "client_secret": "gemini_web_csec",
+            }
+        ).encode("utf-8")
+        st_ref, _, ref_raw = _http_call(f"{self.base}/oauth/token", method="POST", body=ref_body)
+        self.assertEqual(st_ref, 200)
+        self.assertTrue(json.loads(ref_raw.decode("utf-8"))["access_token"].startswith("mcp_at_"))
+
+        st_dcr, _, dcr_raw = _http_call(
+            f"{self.base}/oauth/register",
+            method="POST",
+            body=json.dumps({"client_name": "AutoClient", "redirect_uris": ["https://example.com/cb"]}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        self.assertEqual(st_dcr, 201)
+        self.assertTrue(json.loads(dcr_raw.decode("utf-8"))["client_id"].startswith("dyn_"))
+
+    def test_two_phase_owner_notes_commit_and_rollback(self) -> None:
+        token = "static_test_token_123"
+        orig_text = (self.app_cfg.owner_notes_dir / "MU.md").read_text(encoding="utf-8")
+
+        # 第一阶段：propose（不改正式文件）
+        _, _, r1 = self._mcp_rpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": {
+                    "name": "propose_owner_note_update",
+                    "arguments": {
+                        "ticker": "MU",
+                        "action_type": "overturn",
+                        "reason_summary": "行业扩产超预期，推翻原长期看多前提改为谨慎观察",
+                        "cycle_horizon_judgment": "- 暂时缩短为 3-6 月战术观察，等待 CapEx 纪律信号",
+                    },
+                },
+            },
+            token=token,
+        )
+        self.assertFalse(r1["result"]["isError"])
+        pid = r1["result"]["structuredContent"]["proposal_id"]
+        self.assertEqual(
+            (self.app_cfg.owner_notes_dir / "MU.md").read_text(encoding="utf-8"),
+            orig_text,
+        )
+
+        # 未确认强行 commit（confirmed=false）必须被拒绝
+        _, _, r_deny = self._mcp_rpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": {"name": "commit_owner_note_update", "arguments": {"proposal_id": pid, "confirmed": False}},
+            },
+            token=token,
+        )
+        self.assertTrue(r_deny["result"]["isError"])
+
+        # 确认落盘（confirmed=true）：更新正式文件 + 生成 _history 快照 + Append-Only 推翻记录
+        _, _, r_ok = self._mcp_rpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "tools/call",
+                "params": {"name": "commit_owner_note_update", "arguments": {"proposal_id": pid, "confirmed": True}},
+            },
+            token=token,
+        )
+        self.assertFalse(r_ok["result"]["isError"])
+        new_text = (self.app_cfg.owner_notes_dir / "MU.md").read_text(encoding="utf-8")
+        self.assertIn("[推翻原判断]", new_text)
+        self.assertIn("暂时缩短为 3-6 月战术观察", new_text)
+        self.assertIsNotNone(r_ok["result"]["structuredContent"]["backup_snapshot"])
+
+        # 后悔药：rollback_owner_note(confirmed=true) 恢复原状
+        _, _, r_rb = self._mcp_rpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 13,
+                "method": "tools/call",
+                "params": {"name": "rollback_owner_note", "arguments": {"ticker": "MU", "confirmed": True}},
+            },
+            token=token,
+        )
+        self.assertFalse(r_rb["result"]["isError"])
+        self.assertEqual(
+            (self.app_cfg.owner_notes_dir / "MU.md").read_text(encoding="utf-8"),
+            orig_text,
+        )
+
+    def test_serial_job_queue_and_stdio_cli(self) -> None:
+        # 1. 验证 JobManager 严格单并发串行
+        jm = JobManager(self.mcp_cfg.state_dir)
+        active = 0
+        max_active = 0
+
+        def work(_cb: Any) -> dict[str, Any]:
+            nonlocal active, max_active
+            active += 1
+            max_active = max(max_active, active)
+            time.sleep(0.05)
+            active -= 1
+            return {"ok": True}
+
+        j1 = jm.submit("t", {}, work)
+        j2 = jm.submit("t", {}, work)
+        jm.wait_idle(timeout=5.0)
+        self.assertEqual(max_active, 1)
+        self.assertEqual(jm.get_job(j1["job_id"])["status"], "succeeded")  # type: ignore[index]
+        self.assertEqual(jm.get_job(j2["job_id"])["status"], "succeeded")  # type: ignore[index]
+
+        # 2. 验证真实 stdio 子进程 JSON-RPC 往返（零日志污染 stdout）
+        repo_root = Path(__file__).resolve().parents[3]
+        msgs = "\n".join(
+            [
+                json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+                json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {"name": "list_companies", "arguments": {}},
+                    }
+                ),
+            ]
+        ) + "\n"
+        proc = subprocess.run(
+            [sys.executable, "-m", "modules.mcp_server", "--project-root", str(self.root), "stdio"],
+            input=msgs,
+            text=True,
+            capture_output=True,
+            cwd=str(repo_root),
+            encoding="utf-8",
+            timeout=10,
+            check=True,
+        )
+        lines = [json.loads(line) for line in proc.stdout.strip().splitlines()]
+        self.assertEqual(len(lines), 3)
+        self.assertEqual(len(lines[1]["result"]["tools"]), 17)
+        self.assertIn("get_api_cost_summary", {t["name"] for t in lines[1]["result"]["tools"]})
+        self.assertEqual(lines[2]["result"]["structuredContent"]["count"], 1)
+        self.assertEqual(lines[2]["result"]["structuredContent"]["companies"][0]["ticker"], "MU")
+
+    def test_http_keepalive_after_401_and_chunked_post_and_2025_11_25(self) -> None:
+        # 复现 Gemini/cloudflared 真实长连接现场：同一条 TCP 连接上先发未鉴权 POST(initialize 2025-11-25)->401，再发 GET /.well-known
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            init_body = json.dumps(
+                {
+                    "jsonrpc": "2.0",
+                    "method": "initialize",
+                    "id": "4120401c-0",
+                    "params": {"protocolVersion": "2025-11-25", "clientInfo": {"name": "mcp", "version": "0.1.0"}},
+                }
+            ).encode("utf-8")
+            conn.request("POST", "/mcp", body=init_body, headers={"Content-Type": "application/json"})
+            r1 = conn.getresponse()
+            r1.read()
+            self.assertEqual(r1.status, 401)
+
+            # 紧接着在同一 Keep-Alive 连接上发起 GET（绝不能出现 501 方法名拼接错误）
+            conn.request("GET", "/.well-known/oauth-protected-resource")
+            r2 = conn.getresponse()
+            raw2 = r2.read()
+            self.assertEqual(r2.status, 200)
+            self.assertTrue(json.loads(raw2.decode("utf-8"))["resource"].endswith("/mcp"))
+
+            # 测试 Transfer-Encoding: chunked POST /mcp（携带 2025-11-25）
+            chunk_hex = f"{len(init_body):x}\r\n".encode("ascii")
+            chunked_payload = chunk_hex + init_body + b"\r\n0\r\n\r\n"
+            conn.request(
+                "POST",
+                "/mcp",
+                body=chunked_payload,
+                headers={
+                    "Authorization": "Bearer static_test_token_123",
+                    "Content-Type": "application/json",
+                    "Transfer-Encoding": "chunked",
+                },
+            )
+            r3 = conn.getresponse()
+            raw3 = r3.read()
+            self.assertEqual(r3.status, 200)
+            resp3 = json.loads(raw3.decode("utf-8"))
+            self.assertEqual(resp3["result"]["protocolVersion"], "2025-11-25")
+        finally:
+            conn.close()
+
+    def test_search_raw_filings_word_boundary_glossary_skip_and_compact_dossier(self) -> None:
+        # 在 fixture 10-K 前面塞入 35KB 文本含文首 Glossary + chipsets + memory chips + 后文 Note 22 表格
+        f10k = self.app_cfg.raw_vault_dir / "MU" / "sec" / "10-K" / "2026-10-15_mu_10k.txt"
+        front_glossary = "| CHIPS Act | U.S. CHIPS and Science Act definition table |\n"
+        noise_pad = ("We sell memory chips and chipsets across markets. " * 700) + "\n"
+        note22 = (
+            "Note 22. Geographic Information\n\n"
+            "Long-lived assets by geographic area:\n"
+            "Taiwan | $ | 27,613 | (43.1% of PP&E).\n"
+            + ("Additional geographic footnote detail. " * 18)
+            + "\nAlso CHIPS funding restrictions apply in this note.\n"
+        )
+        f10k.write_text(front_glossary + noise_pad + note22, encoding="utf-8")
+
+        token = "static_test_token_123"
+        # 1. CHIPS 必须跳过文首 Glossary，且不匹配 chipsets / memory chips，直接命中正文 Note 22
+        _, _, r_srch = self._mcp_rpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 91,
+                "method": "tools/call",
+                "params": {
+                    "name": "search_raw_filings",
+                    "arguments": {
+                        "ticker": "MU",
+                        "keywords": ["CHIPS", "Taiwan"],
+                        "section_filter": "Geographic",
+                        "max_hits_per_doc": 5,
+                    },
+                },
+            },
+            token=token,
+        )
+        sc = r_srch["result"]["structuredContent"]
+        self.assertEqual(sc["hits_count"], 2)
+        self.assertEqual(sc["doc_summaries"][0]["total_hits_in_doc"], 3)
+        self.assertIn("Note 22. Geographic Information", sc["hits"][0]["section_hint"])
+        self.assertIn("43.1%", sc["hits"][0]["snippet"])
+
+        # 2. match_mode='all'（AND 共现）+ window_chars 扩大窗口 + 小写词单复数互通（restriction 命中 restrictions）+ 过滤 0 命中文档
+        _, _, r_and = self._mcp_rpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 910,
+                "method": "tools/call",
+                "params": {
+                    "name": "search_raw_filings",
+                    "arguments": {
+                        "ticker": "MU",
+                        "keywords": ["CHIPS", "restriction"],
+                        "match_mode": "all",
+                        "window_chars": 1500,
+                        "max_hits_per_doc": 3,
+                    },
+                },
+            },
+            token=token,
+        )
+        sc_and = r_and["result"]["structuredContent"]
+        self.assertEqual(sc_and["hits_count"], 1)
+        self.assertEqual(set(sc_and["hits"][0]["matched_keywords_in_window"]), {"CHIPS", "restriction"})
+        self.assertEqual(sc_and["search_options"]["window_chars"], 1500)
+        self.assertTrue(all(d["filtered_hits_in_doc"] > 0 for d in sc_and["doc_summaries"]))
+
+        # 3. 注入拆单 Form 4 与非市场行权/扣税噪音，验证 standard 聚合与折叠
+        conn = get_db_connection(self.app_cfg)
+        try:
+            conn.executemany(
+                """
+                INSERT INTO insider_trades (
+                    trade_uid, ticker, filing_date, transaction_date, insider_name,
+                    insider_title, transaction_type, is_10b5_1, shares, price, total_value, source, updated_at
+                ) VALUES (?, 'MU', '2026-10-15', '2026-10-14', ?, 'SVP', ?, ?, ?, ?, ?, 'sec_form4', '2026-10-15T00:00:00Z')
+                """,
+                [
+                    ("t_split_1", "RAY MICHAEL", "S-Sale", 1, 160.0, 900.0, 144000.0),
+                    ("t_split_2", "RAY MICHAEL", "S-Sale", 1, 240.0, 950.0, 228000.0),
+                    ("t_noise_1", "RAY MICHAEL", "M-Exercise", 0, 500.0, 0.0, 0.0),
+                    ("t_noise_2", "RAY MICHAEL", "F-TaxWithhold", 0, 200.0, 900.0, 180000.0),
+                ],
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        _, _, r_std = self._mcp_rpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 911,
+                "method": "tools/call",
+                "params": {
+                    "name": "get_decision_dossier",
+                    "arguments": {"tickers": ["MU"], "detail_level": "standard"},
+                },
+            },
+            token=token,
+        )
+        dos_std = r_std["result"]["structuredContent"]["dossiers"][0]
+        agg = dos_std["insider_trades_aggregated"]
+        self.assertEqual(len(agg["market_trades_aggregated"]), 1)
+        self.assertEqual(agg["market_trades_aggregated"][0]["fill_count"], 2)
+        self.assertEqual(agg["market_trades_aggregated"][0]["total_shares"], 400.0)
+        self.assertEqual(agg["market_trades_aggregated"][0]["weighted_avg_price"], 930.0)
+        self.assertEqual(agg["non_market_folded_counts"], {"M-Exercise": 1, "F-TaxWithhold": 1})
+
+        # 4. compact 模式应省略 Form 4 明细，且 evidence_links 去重为 list
+        _, _, r_dos = self._mcp_rpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 92,
+                "method": "tools/call",
+                "params": {
+                    "name": "get_decision_dossier",
+                    "arguments": {"tickers": ["MU"], "detail_level": "compact"},
+                },
+            },
+            token=token,
+        )
+        dos_mu = r_dos["result"]["structuredContent"]["dossiers"][0]
+        self.assertNotIn("recent_insider_trades_raw", dos_mu)
+        self.assertNotIn("insider_trades_aggregated", dos_mu)
+        self.assertIsInstance(dos_mu["evidence_links"], list)
+
+    def test_job_manager_persists_live_progress_and_dispatch_curate_isolates_errors(self) -> None:
+        from modules.mcp_server.tools import McpToolRegistry
+
+        jm = JobManager(self.mcp_cfg.state_dir / "unit_jobs")
+        mid_stage_seen = threading.Event()
+        release_job = threading.Event()
+
+        def slow_job(cb: Any) -> dict[str, Any]:
+            cb("FTNT:tier1_fast", "[FTNT] 调用 Tier 1 模型")
+            mid_stage_seen.set()
+            release_job.wait(timeout=5.0)
+            return {"ok": True}
+
+        submitted = jm.submit("curate", {"tickers": ["FTNT"]}, slow_job)
+        self.assertTrue(mid_stage_seen.wait(timeout=3.0))
+        persisted = json.loads((self.mcp_cfg.state_dir / "unit_jobs" / "jobs.json").read_text(encoding="utf-8"))
+        self.assertEqual(persisted[0]["job_id"], submitted["job_id"])
+        self.assertEqual(persisted[0]["stage"], "FTNT:tier1_fast")
+        self.assertEqual(persisted[0]["progress_message"], "[FTNT] 调用 Tier 1 模型")
+        release_job.set()
+        jm.wait_idle(timeout=5.0)
+
+        registry = McpToolRegistry(self.app_cfg, jm)
+
+        def fake_curate(config: Any, ticker: str, **kwargs: Any) -> dict[str, Any]:
+            cb = kwargs.get("progress_cb")
+            if cb is not None:
+                cb("tier2_curator", "抽取中")
+            if ticker == "BAD":
+                raise RuntimeError("simulated gate failure")
+            return {
+                "status": "success",
+                "extracted_by_model": "google:gemini-4-hydrogen",
+                "fast_tier_model": "google:gemini-3.5-flash-lite",
+                "verified_citations_count": 7,
+                "timeline_entries": 2,
+                "promises_tracked": 1,
+                "repair_attempted": False,
+            }
+
+        with mock.patch("modules.mcp_server.tools.curate_ticker", side_effect=fake_curate):
+            job = registry.call_tool("dispatch_curate", {"tickers": ["FTNT", "BAD"]})
+            jm.wait_idle(timeout=5.0)
+
+        final_job = jm.get_job(job["job_id"])
+        self.assertIsNotNone(final_job)
+        assert final_job is not None
+        self.assertEqual(final_job["status"], "succeeded")
+        res = final_job["result"]
+        self.assertEqual(res["overall_status"], "partial")
+        self.assertEqual(res["failed_tickers"], ["BAD"])
+        self.assertEqual(res["results"]["FTNT"]["model"], "google:gemini-4-hydrogen")
+        self.assertEqual(res["results"]["FTNT"]["verified_citations"], 7)
+        self.assertEqual(res["results"]["BAD"]["status"], "failed")
+        self.assertIn("simulated gate failure", res["results"]["BAD"]["error"])
+
+    def test_mcp_dynamic_tracking_policy_and_event_ingest(self) -> None:
+        from modules.mcp_server.jobs import JobManager
+        from modules.mcp_server.tools import McpToolRegistry
+
+        jobs = JobManager(self.app_cfg.data_dir / "_mcp_state" / "jobs_dynamic_test.json")
+        reg = McpToolRegistry(self.app_cfg, jobs)
+        tool_names = {t["name"] for t in reg.list_tools()}
+        self.assertIn("manage_tracking_policy", tool_names)
+        self.assertIn("ingest_market_event", tool_names)
+        self.assertIn("dispatch_tracking_cycle", tool_names)
+
+        # 同步并调整 MU 跟踪级别
+        sync_out = reg.call_tool("manage_tracking_policy", {"action": "sync"})
+        self.assertIn("MU", sync_out["tickers"])
+        self.assertEqual(sync_out["tickers"]["MU"]["tier"], "watchlist")
+
+        set_out = reg.call_tool(
+            "manage_tracking_policy",
+            {"action": "set", "ticker": "MU", "tier": "core", "notes": "核心周期跟踪"},
+        )
+        self.assertEqual(set_out["policy"]["tier"], "core")
+        self.assertTrue(set_out["policy"]["auto_escalate"])
+
+        # 投喂一条市场事件（不调 AI，0 Token 幂等入箱）
+        ev1 = reg.call_tool(
+            "ingest_market_event",
+            {
+                "ticker": "MU",
+                "title": "HBM3E Qualification Completed At Major Hyperscaler",
+                "summary": "Micron confirmed volume ramp for HBM3E.",
+                "triage_now": False,
+            },
+        )
+        self.assertEqual(ev1["ingest"]["added_pending_count"], 1)
+        ev2 = reg.call_tool(
+            "ingest_market_event",
+            {
+                "ticker": "MU",
+                "title": "HBM3E Qualification Completed At Major Hyperscaler",
+                "summary": "Duplicate submission",
+                "triage_now": False,
+            },
+        )
+        self.assertEqual(ev2["ingest"]["added_pending_count"], 0)
+        self.assertEqual(ev2["ingest"]["duplicates_skipped"], 1)
+
+    def test_three_tier_owner_notes_macro_theme_ticker_and_dossier_inheritance(self) -> None:
+        from modules.mcp_server.jobs import JobManager
+        from modules.mcp_server.tools import McpToolRegistry
+
+        jobs = JobManager(self.app_cfg.data_dir / "_mcp_state" / "jobs_layered_notes_test.json")
+        reg = McpToolRegistry(self.app_cfg, jobs)
+
+        # 1. 全市场宏观（scope='macro'）：propose -> commit -> 二次修改 -> rollback
+        p_macro = reg.call_tool(
+            "propose_owner_note_update",
+            {
+                "scope": "macro",
+                "action_type": "add",
+                "reason_summary": "建立全市场宏观基线：高利率延续与信用利差偏紧",
+                "investment_thesis_and_horizon": "- 美联储降息节奏偏慢，无风险利率维持高位。",
+                "valuation_anchor_and_kill_criteria": "- 严控高杠杆再融资风险；若10Y美债显著跌破3.5%再重估久期约束。",
+            },
+        )
+        self.assertEqual(p_macro["scope"], "macro")
+        self.assertIn("MU", p_macro["affected_tickers"])
+        self.assertFalse((self.app_cfg.owner_notes_dir / "_macro" / "MARKET.md").exists())
+
+        c_macro = reg.call_tool(
+            "commit_owner_note_update",
+            {"proposal_id": p_macro["proposal_id"], "confirmed": True},
+        )
+        self.assertEqual(c_macro["status"], "committed")
+        self.assertEqual(c_macro["scope"], "macro")
+        macro_file = self.app_cfg.owner_notes_dir / "_macro" / "MARKET.md"
+        self.assertTrue(macro_file.is_file())
+        orig_macro = macro_file.read_text(encoding="utf-8")
+        self.assertIn("美联储降息节奏偏慢", orig_macro)
+
+        # 修改一次宏观并回退，验证 macro 也有 _history 后悔药
+        p_macro2 = reg.call_tool(
+            "propose_owner_note_update",
+            {
+                "scope": "macro",
+                "action_type": "revise",
+                "reason_summary": "测试宏观回退",
+                "investment_thesis_and_horizon": "- 临时修改内容",
+            },
+        )
+        reg.call_tool("commit_owner_note_update", {"proposal_id": p_macro2["proposal_id"], "confirmed": True})
+        self.assertIn("临时修改内容", macro_file.read_text(encoding="utf-8"))
+        rb_macro = reg.call_tool("rollback_owner_note", {"scope": "macro", "confirmed": True})
+        self.assertEqual(rb_macro["status"], "rolled_back")
+        self.assertEqual(macro_file.read_text(encoding="utf-8"), orig_macro)
+
+        # 2. 行业/Theme 中观（scope='theme'，新建自定义 Theme）
+        p_theme = reg.call_tool(
+            "propose_owner_note_update",
+            {
+                "scope": "theme",
+                "theme_id": "Theme:Memory_Supply_Discipline",
+                "action_type": "add",
+                "reason_summary": "记录存储芯片供给纪律中观判断",
+                "investment_thesis_and_horizon": "- HBM 挤占传统 DRAM 产能，行业处于供给偏紧上行中段。",
+                "valuation_anchor_and_kill_criteria": "- 盯紧三大原厂季度 CapEx/折旧比是否突破 2.0x。",
+            },
+        )
+        self.assertEqual(p_theme["scope"], "theme")
+        self.assertEqual(p_theme["theme_id"], "Theme:Memory_Supply_Discipline")
+        reg.call_tool("commit_owner_note_update", {"proposal_id": p_theme["proposal_id"], "confirmed": True})
+
+        # 新建一个完全自定义的 Theme，检验动态合并进 theme_hub_catalog
+        p_custom = reg.call_tool(
+            "propose_owner_note_update",
+            {
+                "scope": "theme",
+                "theme_id": "Custom_AI_Edge_Cycle",
+                "action_type": "add",
+                "reason_summary": "新增端侧 AI 换机周期主题",
+                "core_positioning": "端侧 AI 终端换机与内存扩容周期",
+                "investment_thesis_and_horizon": "- 端侧推理内存门槛抬升。",
+            },
+        )
+        reg.call_tool("commit_owner_note_update", {"proposal_id": p_custom["proposal_id"], "confirmed": True})
+
+        # 3. 单标的微观（scope='ticker'）显式挂载 linked_themes，不再重复写宏观
+        p_mu = reg.call_tool(
+            "propose_owner_note_update",
+            {
+                "scope": "ticker",
+                "ticker": "MU",
+                "action_type": "revise",
+                "reason_summary": "收窄 MU 个人笔记为公司微观逻辑并挂载存储主题",
+                "linked_themes": ["Theme:Memory_Supply_Discipline", "Custom_AI_Edge_Cycle"],
+                "investment_thesis_and_horizon": "- 1-3年持有期，核心看公司 HBM4 良率与 take-or-pay 长约兑现。",
+            },
+        )
+        reg.call_tool("commit_owner_note_update", {"proposal_id": p_mu["proposal_id"], "confirmed": True})
+
+        # 再修改 Theme 时，affected_tickers 应自动反查出挂载了它的 MU
+        p_theme2 = reg.call_tool(
+            "propose_owner_note_update",
+            {
+                "scope": "theme",
+                "theme_id": "Theme:Memory_Supply_Discipline",
+                "action_type": "revise",
+                "reason_summary": "验证反查受影响标的",
+                "investment_thesis_and_horizon": "- 供给纪律边际略有松动，提高警惕。",
+            },
+        )
+        self.assertIn("MU", p_theme2["affected_tickers"])
+        c_theme2 = reg.call_tool("commit_owner_note_update", {"proposal_id": p_theme2["proposal_id"], "confirmed": True})
+        self.assertIn("MU", c_theme2["affected_tickers"])
+
+        # 4. get_decision_dossier 应自动在顶层继承全市场宏观 + 仅关联到的 Theme 笔记，并识别自定义 Theme 枢纽
+        dossier_resp = reg.call_tool("get_decision_dossier", {"tickers": ["MU"], "detail_level": "compact"})
+        self.assertIn("美联储降息节奏偏慢", dossier_resp["owner_macro_context_L2"])
+        self.assertIn("Theme:Memory_Supply_Discipline", dossier_resp["owner_theme_notes_L2"])
+        self.assertIn("Theme:Custom_AI_Edge_Cycle", dossier_resp["owner_theme_notes_L2"])
+        self.assertIn("Theme:Custom_AI_Edge_Cycle", dossier_resp["theme_hub_catalog"])
+        self.assertEqual(
+            dossier_resp["theme_hub_catalog"]["Theme:Custom_AI_Edge_Cycle"]["label"],
+            "端侧 AI 终端换机与内存扩容周期",
+        )
+        mu_entry = dossier_resp["dossiers"][0]
+        self.assertIn("Theme:Memory_Supply_Discipline", mu_entry["linked_themes"])
+        self.assertIn("Theme:Custom_AI_Edge_Cycle", mu_entry["linked_themes"])
+
+        # 5. list_companies 应汇总宏观与主题笔记存在状态
+        listed = reg.call_tool("list_companies", {})
+        self.assertTrue(listed["owner_context_summary"]["has_market_macro"])
+        self.assertIn("Theme:Custom_AI_Edge_Cycle", listed["owner_context_summary"]["theme_notes_available"])
+
+    def test_cost_pricing_and_peak_offpeak_cache_calculation(self) -> None:
+        from modules.qualitative_curator.llm_client import LlmResponse, summarize_llm_responses
+        from modules.qualitative_curator.pricing import calculate_usage_cost
+
+        resps = [
+            LlmResponse(
+                tier="reasoner",
+                provider="google",
+                model="gemini-4-neon",
+                content="ok",
+                prompt_tokens=1_000_000,
+                completion_tokens=100_000,
+                created_at="2026-12-14T02:00:00Z",  # 周一 10:00 CST (高峰)
+            ),
+            LlmResponse(
+                tier="extractor",
+                provider="deepseek",
+                model="deepseek-flash",
+                content="ok",
+                prompt_tokens=1_000_000,
+                cached_tokens=500_000,
+                completion_tokens=100_000,
+                created_at="2026-12-13T08:00:00Z",  # 周日 16:00 CST (空闲半价)
+            ),
+            LlmResponse(
+                tier="extractor",
+                provider="deepseek",
+                model="deepseek-flash",
+                content="ok",
+                prompt_tokens=1_000_000,
+                cached_tokens=0,
+                completion_tokens=100_000,
+                created_at="2026-12-14T02:00:00Z",  # 周一 10:00 CST (高峰原价)
+            ),
+        ]
+        usage = summarize_llm_responses(resps)
+        cost = calculate_usage_cost(usage, usd_to_cny=7.25)
+        self.assertTrue(cost["pricing_complete"])
+        # Gemini 4 Neon: $3.00 + 0.1 * $15.00 = $4.50
+        self.assertAlmostEqual(cost["by_model"]["google:gemini-4-neon"]["cost_usd"], 4.50, places=4)
+        # DeepSeek Flash:
+        #   offpeak: 0.5M*0.02 + 0.5M*1.00 + 0.1M*4.00 = 0.01 + 0.50 + 0.40 = 0.91 CNY
+        #   peak:    1.0M*2.00 + 0.1M*8.00 = 2.80 CNY
+        #   total:   3.71 CNY
+        self.assertAlmostEqual(cost["by_model"]["deepseek:deepseek-flash"]["cost_cny"], 3.71, places=4)
+
+        # 未录入单价表的自定义模型应显式标为 unpriced_models，绝不静默当 0
+        unpriced_usage = summarize_llm_responses(
+            [
+                LlmResponse(
+                    tier="fast",
+                    provider="custom",
+                    model="mystery-llm-9b",
+                    content="ok",
+                    prompt_tokens=5000,
+                    completion_tokens=1000,
+                )
+            ]
+        )
+        unpriced_cost = calculate_usage_cost(unpriced_usage)
+        self.assertFalse(unpriced_cost["pricing_complete"])
+        self.assertEqual(unpriced_cost["unpriced_models"], ["custom:mystery-llm-9b"])
+
+    def test_qq_email_notifications_eta_and_partial_failure_cost_ledger(self) -> None:
+        from modules.mcp_server.config import SmtpConfig
+        from modules.mcp_server.notifier import EmailNotifier
+        from modules.mcp_server.tools import McpToolRegistry
+        from modules.qualitative_curator.llm_client import LlmResponse, observe_llm_responses
+
+        sent_emails: list[tuple[str, str]] = []
+
+        def fake_transport(cfg: SmtpConfig, subject: str, body: str) -> None:
+            sent_emails.append((subject, body))
+
+        smtp_cfg = SmtpConfig(
+            host="smtp.qq.com",
+            port=465,
+            user="user@example.com",
+            password="super_secret_auth_code",
+            to_emails=("user@example.com",),
+            enabled=True,
+            notify_on_job_start=True,
+            notify_on_daily_tracker=True,
+        )
+        state_dir = self.app_cfg.data_dir / "_mcp_state_notify_test"
+        notifier = EmailNotifier(smtp_cfg, state_dir, transport=fake_transport)
+        jm = JobManager(state_dir, notifier=notifier)
+        reg = McpToolRegistry(self.app_cfg, jm)
+
+        # 场景 A：正常运行 curate，核验开始+完成两封 QQ 邮件、ETA、进度与 llm_usage 留存
+        def fake_curate_ok(config: Any, ticker: str, **kwargs: Any) -> dict[str, Any]:
+            cb = kwargs.get("progress_cb")
+            if cb:
+                cb("extractor", "抽取中")
+            return {
+                "status": "success",
+                "extracted_by_model": "google:gemini-4-hydrogen",
+                "fast_tier_model": "google:gemini-3.5-flash-lite",
+                "verified_citations_count": 5,
+                "timeline_entries": 2,
+                "promises_tracked": 1,
+                "repair_attempted": False,
+                "llm_usage": {
+                    "total_calls": 2,
+                    "total_prompt_tokens": 100_000,
+                    "total_cached_tokens": 0,
+                    "total_completion_tokens": 10_000,
+                    "by_model": {
+                        "google:gemini-4-hydrogen": {
+                            "calls": 1,
+                            "prompt_tokens": 60_000,
+                            "cached_tokens": 0,
+                            "completion_tokens": 8_000,
+                        },
+                        "google:gemini-3.5-flash-lite": {
+                            "calls": 1,
+                            "prompt_tokens": 40_000,
+                            "cached_tokens": 0,
+                            "completion_tokens": 2_000,
+                        },
+                    },
+                },
+            }
+
+        with mock.patch("modules.mcp_server.tools.curate_ticker", side_effect=fake_curate_ok):
+            job_ok = reg.call_tool("dispatch_curate", {"tickers": ["MU"]})
+            self.assertIn("estimated_total_sec", job_ok)
+            self.assertIn("estimated_finish_at_cst", job_ok)
+            self.assertTrue(job_ok["notification_enabled"])
+            jm.wait_idle(timeout=5.0)
+            notifier.wait_idle(timeout=5.0)
+
+        done_job = jm.get_job(job_ok["job_id"])
+        assert done_job is not None
+        self.assertEqual(done_job["progress_pct"], 100)
+        self.assertEqual(done_job["llm_usage"]["total_calls"], 2)
+        self.assertGreater(done_job["cost_summary"]["cost_usd"], 0.0)
+        self.assertEqual(len(sent_emails), 2)
+        self.assertIn("已接单", sent_emails[0][0])
+        self.assertIn("✅完成", sent_emails[1][0])
+        self.assertNotIn("super_secret_auth_code", sent_emails[1][1])
+
+        # 场景 B：任务中途失败（但前序 LLM 调用已被 observe_llm_responses 捕获），必须记入花费账本并发送失败邮件
+        def failing_job(cb: Any) -> dict[str, Any]:
+            # 模拟一次成功的 LlmClient 调用后第二次超时失败
+            from modules.qualitative_curator.llm_client import _USAGE_LOCAL
+
+            for obs in list(getattr(_USAGE_LOCAL, "observers", ())):
+                obs(
+                    LlmResponse(
+                        tier="reasoner",
+                        provider="google",
+                        model="gemini-4-neon",
+                        content="partial",
+                        prompt_tokens=200_000,
+                        completion_tokens=20_000,
+                        created_at="2026-12-13T10:00:00Z",
+                    )
+                )
+            raise TimeoutError("simulated timeout on second call")
+
+        sent_emails.clear()
+        job_fail = jm.submit("briefing", {"mandate_id": "m_fail", "tickers": ["MU"]}, failing_job)
+        jm.wait_idle(timeout=5.0)
+        notifier.wait_idle(timeout=5.0)
+
+        failed_rec = jm.get_job(job_fail["job_id"])
+        assert failed_rec is not None
+        self.assertEqual(failed_rec["status"], "failed")
+        self.assertEqual(failed_rec["llm_usage"]["total_calls"], 1)
+        self.assertAlmostEqual(failed_rec["cost_summary"]["cost_usd"], 0.90, places=4)
+        self.assertEqual(len(sent_emails), 2)
+        self.assertIn("❌失败", sent_emails[1][0])
+        self.assertIn("$0.9000", sent_emails[1][1])
+
+        # 场景 C：get_api_cost_summary 应汇总上述两笔（含失败那笔）花费
+        ledger_out = reg.call_tool("get_api_cost_summary", {"days": 7, "limit": 5})
+        self.assertEqual(ledger_out["today"]["runs"], 2)
+        self.assertEqual(ledger_out["today"]["calls"], 3)
+        self.assertGreater(ledger_out["today"]["cost_usd"], 0.9)
+
+        # 场景 D：每日巡检报告格式化与 SMTP 故障隔离（SMTP 抛错绝不影响主任务）
+        def broken_transport(cfg: SmtpConfig, subject: str, body: str) -> None:
+            raise OSError("SMTP server down super_secret_auth_code")
+
+        broken_notifier = EmailNotifier(smtp_cfg, state_dir, transport=broken_transport)
+        err_ret = broken_notifier.send_daily_tracker_report(
+            {
+                "tickers": ["MU", "V"],
+                "triaged_events_total": 3,
+                "filtered_noise_total": 5,
+                "challenged_tickers": ["MU"],
+                "escalated_tickers": [],
+                "theme_ripples_count": 1,
+                "refresh_issues_count": 0,
+            },
+            cost_summary=failed_rec["cost_summary"],
+            duration_sec=18.5,
+        )
+        self.assertIsNotNone(err_ret)
+        self.assertNotIn("super_secret_auth_code", err_ret or "")
+
+    def test_active_job_deduplication_and_stream_progress_heartbeat(self) -> None:
+        from modules.mcp_server.config import SmtpConfig
+        from modules.mcp_server.notifier import EmailNotifier
+        from modules.mcp_server.tools import McpToolRegistry
+        from modules.qualitative_curator.llm_client import _USAGE_LOCAL
+
+        sent_emails: list[tuple[str, str]] = []
+        smtp_cfg = SmtpConfig(
+            host="smtp.qq.com",
+            port=465,
+            user="user@example.com",
+            password="secret",
+            to_emails=("user@example.com",),
+            enabled=True,
+            notify_on_job_start=True,
+            notify_on_daily_tracker=True,
+        )
+        state_dir = self.app_cfg.data_dir / "_mcp_state_dedup_test"
+        notifier = EmailNotifier(
+            smtp_cfg, state_dir, transport=lambda _c, s, b: sent_emails.append((s, b))
+        )
+        jm = JobManager(state_dir, notifier=notifier)
+        reg = McpToolRegistry(self.app_cfg, jm)
+
+        started_ev = threading.Event()
+        release_ev = threading.Event()
+        run_count = 0
+
+        def slow_curate(config: Any, ticker: str, **kwargs: Any) -> dict[str, Any]:
+            nonlocal run_count
+            run_count += 1
+            for obs in list(getattr(_USAGE_LOCAL, "stream_observers", ())):
+                obs(
+                    {
+                        "tier": "auditor",
+                        "model": "google:gemini-4-hydrogen",
+                        "content_chars": 3456,
+                        "reasoning_chars": 1200,
+                        "elapsed_sec": 24.0,
+                    }
+                )
+            started_ev.set()
+            release_ev.wait(timeout=5.0)
+            return {
+                "status": "success",
+                "extracted_by_model": "google:gemini-4-hydrogen",
+                "fast_tier_model": "google:gemini-3.5-flash-lite",
+                "verified_citations_count": 3,
+                "timeline_entries": 1,
+                "promises_tracked": 1,
+                "repair_attempted": False,
+            }
+
+        with mock.patch("modules.mcp_server.tools.curate_ticker", side_effect=slow_curate):
+            j1 = reg.call_tool("dispatch_curate", {"tickers": ["MU", "V"]})
+            self.assertTrue(started_ev.wait(timeout=3.0))
+
+            # 运行期间应看到流式生成实时字数心跳
+            live = jm.get_job(j1["job_id"])
+            assert live is not None
+            self.assertIn("流式生成中：已接收 3,456 字", live["progress_message"])
+            self.assertIn("思考 1,200 字", live["progress_message"])
+
+            # 外部 AI 重复派发同参任务（即使标的顺序调换），应命中去重直接复用原 job_id，不重复发接单邮件
+            j2 = reg.call_tool("dispatch_curate", {"tickers": ["V", "MU"]})
+            self.assertEqual(j2["job_id"], j1["job_id"])
+            self.assertTrue(j2.get("deduplicated"))
+            self.assertIn("严禁重复派发", j2["assistant_hint"])
+
+            release_ev.set()
+            jm.wait_idle(timeout=5.0)
+            notifier.wait_idle(timeout=5.0)
+
+        # 两家标的仅各执行 1 次（总计 2 次），且仅发送 1 封接单 + 1 封完成邮件
+        self.assertEqual(run_count, 2)
+        self.assertEqual(len(sent_emails), 2)
+        self.assertNotIn("_dedup_key", j1)
+        self.assertEqual(j1.get("assistant_action"), "STOP_POLLING_AND_REPLY_TO_OWNER")
+
+    def test_stop_polling_force_sec_eta_split_and_tool_audit_log(self) -> None:
+        from modules.mcp_server.server import McpProtocolHandler
+        from modules.mcp_server.tools import McpToolRegistry
+
+        jm = JobManager(self.app_cfg.data_dir / "_mcp_state_eta_split_test")
+        reg = McpToolRegistry(self.app_cfg, jm)
+        proto = McpProtocolHandler(reg)
+
+        # 1. force_sec=True 与 False 的冷启动 ETA 应明显区分，避免 4 倍低估
+        with jm._lock:
+            est_inc, _ = jm._estimate_duration_locked(
+                "ingest_and_metrics", {"tickers": ["ORCL", "MU", "PANW"], "force_sec": False}
+            )
+            est_force, _ = jm._estimate_duration_locked(
+                "ingest_and_metrics", {"tickers": ["ORCL", "MU", "PANW"], "force_sec": True}
+            )
+        self.assertLess(est_inc, 90)
+        self.assertGreaterEqual(est_force, 200)
+
+        # 2. running 状态的 get_job_status 必须附带 STOP_POLLING 指令且不泄露 _dedup_key
+        started = threading.Event()
+        release = threading.Event()
+
+        def hold_job(_cb: Any) -> dict[str, Any]:
+            started.set()
+            release.wait(timeout=5.0)
+            return {"ok": True}
+
+        j = jm.submit("ingest_and_metrics", {"tickers": ["MU"], "force_sec": False}, hold_job, deduplicate_active=True)
+        self.assertTrue(started.wait(timeout=3.0))
+        running_view = reg.call_tool("get_job_status", {"job_id": j["job_id"]})
+        self.assertEqual(running_view.get("assistant_action"), "STOP_POLLING_AND_REPLY_TO_OWNER")
+        self.assertIn("严禁", running_view.get("assistant_hint", ""))
+        self.assertNotIn("_dedup_key", running_view)
+        release.set()
+        jm.wait_idle(timeout=5.0)
+
+        # 3. tools/call 应写入包含工具名、安全参数与耗时的审计日志
+        with self.assertLogs("mcp_server", level="INFO") as cm:
+            proto.handle_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 99,
+                    "method": "tools/call",
+                    "params": {"name": "get_job_status", "arguments": {"job_id": j["job_id"]}},
+                }
+            )
+        joined = "\n".join(cm.output)
+        self.assertIn("tool_call name=get_job_status", joined)
+        self.assertIn(f"job_id={j['job_id']}", joined)
+        self.assertIn("elapsed_ms=", joined)
+
+
+if __name__ == "__main__":
+    unittest.main()

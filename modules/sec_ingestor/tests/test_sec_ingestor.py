@@ -1,0 +1,334 @@
+"""sec_ingestor 单元测试：覆盖正常流程、幂等跳过、Inline-XBRL 清洗、Form 4 前缀剥离与异常边界。"""
+
+from __future__ import annotations
+
+import gzip
+import io
+import json
+import os
+import shutil
+import tempfile
+import unittest
+import urllib.error
+from pathlib import Path
+from unittest import mock
+
+from modules.core_store import (
+    ConfigError,
+    get_db_connection,
+    init_workspace,
+    load_config,
+    load_manifest,
+    seed_golden_samples,
+)
+from modules.sec_ingestor import (
+    SecClient,
+    SecHttpError,
+    SecIngestError,
+    extract_clean_text,
+    ingest_ticker,
+)
+from modules.sec_ingestor.client import strip_xslt_prefix
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+class _FakeSecClient(SecClient):
+    """隔离网络的确定性 SEC 客户端替身，用于单元测试。"""
+
+    def __init__(self, *, fail_urls: set[str] | None = None) -> None:
+        super().__init__("UnitTest unit@example.com", min_interval_sec=0.0, max_retries=0)
+        self.fail_urls = fail_urls or set()
+        self.requested_urls: list[str] = []
+
+    def fetch_bytes(self, url: str) -> bytes:
+        self.requested_urls.append(url)
+        if url in self.fail_urls:
+            raise SecHttpError(url, 404, "Not Found")
+
+        if url.endswith("company_tickers.json"):
+            return json.dumps(
+                {
+                    "0": {"cik_str": 723125, "ticker": "MU", "title": "MICRON TECHNOLOGY INC"},
+                    "1": {"cik_str": 1015922, "ticker": "CHKP", "title": "CHECK POINT SOFTWARE"},
+                }
+            ).encode("utf-8")
+
+        if "submissions/CIK0001015922.json" in url:
+            return json.dumps(
+                {
+                    "name": "CHECK POINT SOFTWARE TECHNOLOGIES LTD",
+                    "sicDescription": "SERVICES-PREPACKAGED SOFTWARE",
+                    "exchanges": ["Nasdaq"],
+                    "filings": {
+                        "recent": {
+                            "form": ["20-F", "6-K"],
+                            "accessionNumber": [
+                                "0001015922-26-000010",
+                                "0001015922-26-000020",
+                            ],
+                            "filingDate": ["2026-03-17", "2026-10-28"],
+                            "reportDate": ["2025-12-31", "2026-09-30"],
+                            "primaryDocument": ["chkp-20f.htm", "chkp-6k.htm"],
+                        }
+                    },
+                }
+            ).encode("utf-8")
+
+        if "companyfacts/CIK0001015922.json" in url:
+            return json.dumps(
+                {"cik": 1015922, "entityName": "CHECK POINT", "facts": {"us-gaap": {}}}
+            ).encode("utf-8")
+
+        if url.endswith("chkp-20f.htm"):
+            return b"<html><body><h1>Item 4. Information on the Company</h1><p>Infinity platform.</p></body></html>"
+
+        if url.endswith("chkp-6k.htm"):
+            return b"<html><body><p>Form 6-K Cover</p></body></html>"
+
+        if "000101592226000020/index.json" in url:
+            return json.dumps(
+                {"directory": {"item": [{"name": "chkp-6k.htm"}, {"name": "ex99_1.htm"}]}}
+            ).encode("utf-8")
+
+        if url.endswith("ex99_1.htm"):
+            return b"<html><body><p>Q3 financial results press release</p></body></html>"
+
+        if "submissions/CIK0000723125.json" in url:
+            return json.dumps(
+                {
+                    "name": "MICRON TECHNOLOGY INC",
+                    "sicDescription": "SEMICONDUCTORS & RELATED DEVICES",
+                    "exchanges": ["Nasdaq"],
+                    "filings": {
+                        "recent": {
+                            "form": ["10-K", "4", "8-K"],
+                            "accessionNumber": [
+                                "0000723125-25-000100",
+                                "0000723125-26-000010",
+                                "0000723125-26-000020",
+                            ],
+                            "filingDate": ["2025-10-04", "2026-01-15", "2026-01-20"],
+                            "reportDate": ["2025-08-28", "2026-01-13", "2026-01-20"],
+                            "primaryDocument": [
+                                "mu-20250828.htm",
+                                "xslF345X05/form4_raw.xml",
+                                "mu-8k.htm",
+                            ],
+                        }
+                    },
+                }
+            ).encode("utf-8")
+
+        if "companyfacts/CIK0000723125.json" in url:
+            return json.dumps(
+                {"cik": 723125, "entityName": "MICRON TECHNOLOGY INC", "facts": {"us-gaap": {}}}
+            ).encode("utf-8")
+
+        if url.endswith("mu-20250828.htm"):
+            html_doc = (
+                "<html><head><style>.x{color:red}</style></head><body>"
+                "<ix:hidden>HIDDEN_XBRL_GARBAGE</ix:hidden>"
+                "<h1>Item 7. MD&amp;A</h1>"
+                "<p>DRAM inventory normalized and CapEx disciplined.</p>"
+                "<table><tr><td>Revenue</td><td>$25,111</td></tr></table>"
+                "</body></html>"
+            )
+            return html_doc.encode("utf-8")
+
+        if url.endswith("/form4_raw.xml"):
+            return b"<ownershipDocument><issuer><issuerTradingSymbol>MU</issuerTradingSymbol></issuer></ownershipDocument>"
+
+        if url.endswith("mu-8k.htm"):
+            return b"<html><body><p>Item 2.02 Results of Operations.</p></body></html>"
+
+        if url.endswith("/index.json"):
+            return json.dumps(
+                {
+                    "directory": {
+                        "item": [
+                            {"name": "mu-8k.htm"},
+                            {"name": "ex99-1_press.htm"},
+                        ]
+                    }
+                }
+            ).encode("utf-8")
+
+        if url.endswith("ex99-1_press.htm"):
+            return b"<html><body><p>Exhibit 99.1 Press Release: $35B repurchase authorized.</p></body></html>"
+
+        raise SecHttpError(url, 404, "Unexpected URL in fake client")
+
+
+class SecIngestorTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp_dir = Path(tempfile.mkdtemp(prefix="harness_sec_ingestor_test_"))
+        shutil.copytree(REPO_ROOT / "contracts", self.tmp_dir / "contracts")
+        self.env_file = self.tmp_dir / ".env"
+        self.env_file.write_text(
+            "SEC_USER_AGENT=TestHarness test@example.com\nDATA_DIR=data\nRUNS_DIR=runs\n",
+            encoding="utf-8",
+        )
+        self._env_patch = mock.patch.dict(os.environ, {}, clear=True)
+        self._env_patch.start()
+        self.config = load_config(project_root=self.tmp_dir, env_file=self.env_file)
+        init_workspace(self.config)
+        seed_golden_samples(self.config)
+
+    def tearDown(self) -> None:
+        self._env_patch.stop()
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    # --- 正常路径与幂等性测试 ---
+
+    def test_ingest_ticker_full_flow_and_idempotent_skip(self) -> None:
+        fake = _FakeSecClient()
+        res1 = ingest_ticker(
+            self.config,
+            "MU",
+            form_limits={"10-K": 1, "10-Q": 0, "DEF 14A": 0, "8-K": 1, "4": 1},
+            client=fake,
+        )
+        self.assertEqual(res1["status"], "success")
+        self.assertEqual(res1["cik"], "0000723125")
+        # submissions + companyfacts + 10-K + Form4 + 8-K + 8-K EX-99.1 = 6
+        self.assertEqual(res1["downloaded"], 6)
+        self.assertEqual(res1["skipped"], 0)
+
+        ex_txt = (
+            self.config.raw_vault_dir / "MU" / "sec" / "8-K" / "2026-01-20_0000723125-26-000020_ex99_1.txt"
+        ).read_text(encoding="utf-8")
+        self.assertIn("$35B repurchase authorized", ex_txt)
+
+        # 验证 Form 4 自动剥离了 xslF345X05/ 前缀并保存原始 XML
+        self.assertTrue(any(u.endswith("/form4_raw.xml") for u in fake.requested_urls))
+        self.assertFalse(any("xslF345X05" in u for u in fake.requested_urls))
+
+        # 验证 10-K 正文已清洗掉 ix:hidden 与 style
+        k_txt = (
+            self.config.raw_vault_dir / "MU" / "sec" / "10-K" / "2025-10-04_0000723125-25-000100.txt"
+        ).read_text(encoding="utf-8")
+        self.assertIn("DRAM inventory normalized", k_txt)
+        self.assertNotIn("HIDDEN_XBRL_GARBAGE", k_txt)
+        self.assertNotIn("color:red", k_txt)
+        self.assertIn("=== SEC FILING METADATA ===", k_txt)
+
+        # 验证 companies 表更新了 CIK/交易所/行业，但绝未覆盖 Owner 确认的 archetype
+        conn = get_db_connection(self.config)
+        try:
+            row = conn.execute("SELECT * FROM companies WHERE ticker = 'MU'").fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row["cik"], "0000723125")
+        self.assertEqual(row["exchange"], "Nasdaq")
+        self.assertEqual(row["archetype"], "cyclical")
+        self.assertEqual(row["archetype_confirmed_by_owner"], 1)
+
+        # 验证二次运行幂等跳过已下载的 4 份公告（仅刷新 submissions + companyfacts）
+        res2 = ingest_ticker(
+            self.config,
+            "MU",
+            form_limits={"10-K": 1, "10-Q": 0, "DEF 14A": 0, "8-K": 1, "4": 1},
+            client=fake,
+        )
+        self.assertEqual(res2["status"], "success")
+        self.assertEqual(res2["downloaded"], 2)
+        self.assertEqual(res2["skipped"], 4)
+
+    def test_strip_xslt_prefix_and_clean_text(self) -> None:
+        self.assertEqual(strip_xslt_prefix("xslF345X05/wk-form4.xml"), "wk-form4.xml")
+        self.assertEqual(strip_xslt_prefix("plain_doc.xml"), "plain_doc.xml")
+        cleaned = extract_clean_text(
+            b"<html><script>alert(1)</script><p>Hello&nbsp;World</p></html>",
+            ticker="V",
+            form="10-K",
+            filing_date="2025-11-01",
+            report_date="2025-09-30",
+            accession_number="0001-25-0001",
+            source_url="https://sec.gov/test",
+        )
+        self.assertIn("Hello World", cleaned)
+        self.assertNotIn("alert(1)", cleaned)
+
+    # --- 边界与异常场景测试 ---
+
+    def test_unknown_ticker_fails_loudly_and_records_failed_run(self) -> None:
+        fake = _FakeSecClient()
+        with self.assertRaises(SecIngestError):
+            ingest_ticker(self.config, "ZZZZZZ", client=fake)
+
+        conn = get_db_connection(self.config)
+        try:
+            row = conn.execute(
+                "SELECT status, message FROM pipeline_runs WHERE ticker = 'ZZZZZZ'"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row["status"], "failed")
+        self.assertIn("ZZZZZZ", row["message"])
+
+    def test_single_document_404_records_partial_and_manifest_error(self) -> None:
+        bad_url = "https://www.sec.gov/Archives/edgar/data/723125/000072312526000020/mu-8k.htm"
+        fake = _FakeSecClient(fail_urls={bad_url})
+        res = ingest_ticker(
+            self.config,
+            "MU",
+            form_limits={"10-K": 1, "10-Q": 0, "DEF 14A": 0, "8-K": 1, "4": 0},
+            client=fake,
+        )
+        self.assertEqual(res["status"], "partial")
+        self.assertEqual(res["error_count"], 1)
+
+        manifest = load_manifest(self.config, "MU")
+        err_items = [a for a in manifest["artifacts"] if a["status"] == "error"]
+        self.assertEqual(len(err_items), 1)
+        self.assertIn("404", err_items[0]["error_message"])
+
+    def test_missing_sec_user_agent_fails_loudly(self) -> None:
+        bad_env = self.tmp_dir / ".env.no_ua"
+        bad_env.write_text("SEC_USER_AGENT=USValueResearchDB your_email@example.com\n", encoding="utf-8")
+        bad_cfg = load_config(project_root=self.tmp_dir, env_file=bad_env)
+        with self.assertRaises(ConfigError):
+            ingest_ticker(bad_cfg, "MU")
+
+    def test_client_retries_429_and_decompresses_gzip(self) -> None:
+        client = SecClient("RetryTest retry@example.com", min_interval_sec=0.0, max_retries=2, backoff_base_sec=0.01)
+        gzipped = gzip.compress(b'{"ok": true}')
+
+        class _FakeResp:
+            headers = {"Content-Encoding": "gzip"}
+
+            def read(self) -> bytes:
+                return gzipped
+
+            def __enter__(self) -> _FakeResp:
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+        err_429 = urllib.error.HTTPError(
+            "https://data.sec.gov/test", 429, "Too Many Requests", {}, io.BytesIO(b"rate limit")
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=[err_429, _FakeResp()]) as mocked:
+            data = client.fetch_json("https://data.sec.gov/test")
+            self.assertEqual(data, {"ok": True})
+            self.assertEqual(mocked.call_count, 2)
+
+    def test_foreign_private_issuer_20f_and_6k_with_ex99_1(self) -> None:
+        fake = _FakeSecClient()
+        res = ingest_ticker(self.config, "CHKP", client=fake)
+        self.assertEqual(res["status"], "success")
+        # submissions + companyfacts + 20-F + 6-K + 6-K EX-99.1 = 5
+        self.assertEqual(res["downloaded"], 5)
+        f20_path = self.config.raw_vault_dir / "CHKP" / "sec" / "20-F" / "2026-03-17_0001015922-26-000010.txt"
+        self.assertTrue(f20_path.is_file())
+        self.assertIn("Infinity platform", f20_path.read_text(encoding="utf-8"))
+        manifest = load_manifest(self.config, "CHKP")
+        doc_types = {a["doc_type"] for a in manifest["artifacts"]}
+        self.assertIn("sec_10k", doc_types)
+        self.assertIn("sec_8k", doc_types)
+
+
+if __name__ == "__main__":
+    unittest.main()

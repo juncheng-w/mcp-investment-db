@@ -1,0 +1,111 @@
+# 美股价值投资与周期研究数据库（US Value & Cycle Research DB Harness）
+
+[English](README.md) | **简体中文**
+
+一个**零第三方 Python 依赖**（全量 8 模块纯 Python 3.12+ 标准库实现）的美股基本面与周期研究数据库，内置远程/本地 **MCP（Model Context Protocol）Server**。
+
+本系统不是“一次性问答报告生成器”，而是可随时间复利沉淀的本地私有投研资产库：**确定性代码**负责采集 SEC EDGAR 一手财报/XBRL/Form 4、拉取 10 年历史行情与全量算账；**盲审 AI** 在严格引文门禁约束下抽取定性档案与红队证伪清单；通过 **Streamable HTTP + 内置单人 OAuth 2.1** 或本地 **`stdio`** 对接外部战略 AI。
+
+> **免责声明**：本项目仅作为个人投资研究与数据工程的开源工具，**不构成任何投资建议、买卖推荐或目标价指引**。
+
+---
+
+## 核心特性
+
+- **零第三方依赖**：全部 8 个模块严格基于 Python 3.12+ 标准库（`sqlite3`、`urllib`、`http.server`、`xml.etree`、`smtplib`、`unittest`），无需 `pip install`、无需 Docker，空闲常驻内存仅约 **35 MB**，适合低内存云服务器长期托管。
+- **四层防幻觉 / 防确认偏误隔离架构（`ADR-011`）**：
+  - **L0 确定性内核**（`core_store` / `sec_ingestor` / `market_ingestor` / `metrics_engine`）：纯代码采集、XBRL 与 Form 4 解析、双口径 FCF（含/扣 SBC）、ROIC、历史周期估值分位与增量 Diff，**零 LLM 调用**。
+  - **L1 库内盲审 AI**（`qualitative_curator` / `delta_monitor`）：只读原始底稿与硬指标库，**严禁读取人类主观笔记 `04_owner_notes/`**，避免迎合确认偏误。
+  - **L2 人类驾驶舱与 MCP 网关**（`04_owner_notes/`、`evidence_links.json`、`mcp_server`）：宏观/行业 Theme/个股三层笔记架构，强制走 **`propose -> 人类确认 -> commit`** 两段式提交与 `_history/` 自动快照回滚。
+  - **L3 外部战略 AI**：经由 `/mcp`（HTTPS + OAuth 2.1）或本地 `stdio` 接入，秒查 0 Token 确定性档案并异步派发单并发后台任务。
+- **原文溯源门禁（Verbatim Citation Gate）**：AI 抽取的所有商业模式、周期口径与管理层承诺必须通过 Schema 校验及原文锚点存在性核验，杜绝编造引用。
+- **底层全量算账 + 上层原型路由（Archetype）**：底层统一并行计算多口径财务与估值指标，上层按公司原型（`compounder`、`cyclical`、`transition_capex`、`deep_value`）路由横评矩阵与红队证伪清单。
+- **内置 MCP Server（17 项工具）**：覆盖 0 Token 只读档案查询、原文全文检索、动态跟踪四关漏斗、三层驾驶舱两段式提交、API 费用账本与单并发防重任务队列（支持 SSE 流式保活与可选 SMTP 邮件进度/费用通知）。
+
+---
+
+## 8 大核心模块
+
+| 顺序 | 模块 | 路径 | 职责概要 |
+| :- | :--- | :--- | :--- |
+| 1 | `core_store` | `modules/core_store/` | 四层目录初始化、`.env` 加载、SQLite 建表、Manifest 读写与日志工具 |
+| 2 | `sec_ingestor` | `modules/sec_ingestor/` | SEC EDGAR `submissions`、`companyfacts`（10–15 年 XBRL）、`10-K/20-F/10-Q/8-K/6-K/DEF 14A`、`Form 4` 采集 |
+| 3 | `market_ingestor` | `modules/market_ingestor/` | 10 年日线行情拉取（内置 429 自动回退 `curl --http2`）与手工电话会底稿登记 |
+| 4 | `metrics_engine` | `modules/metrics_engine/` | 纯确定性财务指标、双口径 FCF、历史分位与内部人交易计算及 CSV 导出 |
+| 5 | `qualitative_curator` | `modules/qualitative_curator/` | 分层 LLM 抽取（`extractor`/`auditor`/`repair`）+ 原文出处门禁校验 |
+| 6 | `briefing_engine` | `modules/briefing_engine/` | 《研究委托单》执行、横评矩阵、Map-Reduce 断点续跑简报、双链证据网与 Obsidian 同步 |
+| 7 | `delta_monitor` | `modules/delta_monitor/` | 持有期增量 Diff、Yahoo RSS + 事件收件箱四关漏斗、优先级门控复核与 Theme 反链传导 |
+| 8 | `mcp_server` | `modules/mcp_server/` | 零依赖 Streamable HTTP (`/mcp`) + OAuth 2.1 & `stdio` MCP 网关（17 项工具） |
+
+---
+
+## 快速开始
+
+### 1. 环境准备
+- **Python 3.12+**（已在 Python 3.13 验证通过），零第三方包依赖
+- 复制环境变量模板并填入真实配置：
+  ```bash
+  cp .env.example .env
+  ```
+  - 仅跑 L0 确定性采集与算账，只需配置 `SEC_USER_AGENT`（格式：`YourAppName your_email@example.com`）。
+  - 启用 L1/L2 定性抽取与简报生成时，按需配置 `DEEPSEEK_API_KEY` / `GOOGLE_API_KEY` 及模型分层路由。
+
+### 2. 初始化并跑通 L0 确定性流水线
+```bash
+# 1. 初始化四层目录与 SQLite 数据库
+python3 -m modules.core_store init
+
+# 2. 采集 SEC EDGAR 财报底稿、XBRL 与 Form 4（以黄金样本 V / MU / ORCL 为例）
+python3 -m modules.sec_ingestor fetch V MU ORCL
+
+# 3. 采集 10 年历史日线行情
+python3 -m modules.market_ingestor fetch V MU ORCL
+
+# 4. 纯确定性计算全量财务与周期估值分位并导出 CSV
+python3 -m modules.metrics_engine compute V MU ORCL
+
+# 5. 查看库状态
+python3 -m modules.core_store status
+```
+
+### 3. 启动 MCP Server
+```bash
+# 生成随机 MCP 密钥与 OAuth 客户端凭据（写入 .env 第 7 节）
+python3 -m modules.mcp_server init-auth
+
+# 远程 Streamable HTTP 模式（默认监听 127.0.0.1:28080）
+python3 -m modules.mcp_server serve --host 127.0.0.1 --port 28080
+
+# 或本地 stdio 模式（供本机 IDE / CLI 客户端直接挂载）
+python3 -m modules.mcp_server stdio
+```
+低内存云服务器 + Cloudflare Tunnel 部署模板详见 [`deploy/DEPLOY_CLOUD_CN.md`](deploy/DEPLOY_CLOUD_CN.md)。
+
+---
+
+## 运行全量离线单元测试
+
+```bash
+for m in core_store sec_ingestor market_ingestor metrics_engine qualitative_curator briefing_engine delta_monitor mcp_server; do
+  echo "=== Testing $m ==="
+  python3 -m unittest discover -s "modules/$m/tests" || exit 1
+done
+```
+
+---
+
+## 核心文档导航
+
+1. [`STANDARDS.md`](STANDARDS.md) — 多 Agent 模块化工程宪法
+2. [`SPEC.md`](SPEC.md) — 业务规格、原型分类与非目标边界
+3. [`ARCHITECTURE.md`](ARCHITECTURE.md) — 模块拆分、数据流向与锁区状态表
+4. [`DECISIONS.md`](DECISIONS.md) — 架构决策账本（`ADR-001` ~ `ADR-017`）
+5. [`contracts/README.md`](contracts/README.md) — 跨模块 JSON Schema、SQL DDL 与原型定义
+6. [`CONTRIBUTING.md`](CONTRIBUTING.md) — 贡献规范与测试要求
+7. [`SECURITY.md`](SECURITY.md) — 安全规范与漏洞反馈
+
+---
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。

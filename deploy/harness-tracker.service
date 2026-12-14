@@ -1,0 +1,25 @@
+[Unit]
+Description=US Equity Research Harness Daily Dynamic Tracker (Serial, Low-Memory)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/harness
+EnvironmentFile=/opt/harness/.env
+
+# 每日盘后串行巡检全部已建档标的：
+# 增量刷新 SEC 公告/Form 4 + 行情 + Yahoo 个股 RSS -> 0 Token 滤噪与 Diff -> flash-lite 批量撞针 -> 仅 core/击球区受挑战标的升级高阶复核
+ExecStart=/usr/bin/python3 -m modules.delta_monitor track --with-sec
+
+# === 低内存共享主机内存与调度护栏（比 MCP 更保守，严防干扰同机其他服务） ===
+MemoryLow=32M
+MemoryHigh=256M
+MemoryMax=384M
+OOMScoreAdjust=400
+Nice=15
+CPUQuota=100%
+
+StandardOutput=journal
+StandardError=journal

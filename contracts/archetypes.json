@@ -1,0 +1,111 @@
+{
+  "schema_version": "1.0.0",
+  "description": "美股价值与周期研究原型（Archetypes）配置，用于路由指标展示权重、定性抽取重点与红队证伪框架。",
+  "archetypes": {
+    "compounder": {
+      "label_zh": "高质量复利 / 轻资产收租",
+      "golden_samples": ["V"],
+      "preferred_fcf_metric": "fcf_ex_sbc",
+      "primary_metrics": [
+        "roic",
+        "fcf_yield_ex_sbc",
+        "fcf_yield_ex_sbc_hist_percentile",
+        "gross_margin",
+        "operating_margin",
+        "sbc_to_revenue",
+        "net_buyback_yield",
+        "net_debt_to_ebitda"
+      ],
+      "deemphasized_metrics": ["pb", "dio", "capex_to_dep"],
+      "qualitative_focus": [
+        "网络效应/定价权/客户转换成本变化",
+        "费率或Take-Rate是否承压",
+        "SBC真实稀释与回购是否被股权激励抵消",
+        "管理层并购纪律与资本配置效率（DEF 14A 激励挂钩）"
+      ],
+      "red_team_themes": [
+        "监管反垄断或强制降费风险",
+        "新型技术轨道或替代网络对护城河的渐进侵蚀",
+        "高估值下增速小幅放缓引发的估值双杀"
+      ]
+    },
+    "cyclical": {
+      "label_zh": "重资产 / 库存与产能周期",
+      "golden_samples": ["MU"],
+      "preferred_fcf_metric": "fcf_standard",
+      "primary_metrics": [
+        "pb",
+        "pb_hist_percentile",
+        "ev_sales",
+        "ev_sales_hist_percentile",
+        "gross_margin",
+        "dio",
+        "capex_to_dep",
+        "net_debt_to_ebitda",
+        "cash_and_st_inv"
+      ],
+      "deemphasized_metrics": ["pe_ttm"],
+      "qualitative_focus": [
+        "管理层对行业供需、产品价格与渠道库存的口径变化（Delta）",
+        "本厂与主要竞争对手的 CapEx 削减/扩产纪律及产能利用率",
+        "周期底部的流动性安全垫与熬过寒冬的能力"
+      ],
+      "red_team_themes": [
+        "假性复苏：下游补库而非真实终端需求改善",
+        "行业集体逆周期扩产导致供给出清失败",
+        "高固定成本在价格二次探底时引发流动性或债务危机"
+      ]
+    },
+    "transition_capex": {
+      "label_zh": "重资本开支转型 / 杠杆扩张",
+      "golden_samples": ["ORCL"],
+      "preferred_fcf_metric": "fcf_ex_sbc",
+      "primary_metrics": [
+        "ocf_to_capex",
+        "capex_to_dep",
+        "rpo_backlog",
+        "roic",
+        "net_debt_to_ebitda",
+        "interest_coverage",
+        "ev_ebitda",
+        "sbc_to_revenue"
+      ],
+      "deemphasized_metrics": ["fcf_yield_standard"],
+      "qualitative_focus": [
+        "巨额 CapEx 对应的积压订单（RPO）规模、锁定期与真实利润率",
+        "传统现金牛业务的造血稳定性是否足以支撑新业务烧钱",
+        "债务到期分布、再融资利率压力与信用评级底线"
+      ],
+      "red_team_themes": [
+        "盲目资本开支竞赛导致未来折旧井喷但回报率（ROIC）低于资金成本",
+        "大客户需求集中或违约风险",
+        "高杠杆叠加现金流转负压缩回购与分红甚至引发再融资压力"
+      ]
+    },
+    "deep_value": {
+      "label_zh": "困境反转 / 资产折价",
+      "golden_samples": [],
+      "preferred_fcf_metric": "fcf_standard",
+      "primary_metrics": [
+        "pb",
+        "tangible_book_value",
+        "ev_ebit",
+        "fcf_yield_standard",
+        "net_debt_to_ebitda",
+        "interest_coverage",
+        "cash_and_st_inv"
+      ],
+      "deemphasized_metrics": ["ev_sales"],
+      "qualitative_focus": [
+        "核心困境属于暂时周期逆风还是永久商业模式衰落",
+        "非核心资产剥离、降本增效或重组时间表与兑现度",
+        "内部人（Form 4）是否真金白银在低位增持"
+      ],
+      "red_team_themes": [
+        "典型价值陷阱：主业结构性萎缩且账面资产存在大幅减值风险",
+        "管理层拒绝止血或继续向沉没业务投钱",
+        "债务契约违约或低位增发严重稀释老股东"
+      ]
+    }
+  }
+}

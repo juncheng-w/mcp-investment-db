@@ -1,0 +1,447 @@
+"""qualitative_curator 单元测试：覆盖入库门禁反幻觉拦截、纠错重试、Append-Only 保护与章节切片。"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from modules.core_store import (
+    get_db_connection,
+    init_workspace,
+    load_config,
+    record_artifact,
+    seed_golden_samples,
+)
+from modules.qualitative_curator import (
+    LlmClient,
+    LlmResponse,
+    ValidationGateError,
+    curate_ticker,
+)
+from modules.qualitative_curator.llm_client import extract_json_object
+from modules.qualitative_curator.slicer import slice_filing_text
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _make_valid_knowledge(
+    ticker: str, archetype: str, source_doc: str, period: str, end_date: str, quote: str
+) -> dict:
+    cit = {
+        "source_doc": source_doc,
+        "period": period,
+        "location": "Item 7 MD&A",
+        "quote_snippet": quote,
+    }
+    return {
+        "schema_version": "1.0.0",
+        "ticker": ticker,
+        "archetype": archetype,
+        "updated_at": "2026-12-11T00:00:00Z",
+        "profile": {
+            "business_model": "存储芯片制造与销售（DRAM 与 NAND）",
+            "revenue_drivers": ["HBM 高带宽内存放量", "数据中心 DRAM 涨价"],
+            "moat_sources": ["先进制程良率", "规模成本优势"],
+            "moat_erosion_signs": ["竞争对手扩产节奏"],
+            "capital_allocation_incentives": "高管年度激励挂钩自由现金流与营收增长",
+            "citations": [cit],
+        },
+        "cycle_timeline": [
+            {
+                "fiscal_period": period,
+                "period_end_date": end_date,
+                "demand_tone": "AI 服务器需求强劲",
+                "pricing_power_tone": "DRAM 合约价环比上行",
+                "inventory_or_capacity_note": "客户库存恢复正常，产能满载",
+                "capex_guidance_note": "资本开支聚焦 HBM 与先进节点",
+                "capital_return_note": "优先降杠杆与维持股息",
+                "delta_vs_prior_quarter": "相比上季从去库转向供不应求",
+                "citations": [cit],
+            }
+        ],
+        "promise_tracker": [
+            {
+                "made_in_period": "FY2025",
+                "commitment": "严控传统节点晶圆扩产",
+                "target_window": "FY2026",
+                "status": "kept",
+                "verification_note": "年报显示资本开支集中在 HBM",
+                "citations": [cit],
+            }
+        ],
+        "red_team": {
+            "top_failure_paths": [
+                {
+                    "scenario": "云厂 AI CapEx 见顶回落",
+                    "mechanism": "HBM 需求骤降触发行业供给过剩与毛利塌方",
+                    "early_warning_signal": "超大规模云厂下调年度资本开支指引",
+                },
+                {
+                    "scenario": "同行逆周期激进扩产",
+                    "mechanism": "供给出清被破坏导致存储价格二次探底",
+                    "early_warning_signal": "行业 CapEx/折旧持续超过 3x 且 DIO 连续两季上升",
+                },
+            ],
+            "kill_criteria": [
+                {
+                    "metric_or_event": "存货周转天数 DIO",
+                    "threshold": "连续 2 个季度环比上升且超过 150 天",
+                    "rationale": "意味着下游需求转弱且库存再度积压",
+                },
+                {
+                    "metric_or_event": "单季毛利率",
+                    "threshold": "较周期高点回落超过 10 个百分点",
+                    "rationale": "定价权瓦解，周期已越过拐点向下",
+                },
+            ],
+            "citations": [cit],
+        },
+    }
+
+
+def _make_facts_payload(
+    ticker: str, archetype: str, source_doc: str, period: str, end_date: str, quote: str
+) -> dict:
+    full = _make_valid_knowledge(ticker, archetype, source_doc, period, end_date, quote)
+    return {
+        "schema_version": full["schema_version"],
+        "ticker": full["ticker"],
+        "archetype": full["archetype"],
+        "updated_at": full["updated_at"],
+        "profile": full["profile"],
+        "cycle_timeline": full["cycle_timeline"],
+        "promise_tracker": full["promise_tracker"],
+    }
+
+
+def _make_red_team_payload(source_doc: str, period: str, quote: str) -> dict:
+    full = _make_valid_knowledge("MU", "cyclical", source_doc, period, "2026-09-03", quote)
+    return {"red_team": full["red_team"]}
+
+
+class _FakeLlmClient(LlmClient):
+    """按预设回复序列返回的可控 LLM 替身（记录每次调用层级与 user_prompt）。"""
+
+    def __init__(self, config, responses: list[dict]) -> None:
+        super().__init__(config, max_retries=0)
+        self._responses = list(responses)
+        self.calls: list[str] = []
+        self.prompts: list[str] = []
+
+    def chat_json(self, tier: str, system_prompt: str, user_prompt: str, *, max_tokens: int = 8192):
+        self.calls.append(tier)
+        self.prompts.append(user_prompt)
+        payload = self._responses.pop(0)
+        resp = LlmResponse(
+            tier=tier,
+            provider="mock",
+            model=f"mock-{tier}",
+            content=json.dumps(payload),
+            prompt_tokens=1000 if tier == "extractor" else 300,
+            completion_tokens=400 if tier == "extractor" else 150,
+        )
+        return payload, resp
+
+
+class QualitativeCuratorTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp_dir = Path(tempfile.mkdtemp(prefix="harness_curator_test_"))
+        shutil.copytree(REPO_ROOT / "contracts", self.tmp_dir / "contracts")
+        self._env_patch = mock.patch.dict(os.environ, {}, clear=True)
+        self._env_patch.start()
+        self.config = load_config(project_root=self.tmp_dir)
+        init_workspace(self.config)
+        seed_golden_samples(self.config)
+
+        # 在 Raw Vault 中写入一份真实可查证的模拟 10-K
+        self.doc_rel = "sec/10-K/2026-10-09_test.txt"
+        self.real_quote = "Data center HBM demand accelerated while wafer starts remained disciplined."
+        doc_path = self.config.raw_vault_dir / "MU" / self.doc_rel
+        doc_path.parent.mkdir(parents=True, exist_ok=True)
+        doc_path.write_text(
+            "=== SEC FILING METADATA ===\nTicker: MU\n===========================\n"
+            "Item 1. Business\nMicron manufactures DRAM and NAND.\n"
+            f"Item 7. Management's Discussion and Analysis\n{self.real_quote}\n",
+            encoding="utf-8",
+        )
+        record_artifact(
+            self.config,
+            "MU",
+            {
+                "artifact_id": "sec_10k_2026",
+                "source": "sec_edgar",
+                "doc_type": "sec_10k",
+                "period_end_date": "2026-09-03",
+                "filing_date": "2026-10-09",
+                "relative_path": self.doc_rel,
+                "status": "ok",
+            },
+        )
+
+    def tearDown(self) -> None:
+        self._env_patch.stop()
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    # --- 1. 正常入库（extractor + auditor 拆步）与 Append-Only 历史保护 ---
+
+    def test_curate_passes_gate_and_preserves_append_only_timeline(self) -> None:
+        f1 = _make_facts_payload("MU", "cyclical", self.doc_rel, "FY2026Q3", "2026-05-28", self.real_quote)
+        rt1 = _make_red_team_payload(self.doc_rel, "FY2026Q3", self.real_quote)
+        f2 = _make_facts_payload("MU", "cyclical", self.doc_rel, "FY2026Q4", "2026-09-03", self.real_quote)
+        rt2 = _make_red_team_payload(self.doc_rel, "FY2026Q4", self.real_quote)
+
+        fake1 = _FakeLlmClient(self.config, [f1, rt1])
+        r1 = curate_ticker(self.config, "MU", llm_client=fake1, enable_fast_triage=False)
+        self.assertEqual(r1["status"], "success")
+        self.assertEqual(fake1.calls, ["extractor", "auditor"])
+        self.assertEqual(r1["timeline_entries"], 1)
+        self.assertGreaterEqual(r1["verified_citations_count"], 4)
+        self.assertTrue(Path(r1["knowledge_md_path"]).is_file())
+        self.assertEqual(r1["extracted_by_model"], "mock:mock-extractor")
+        self.assertEqual(r1["audited_by_model"], "mock:mock-auditor")
+        self.assertEqual(r1["llm_usage"]["total_calls"], 2)
+        self.assertIn("extractor", r1["llm_usage"]["by_tier"])
+        self.assertIn("auditor", r1["llm_usage"]["by_tier"])
+
+        # 二次入库新财季 Q4，必须保留已有 Q3 历史记录
+        fake2 = _FakeLlmClient(self.config, [f2, rt2])
+        r2 = curate_ticker(self.config, "MU", llm_client=fake2, enable_fast_triage=False)
+        self.assertEqual(r2["timeline_entries"], 2)
+        saved = json.loads(Path(r2["knowledge_json_path"]).read_text(encoding="utf-8"))
+        periods = [e["fiscal_period"] for e in saved["cycle_timeline"]]
+        self.assertEqual(periods, ["FY2026Q3", "FY2026Q4"])
+        self.assertEqual(saved["curation_meta"]["extracted_by_model"], "mock:mock-extractor")
+        self.assertEqual(saved["curation_meta"]["audited_by_model"], "mock:mock-auditor")
+
+    # --- 2. 门禁拦截幻觉引文并自动触发 1 次轻量局部修正（走 repair 层而非重跑高阶模型） ---
+
+    def test_gate_repairs_bad_quote_on_retry(self) -> None:
+        good_facts = _make_facts_payload(
+            "MU", "cyclical", self.doc_rel, "FY2026Q4", "2026-09-03", self.real_quote
+        )
+        bad_rt = _make_red_team_payload(
+            self.doc_rel,
+            "FY2026Q4",
+            "This sentence was completely hallucinated by the model and never appeared.",
+        )
+        fixed_rt_patch = _make_red_team_payload(self.doc_rel, "FY2026Q4", self.real_quote)
+
+        fake = _FakeLlmClient(self.config, [good_facts, bad_rt, fixed_rt_patch])
+        res = curate_ticker(self.config, "MU", llm_client=fake, enable_fast_triage=False)
+        self.assertTrue(res["repair_attempted"])
+        self.assertEqual(fake.calls, ["extractor", "auditor", "repair"])
+        self.assertEqual(res["repaired_by_model"], "mock:mock-repair")
+        # 确认局部修复 Prompt 只请求修 red_team，未把通过校验的 profile/cycle_timeline 整包重修
+        self.assertIn('["red_team"]', fake.prompts[2])
+
+    # --- 3. 持续不合规时，门禁坚决拒绝写入 Layer 3 并记录 failed ---
+
+    def test_persistent_hallucination_blocked_from_writing_to_disk(self) -> None:
+        good_facts = _make_facts_payload(
+            "MU", "cyclical", self.doc_rel, "FY2026Q4", "2026-09-03", self.real_quote
+        )
+        bad_rt = _make_red_team_payload(
+            self.doc_rel,
+            "FY2026Q4",
+            "Fabricated quote that does not exist anywhere in the filing.",
+        )
+        fake = _FakeLlmClient(self.config, [good_facts, bad_rt, bad_rt])
+        with self.assertRaises(ValidationGateError):
+            curate_ticker(self.config, "MU", llm_client=fake, enable_fast_triage=False)
+        self.assertEqual(fake.calls, ["extractor", "auditor", "repair"])
+
+        # 确认磁盘上绝没有被写入脏数据
+        self.assertFalse((self.config.curated_kb_dir / "MU" / "knowledge.json").exists())
+
+        conn = get_db_connection(self.config)
+        try:
+            row = conn.execute(
+                "SELECT status FROM pipeline_runs WHERE module_name='qualitative_curator' AND ticker='MU'"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertEqual(row["status"], "failed")
+
+    # --- 4. 工具函数：代码围栏剥离与章节目录跳过 ---
+
+    def test_extract_json_and_slicer_skips_toc(self) -> None:
+        parsed = extract_json_object('```json\n{"ok": 1}\n```')
+        self.assertEqual(parsed, {"ok": 1})
+
+        fake_10k = (
+            "Table of Contents\nItem 7. Management's Discussion and Analysis ... 42\n"
+            + ("filler " * 600)
+            + "\nItem 7. Management's Discussion and Analysis\nReal MD&A discussion content here.\n"
+            + ("padding " * 4000)
+            + "\nNote 15. Under our CHIPS Act direct funding agreements, share repurchase restrictions apply until Dec 9, 2026.\n"
+            + ("morepadding " * 1000)
+            + "\nNote 22. Geographic Information: Long-lived assets in Taiwan were $27,613 million out of $64,031 million.\n"
+        )
+        sliced = slice_filing_text("sec_10k", fake_10k)
+        self.assertIn("Real MD&A discussion content here.", sliced)
+        self.assertIn("CHIPS Act direct funding agreements", sliced)
+        self.assertIn("Taiwan were $27,613 million", sliced)
+
+    def test_dead_local_proxy_auto_fallback_and_no_proxy_bypass(self) -> None:
+        import os
+        import socket
+        import urllib.error
+        import urllib.request
+        from unittest import mock
+
+        from modules.qualitative_curator.llm_client import (
+            _configured_proxy_for_url,
+            urlopen_with_proxy_fallback,
+        )
+
+        # 找一个确定未监听的本机高端口模拟个人电脑 VPN 离线
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", 0))
+        dead_port = sock.getsockname()[1]
+        sock.close()
+
+        class _FakeResp:
+            def __enter__(self) -> "_FakeResp":
+                return self
+
+            def __exit__(self, *args: Any) -> None:
+                return None
+
+            def read(self) -> bytes:
+                return b'{"ok":true}'
+
+        class _FakeOpener:
+            def __init__(self) -> None:
+                self.seen_hosts: list[str | None] = []
+
+            def open(self, req: Any, timeout: float = 10.0) -> _FakeResp:
+                self.seen_hosts.append(req.host)
+                return _FakeResp()
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                "HTTPS_PROXY": f"http://127.0.0.1:{dead_port}",
+                "NO_PROXY": "127.0.0.1,localhost,.sec.gov,api.deepseek.com",
+            },
+            clear=False,
+        ):
+            self.assertIsNone(_configured_proxy_for_url("https://api.deepseek.com/chat/completions"))
+            self.assertIsNone(_configured_proxy_for_url("https://data.sec.gov/submissions/CIK0001.json"))
+            self.assertEqual(
+                _configured_proxy_for_url("https://query1.finance.yahoo.com/rss"),
+                ("127.0.0.1", dead_port),
+            )
+
+            req = urllib.request.Request("https://feeds.finance.yahoo.com/rss/2.0/headline?s=GOOGL")
+            # 模拟 urllib.ProxyHandler 在首次失败前把 req.host 原地篡改为代理地址的真实行为
+            def _fail_and_mutate(r: urllib.request.Request, timeout: float = 5.0) -> Any:
+                r.set_proxy(f"127.0.0.1:{dead_port}", "https")
+                raise urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+
+            fake_opener = _FakeOpener()
+            with (
+                mock.patch("urllib.request.urlopen", side_effect=_fail_and_mutate),
+                mock.patch("urllib.request.build_opener", return_value=fake_opener) as mocked_opener,
+            ):
+                with urlopen_with_proxy_fallback(req, timeout=5.0) as resp:
+                    self.assertEqual(resp.read(), b'{"ok":true}')
+                self.assertEqual(mocked_opener.call_count, 1)
+                # 降级直连请求必须是未被代理地址污染的新 Request
+                self.assertEqual(fake_opener.seen_hosts, ["feeds.finance.yahoo.com"])
+
+    def test_sse_streaming_parsing_usage_and_smart_timeout_retry(self) -> None:
+        import io
+        from unittest import mock
+
+        from modules.core_store import LlmEndpoint
+        from modules.qualitative_curator.llm_client import (
+            LlmClient,
+            LlmClientError,
+            observe_llm_stream_progress,
+        )
+
+        sse_lines = [
+            b': keep-alive\n',
+            b'data: {"choices":[{"delta":{"reasoning_content":"thinking..."}}]}\n',
+            b'data: {"choices":[{"delta":{"content":"{\\"answer\\":"}}]}\n',
+            b'data: {"choices":[{"delta":{"content":" 42}"},"finish_reason":"stop"}]}\n',
+            b'data: {"choices":[],"usage":{"prompt_tokens":1200,"completion_tokens":300,"prompt_cache_hit_tokens":400}}\n',
+            b'data: [DONE]\n',
+        ]
+
+        class _FakeSseResp:
+            headers = {"Content-Type": "text/event-stream; charset=utf-8"}
+
+            def __init__(self, lines: list[bytes]) -> None:
+                self._buf = io.BytesIO(b"".join(lines))
+
+            def __enter__(self) -> "_FakeSseResp":
+                return self
+
+            def __exit__(self, *args: Any) -> None:
+                return None
+
+            def readline(self) -> bytes:
+                return self._buf.readline()
+
+        ep = LlmEndpoint(
+            tier="reasoner",
+            provider="google",
+            model="gemini-4-neon",
+            api_key="test_secret_key",
+            base_url="https://example.invalid/v1",
+        )
+        client = LlmClient(
+            self.config,
+            timeout_sec=30.0,
+            max_retries=3,
+            max_timeout_retries=1,
+            backoff_base_sec=0.01,
+            stream_by_default=True,
+        )
+        progress_events: list[dict[str, Any]] = []
+        with (
+            mock.patch.object(type(self.config), "resolve_llm_tier", return_value=ep),
+            mock.patch(
+                "modules.qualitative_curator.llm_client.urlopen_with_proxy_fallback",
+                return_value=_FakeSseResp(sse_lines),
+            ),
+            observe_llm_stream_progress(progress_events.append),
+        ):
+            parsed, resp = client.chat_json("reasoner", "sys", "user", max_tokens=2048)
+
+        self.assertEqual(parsed, {"answer": 42})
+        self.assertEqual(resp.prompt_tokens, 1200)
+        self.assertEqual(resp.cached_tokens, 400)
+        self.assertEqual(resp.completion_tokens, 300)
+        self.assertGreaterEqual(len(progress_events), 1)
+        self.assertGreater(progress_events[0]["reasoning_chars"], 0)
+
+        # 验证读超时最多只重试 max_timeout_retries=1 次（总共调用 2 次，而非 max_retries+1=4 次）
+        call_count = 0
+
+        def _always_timeout(*args: Any, **kwargs: Any) -> Any:
+            nonlocal call_count
+            call_count += 1
+            raise TimeoutError("The read operation timed out")
+
+        with (
+            mock.patch.object(type(self.config), "resolve_llm_tier", return_value=ep),
+            mock.patch(
+                "modules.qualitative_curator.llm_client.urlopen_with_proxy_fallback",
+                side_effect=_always_timeout,
+            ),
+        ):
+            with self.assertRaises(LlmClientError):
+                client.chat("reasoner", "sys", "user")
+        self.assertEqual(call_count, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

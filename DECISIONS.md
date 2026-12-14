@@ -1,0 +1,161 @@
+# 关键决策记录（DECISIONS.md）
+
+> **文档定位**：记录本项目已敲定的关键架构与业务口径决策（ADR）。任何后续开发 Agent 必须遵守已生效（`Accepted`）的决策，不得私自推翻或绕过。
+
+---
+
+## ADR-001：定位为“AI 维护的私有投研数据库”，而非一次性问答 Harness
+- **日期**：2026-12-10
+- **状态**：Accepted
+- **决策内容**：系统以持久化、可跨时间对比的本地数据库为核心状态，AI 负责增量结构化抽取与按需简报生成，而不是每次从零搜索生成一次性报告。
+- **原因**：价值投资与产业周期判断依赖跨季度/跨周期的时间序列对比（管理层口径转向、资本开支变化、承诺兑现追踪），数据库形态能实现研究资产的时间复利。
+
+## ADR-002：数据四层分仓与严格写入权限隔离
+- **日期**：2026-12-10
+- **状态**：Accepted
+- **决策内容**：
+  1. `Raw Vault`（原始底稿）：仅采集脚本追加，AI 只读；
+  2. `Metrics DB`（硬指标表）：仅确定性 Python 代码计算写入，AI 严禁碰数字计算或写表；
+  3. `Curated Knowledge`（定性知识库）：AI 按固定 Schema 增量追加，必须带原文出处锚点并通过入库校验门禁；
+  4. `Owner Notes`（人类判断区）：仅人类读写，AI 只读。
+- **原因**：杜绝 AI 幻觉污染数据库形成“脏数据复利”，同时保护人类独立判断不被 AI 叙事覆盖。
+
+## ADR-003：极简本地技术栈（Python + SQLite + Markdown/CSV）
+- **日期**：2026-12-10
+- **状态**：Accepted
+- **决策内容**：V1 全部采用本地 Python 脚本、SQLite 数据库与纯文本 Markdown/CSV，不引入网页前端、微服务、Docker 或复杂 Agent 编排框架。
+- **原因**：降低非技术背景 Owner 的管理、审计与维护成本，保证所有中间结果肉眼可读、随时可用 Excel 或文本编辑器核对。
+
+## ADR-004：FMP + SEC EDGAR 双数据源分工策略
+- **日期**：2026-12-11
+- **状态**：Accepted
+- **决策内容**：采用 Financial Modeling Prep (FMP) API 作为标准化历史财务报表、估值行情、内部人交易及 Earnings Call Transcripts（电话会纪要）的主力数据源；同时保留 SEC EDGAR 官方接口采集原始 `10-K`/`10-Q`/`8-K`/`DEF 14A`/`Form 4` 作为法律底稿与交叉审计源。
+- **原因**：FMP 显著降低 XBRL 异构科目清洗与电话会文本获取的工程复杂度，而 SEC EDGAR 保障一手法律披露完整与不可篡改审计底稿。
+
+## ADR-005：底层全量指标存储 + 上层 Archetype（公司研究原型）路由
+- **日期**：2026-12-11
+- **状态**：Accepted
+- **决策内容**：
+  1. `Metrics DB` 不做风格取舍，并行计算并存储双口径自由现金流（标准 FCF 与扣 SBC 真实 FCF）及全套价值、杠杆与周期指标；
+  2. 分析层与定性抽取层按公司 `Archetype`（`compounder` / `cyclical` / `transition_capex` / `deep_value`）路由专属指标权重、分析焦点与红队证伪逻辑。
+- **原因**：不同商业模式与周期属性的公司（如黄金样本 `V`、`MU`、`ORCL`）评价标准截然不同，统一打分或单一模板会导致在周期底部误杀周期股、或忽略轻资产公司 SBC 稀释与转型公司杠杆风险。
+
+## ADR-006：LLM API 批处理抽取 + 强制入库门禁（Validation Gate）
+- **日期**：2026-12-11
+- **状态**：Accepted
+- **决策内容**：`qualitative_curator` 通过可配置的 LLM API 自动批量抽取结构化定性记录，但在写入 `Curated Knowledge` 主库前必须经过确定性门禁校验（Schema 合规、必填原文引用锚点非空、时间线只追加不覆写历史）。
+- **原因**：兼顾几十家标的批量入库效率与数据库零幻觉污染底线。
+
+## ADR-007：运行时 3 级 LLM 分层路由策略
+- **日期**：2026-12-11
+- **状态**：Accepted
+- **决策内容**：通过 `.env` 支持三级模型路由：`LLM_MODEL_FAST`（Tier 1 大文档裁切/8-K 初筛）、`LLM_MODEL_CURATOR`（Tier 2 财报与电话会结构化抽取入库）、`LLM_MODEL_REASONER`（Tier 3 跨公司横评推演与红队反证）。三项可按需配置为不同模型或同一模型。
+- **原因**：在控制长文本批处理成本的同时，确保核心定性入库与决策红队反证具备足够高的指令遵循与推理深度。
+
+## ADR-008：切换为零月费主力数据源（SEC EDGAR 主力 + 免费行情源，FMP 降级为可选扩展）
+- **日期**：2026-12-11
+- **状态**：Accepted（修订 ADR-004）
+- **背景**：实测发现 FMP 免费档仅开放极少数示例股且限 5 期，`MU`、`ORCL` 的财报、行情及全部电话会/内部人交易均返回 HTTP 402。
+- **决策内容**：
+  1. **历史财报与一手法律披露主力**：改为 `sec_ingestor` 直连 SEC EDGAR 官方接口（免费、覆盖全美股、含 10–15 年 XBRL `companyfacts`、`10-K`/`10-Q`/`8-K`/`DEF 14A` 及 `Form 4` XML）；
+  2. **历史股价与市值主力**：由 Stage 2B `market_ingestor` 接入免费行情源（如 `yfinance`）拉取长周期日线价格；
+  3. **电话会纪要**：Raw Vault 预留 `manual/` 目录支持手工投入文本统一建索引；`fmp_ingestor` 延后为可选付费扩展模块。
+- **原因**：零订阅费即可无死角覆盖全部美股（含冷门周期股），且 SEC 一手数据具备最高法律与审计权威性。
+
+## ADR-009：信源置信度 A/B/C 分级与轻量双链证据网（Bi-directional Evidence Links）
+- **日期**：2026-12-11
+- **状态**：Accepted
+- **决策内容**：
+  1. **信源权威分级（Evidence Grade）**：按客观来源划分为 `Grade A`（经审计/法定硬事实：SEC XBRL 指标、Form 4 实际交易、DEF 14A 实发项）、`Grade B`（正式披露但含管理层主观叙述：10-K/10-Q MD&A、8-K 公告）、`Grade C`（口头/前瞻/短样本推导：电话会 Q&A、`pending` 承诺、不足 6 年历史估值分位）；
+  2. **轻量双链索引（不引入图数据库）**：为硬指标、时间线、承诺、红队证伪与 Owner Notes 生成确定性 `Anchor ID`，在 Layer 3 `data/03_curated_kb/evidence_links.json` 维护双向边表（`supports` / `contradicts` / `depends_on` / `falsifies`），所有节点必须通过真实 Anchor 目录校验，杜绝编造节点；
+  3. **覆盖度与言行对撞**：`briefing_engine` 必须确定性输出数据覆盖度体检栏，并由 Tier 3 模型对撞“管理层口径（Grade B/C）”与“硬数据/内部人交易（Grade A）”，同时支持跨公司上下游/同行双链印证与反向追踪（天然兼容 Obsidian 与未来轻量 GUI）。
+- **原因**：相比黑盒数值打分，双链证据拓扑既能让人类一眼看清“孤立声明 vs 多源交叉印证 vs 矛盾冲突”，又能为 Stage 6 监控提供反向影响传播能力，且无需修改已锁定的 Stage 1–3 底座。
+
+## ADR-010：独立红队审计后的系统性加固（口径对齐、关键词切片、Theme 中继双链与 8-K 附件）
+- **日期**：2026-12-11
+- **状态**：Accepted（Owner 明确授权 P0 + P1 + P2，并批准 `sec_ingestor` 临时解锁升级至 v1.1）
+- **背景**：外部红队 AI 审计首版实战简报，精准暴露 4 类问题：TTM 与 FY 口径混用（ORCL FCF Yield 与 MU DIO）、10-K 固定字数切片遗漏 CHIPS 回购禁令与台湾资产占比、8-K 缺少 Exhibit 99.1 业绩/融资附件、`V` 历史分位仅 4 年，以及点对点跨公司双链在 30–50 家公司规模下的 $O(N^2)$ 扩容瓶颈与缺失近 30 天财报日历。
+- **决策内容**：
+  1. **严格口径标注**：`briefing_engine` 表头与正文强制拆分并显式标注 `TTM`、`最新财年 (FY)` 与 `最新单季 (Latest Q)`（单季 DIO 与单季 CapEx 斜率），标明各公司财年截止月份差异与多类别全稀释市值口径；
+  2. **防机械归因纪律**：禁止仅凭净回购为负或 DIO 上升臆测管理层动机，必须先核查法律禁令/契约限制与会计备货说明，无证据时标为“待核查”；
+  3. **全篇关键词定向切片**：`qualitative_curator` 在标准章节切片外，全篇扫描 `Share Repurchase / CHIPS / Liquidity / Geographic & Taiwan / Debt Maturities / RPO` 锚点段落；
+  4. **Theme 中继枢纽双链（$O(N)$ 架构）**：跨公司证据链统一经由 `Theme:<slug>` 中继节点（如 `Theme:Hyperscaler_AI_CapEx`）路由，消除 $O(N^2)$ 边爆炸与伪一对一依赖；
+  5. **近 30 天财报窗口预警**：基于 SEC 历史披露日期推算未来 30 天内即将到来的财报窗口并在简报顶部提示；
+  6. **`sec_ingestor` v1.1**：支持自动识别并抓取 `8-K` 的 `Exhibit 99.1` 业绩/重大融资附件，并为 `V` 拉满 4 份历史 `10-K` 扩充估值分位年限。
+
+## ADR-011：外部战略 AI 接入（MCP Server）、四层盲审隔离与驾驶舱两段式提交（修订 ADR-002）
+- **日期**：2026-12-11
+- **状态**：Accepted
+- **背景**：Owner 希望将整套数据库封装为标准 MCP 服务接入云端/本地外部战略 AI（如 Gemini 网页端 HTTPS MCP 与 Antigravity IDE），在对话中拍板投资意图并直接下发任务、汇总结论，同时解决“外部 AI 随意篡改驾驶舱”、“确认偏误污染底层客观采集”与“中国内地 3.6 GiB + MC 共存云服务器内存防爆与公网鉴权”问题。
+- **决策内容**：
+  1. **四层视野隔离与职权边界**：
+     - `L0` 确定性内核（Python 采集/算账/门禁/Diff）与 `L1` 库内底层/中层 AI（`qualitative_curator`、`delta_monitor`）保持**严格盲审**：严禁读取 `04_owner_notes/` 或外部对话上下文，保证客观底账不受主观偏见污染；
+     - `L2` 驾驶舱与双链网关（`04_owner_notes/`、`mandates/`、`evidence_links.json`、MCP Server）充当唯一合法的意图交接边界；
+     - `L3` 外部战略 AI（Gemini 网页端 / Antigravity）拥有全局视野（对话 + 互联网 + 数据库三层资产 + 驾驶舱），负责最终汇报与辩论。
+  2. **双模式简报与只读原文探查**：MCP 新增 0 额外 Token 的确定性汇总包 `get_decision_dossier` 供外部大脑直接汇总汇报，同时保留库内 `briefing_engine`（`dispatch_briefing`）作为定期离线盲审红队归档；新增只读关键词检索工具 `search_raw_filings` 供外部大脑直接核对 SEC 原文细节。
+  3. **驾驶舱两段式确认与快照后悔药（修订 ADR-002）**：允许外部 AI 代理更新 `04_owner_notes/<TICKER>.md`，但强制走 `propose_owner_note_update`（生成待确认提案与 Diff 预览，不改正式文件）→ Owner 明确同意 → `commit_owner_note_update` 正式落盘流程；每次写入前自动备份旧版至 `04_owner_notes/_history/`（支持 `rollback_owner_note` 回退），并在文末追加 `Append-Only` 假设修正/推翻账本。
+  4. **零依赖 MCP 实现与云端护栏**：`modules/mcp_server/` 仅使用 Python 标准库同时支持 `--stdio`（本地 Antigravity）与 Streamable HTTP（`/mcp`）；内置单用户 OAuth 2.1（PKCE `S256` + 动态客户端注册 + 静态客户端 ID/密钥 + Owner 密码授权页）及静态 Bearer Token 校验；重任务统一进入全局单并发异步队列，配合 `systemd` 内存上限保底与 Cloudflare Tunnel 公网 HTTPS 接入。
+
+## ADR-012：`metrics_engine` 临时解锁补齐软件分部毛利与 Visa 10 年历史分位（已重新锁定）
+- **日期**：2026-12-11
+- **状态**：Accepted（Owner 明确授权解锁 `metrics_engine` 实施 RFC-1 与 RFC-2，完成后维持 `locked`）
+- **背景**：外部 AI 二次红队复核发现两点底层硬指标缺口：① Oracle 在 SEC XBRL 标准标签下不单独报 `GrossProfit`/`CostOfRevenue`，而是将成本拆分在利润表 `Cloud and software / Hardware / Services` 行导致毛利率长期为 `NULL`；② Visa 2017–2019 年 10-K 采用竖排单元格表格格式，且存在文末季度附注干扰，导致多类别股本回退仅拉通 7 年而非 10 年历史估值分位。
+- **决策内容**：
+  1. **`metrics_engine` 分部营业成本回退**：仅当 XBRL `cost_of_revenue`/`gross_profit` 均缺失时，确定性解析 10-K/10-Q 利润表 `Operating expenses:` 至 `Sales and marketing` 之间的 `Cloud and software / Cloud services and license support / Hardware / Services` 成本分项（并执行“总营收一致 + 费用分项相加等于总营业费用 + 营收减总费用等于营业利润”三重算术核验），以及 `Q4 = FY - (Q1+Q2+Q3)` 还原；
+  2. **多类别股本竖排表格兼容**：将 Visa 10-K 股本解析严格限定在 `Consolidated Statements of Operations` 主表区间（避开 `Item 6` 与文末季度附注），并兼容竖排换行单元格，保持 `NetIncome / Shares ≈ EPS`（5% 误差内）硬验证后将 `V` 补满至 **10.0 年**历史估值分位；
+  3. 补齐与复算验证后，`metrics_engine` 立即恢复 `locked` 状态。
+
+## ADR-013：`sec_ingestor` 与 `metrics_engine` 临时解锁支持外企 20-F/6-K、可转债/拆分现金/零负债与过期日历修正（已重新锁定）
+- **日期**：2026-12-11
+- **状态**：Accepted（Owner 明确授权解锁 `sec_ingestor` 与 `metrics_engine`，验证完成后恢复 `locked`；`core_store` 契约零变更）
+- **背景**：外部 AI 扩展扫描网安板块（`CHKP / PANW / RBRK / FFIV / GEN / FTNT`）暴露出 3 类跨行业/外企边界缺口：① 外企（FPI，如以色列 `CHKP`）使用 `20-F / 6-K` 报送导致入库与 XBRL 全军覆没；② 软件/科技公司采用可转债标签（`ConvertibleDebtCurrent`、`ConvertibleLongTermNotesPayable`）、拆分现金标签（`Cash + CashEquivalentsAtCarryingValue`）或零金融负债（`FFIV`）导致 `net_debt` 与 `EV` 级联全空；③ 提前交表公司（`RBRK`）触发过期负天数财报预警（`days_until: -3`），以及负投入资本公司（`FTNT`）需解释 ROIC 为 `null` 的数学原因。
+- **决策内容**：
+  1. **外企 `20-F / 6-K` 兼容（零破坏 `core_store`）**：`sec_ingestor` 新增 `20-F`（存 `sec/20-F/`，manifest 复用 `sec_10k`）与 `6-K`（存 `sec/6-K/` 并探测 `EX-99.1`，manifest 复用 `sec_8k`）；`qualitative_curator` 切片器兼容 `20-F` 的 `Item 3D / Item 4 / Item 5`；`metrics_engine` 放行 `20-F / 20-F/A / 6-K` 及基础 `ifrs-full` USD 标签；
+  2. **资产负债表与净负债全覆盖**：`metrics_engine` 补齐 `ConvertibleDebtCurrent` / `ConvertibleLongTermNotesPayable` 等可转债标签、补齐未报合并现金时的 `Cash + CashEquivalentsAtCarryingValue` 组装规则；仅当同期资产/负债、净资产与现金锚点齐全且所有金融负债标签全为空时，安全判定 `total_debt = 0.0`（杜绝给残缺报表填 0）；
+  3. **日历防过期与负投入资本注释**：`briefing_engine` 推算财报日历时检查同表单实际披露日是否已落在推算日 `±25 天` 内（已提前交表则跳过），并在 `投入资本 <= 0` 时于 `ttm_roic_basis` 显式标注“负投入资本（净现金高于净资产 / 预收款驱动负营运资金，ROIC 数学上不适用）”；
+  4. 全量 8 模块 54 项单元测试与 6 家网安股实时 SEC 验真通过后，`sec_ingestor` 与 `metrics_engine` 立即恢复 `locked` 状态。
+
+## ADR-014：任务级细粒度模型路由与四项降本改造（修订 ADR-007）
+- **日期**：2026-12-11
+- **状态**：Accepted（Owner 明确批准临时解锁 `core_store` 纳入统一配置路由，验收后重新锁定）
+- **背景**：在实际配置中，当 `CURATOR` 与 `REASONER` 均指向高阶模型（仅 `FAST` 为低成本 `flash-lite`）时，原有 3 级粗粒度路由导致大文档事实摘录、日常红线初筛与门禁修复全落到高阶模型，造成不必要的费用开销。
+- **决策内容**：
+  1. **任务级可选路由（向下兼容）**：在 `AppConfig.resolve_llm_tier()` 中于原 `fast`/`curator`/`reasoner` 之上新增 4 个任务角色——`triage`（初筛）、`extractor`（事实摘录）、`repair`（局部修复）默认回落 `fast`，`auditor`（红队与预警复核）默认回落 `curator`，并可通过 `LLM_MODEL_TRIAGE/EXTRACTOR/REPAIR/AUDITOR` 覆盖；
+  2. **`qualitative_curator` 拆步降本**：`extractor` 消化全量底稿摘录事实，`auditor` 仅读精简事实与确定性风险片段设计 `red_team`，门禁拦截时仅将出错区块交给 `repair` 局部修正；
+  3. **`briefing_engine` 局部修边**：正文通过校验而仅 `evidence_links` Anchor ID 不合法时，仅交由 `repair` 修边，不重跑 `reasoner`；
+  4. **`delta_monitor` 两阶段早停与用量审计**：先由 `triage` 评估红线，全安全时早停（0 高阶调用），仅预警时按需升级 `auditor`；各流水线统一记录按层聚合的 `llm_usage`。
+- **原因**：按“认知动作难度”而非“模块”分配模型算力，将 80%–90% 常规 Token 消耗沉淀至低成本模型。
+
+## ADR-015：动态实时跟踪四关漏斗、标的预算门控与低内存云端定时巡检
+- **日期**：2026-12-12
+- **状态**：Accepted（全部扩展落于 `verified` 模块 `delta_monitor`、`mcp_server` 与 `deploy/`，零触碰 `locked` 底座）
+- **背景**：在历史调研闭环完成后，市场持续产生新公告、行情变动与突发行业新闻；直接对所有动态消息调用高阶模型会导致费用失控与噪音轰炸。
+- **决策内容**：
+  1. **事件收件箱与 0 Token 降噪**：为每家标的维护幂等去重的 `data/03_curated_kb/<TICKER>/event_inbox.jsonl`，支持自动抓取免费 Yahoo 个股 RSS（内置自媒体标题党噪音黑名单过滤器）及人工/外部战略 AI 经由 MCP 工具 `ingest_market_event` 主动投喂；
+  2. **轻量 `triage` 批量假设撞针**：仅将新事件与极简“活假设包”（`kill_criteria` + `top_failure_paths` + `pending` 承诺 + 最新硬快照，严禁读 `04_owner_notes/`）批量送交 `triage`（`flash-lite`）判定 `NO_IMPACT / REINFORCES / CHALLENGES`，已审事件立即标记防重复计费；
+  3. **标的优先级与预算门控（`tracking_policy.json`）**：全部已建档标的默认归入 `watchlist`（0 高阶自动开销，命中 `CHALLENGES` 仅亮牌预警并沿 `Theme:<slug>` 跨公司传导）；仅当标的被 Owner 升为 `core` / `strike_zone` 或估值分位跌入设定的击球区阈值时，才自动升级 `auditor` 只针对被挑战假设做局部裁决；
+  4. **单并发云端定时巡检**：通过 `deploy/harness-tracker.service` + `deploy/harness-tracker.timer` 在北京时间每日 `06:30`（美股盘后低负载时段）执行单并发串行巡检，设置 `MemoryMax=384M`、`OOMScoreAdjust=400`、`Nice=15` 确保与同机其他高内存服务安全共存。
+- **原因**：既能在市场突发黑天鹅/假设动摇时第一时间触发跨公司预警，又将日常跟踪成本严控在接近零高阶 Token 消耗的水平。
+
+## ADR-016：驾驶舱三层作用域解耦（全市场宏观 / 行业 Theme 中观 / 单标的微观）与上下文自动继承
+- **日期**：2026-12-13
+- **状态**：Accepted（全部扩展落于 `verified` 模块 `briefing_engine` 与 `mcp_server`，零触碰 `locked` 底座）
+- **背景**：此前 `04_owner_notes/` 仅按单个标的建档（`<TICKER>.md` 均含“周期判断”段落），缺少全市场宏观与行业/主题中观两张独立台账，导致宏观/行业观点在多只股票间重复维护且易分裂；同时 `STANDARD_THEME_HUBS` 仅硬编码 6 个静态标签，无法承载 Owner 的活判断或动态扩充新赛道。
+- **决策内容**：
+  1. **驾驶舱三层职责分离**：
+     - 全市场宏观（唯一 1 份）：`04_owner_notes/_macro/MARKET.md`（利率/流动性、信用利差、名义增长、风险偏好与全局资产定价约束）；
+     - 行业 / Theme 中观：`04_owner_notes/_themes/<Slug>.md`（行业供需周期位置、先行指标与行业级证伪红线，支持动态新增自定义 `Theme:<Slug>`）；
+     - 单标的微观：`04_owner_notes/<TICKER>.md`（收敛为公司核心投资逻辑、持有期、显式挂载的 `Theme:` 敞口及个股估值锚与证伪红线，不再重复写大段宏观）。
+  2. **统一两段式确认与关联影响面反查**：`propose_owner_note_update`、`commit_owner_note_update`、`rollback_owner_note` 扩展 `scope="ticker" | "macro" | "theme"`（默认 `"ticker"` 完全向后兼容），三层共享 Dry-Run 预览、`_history/` 自动快照与 Append-Only 推翻账本；提交 `macro` 或 `theme` 更新时自动反查并提示所有受影响的关联标的（`affected_tickers`）。
+  3. **动态 Theme 枢纽目录与上下文向下继承**：`build_theme_hub_catalog(config)` 自动合并 `_themes/*.md` 自定义主题为合法双链节点；`get_decision_dossier` 与 `briefing_engine` 自动把全市场宏观 + 标的关联的行业 Theme 判断与单标的笔记三层拼接（顶层去重注入，不按标的重复抄送），同时保持 `L1`（`qualitative_curator` / `delta_monitor`）严格盲审不读 `04_owner_notes/`。
+- **原因**：让“全市场宏观—行业中观—公司微观”回归单一真实来源（Single Source of Truth），改一处宏观或行业判断即可全局联动生效，避免单标的笔记混入重复或相互矛盾的宏观叙事。
+
+## ADR-017：全链路 LLM SSE 流式保活、`briefing_engine` Map-Reduce 断点续跑与 MCP 派单防重
+- **日期**：2026-12-13
+- **状态**：Accepted（全部落于 `verified` 模块 `qualitative_curator`、`briefing_engine`、`mcp_server`，零触碰 `locked` 底座与第三方依赖）
+- **背景**：6 标的网安板块整包简报（`job_b00ed622d795`）曾因 `LlmClient` 采用非流式阻塞请求（`timeout=150s`）与机械重试 3 次，在 `google:gemini-4-neon` 上死等 `4×150s+退避=615s` 后超时失败，迫使外部 AI 手工拆单重派；且 3 标的简报已耗时 149s 逼近超时死线。
+- **决策内容**：
+  1. **SSE 流式保活与区分超时重试（`LlmClient`）**：默认启用 OpenAI 兼容 SSE 流式传输（`stream=true` + `stream_options={"include_usage": true}`，关闭流式 gzip 缓冲），将 150s 总超时转为“单 chunk 间隔空闲超时 120s + 总墙钟上限 600s”，并支持端点不支持流式参数时自动降级；将 `TimeoutError` 重试上限收紧至 `max_timeout_retries=1`（429/5xx/建连异常仍保留 3 次），同时通过 `observe_llm_stream_progress` 向 `JobManager` 推送实时已生成字数心跳。
+  2. **`briefing_engine` 大标的数自动 Map-Reduce + 断点续跑**：标的数 `≤ 3` 走原有单次快路径；`> 3` 自动切入两阶段流水线——Stage A（Map）由 `auditor` 按每 2 家串行完成单公司三分区档案、久期核查、言行对撞与局部双链并逐批落盘数据指纹校验的断点文件（`data/_mcp_state/briefing_checkpoints/`）；Stage B（Reduce）由 `reasoner` 仅基于压缩摘要与 Grade A 横评矩阵完成全局总装、跨公司洞见与 `Theme:` 双链；终稿成功后自动清理断点。
+  3. **MCP 运行中同参防重（`JobManager`）**：4 项异步 `dispatch_*` 工具启用 `deduplicate_active=True`（忽略 `tickers` 顺序差异），若队列中已有同参任务在排队或执行，直接复用原 `job_id` 并提示外部 AI 勿重复派发或手工拆单。
+- **原因**：从传输层、推理架构层与网关调度层同步根除长报告读超时、大板块 `max_tokens` 截断及外部 AI 误判拆单重复烧钱问题。

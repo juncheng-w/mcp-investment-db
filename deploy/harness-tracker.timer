@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily Post-Market Timer for US Equity Research Dynamic Tracker
+
+[Timer]
+# 北京时间每日 06:30（美东常规盘后约 17:30~18:30）执行一次串行巡检
+OnCalendar=*-*-* 06:30:00
+RandomizedDelaySec=10m
+Persistent=true
+Unit=harness-tracker.service
+
+[Install]
+WantedBy=timers.target
