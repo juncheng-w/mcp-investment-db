@@ -20,7 +20,7 @@
   - **L3 外部战略 AI**：经由 `/mcp`（HTTPS + OAuth 2.1）或本地 `stdio` 接入，秒查 0 Token 确定性档案并异步派发单并发后台任务。
 - **原文溯源门禁（Verbatim Citation Gate）**：AI 抽取的所有商业模式、周期口径与管理层承诺必须通过 Schema 校验及原文锚点存在性核验，杜绝编造引用。
 - **底层全量算账 + 上层原型路由（Archetype）**：底层统一并行计算多口径财务与估值指标，上层按公司原型（`compounder`、`cyclical`、`transition_capex`、`deep_value`）路由横评矩阵与红队证伪清单。
-- **内置 MCP Server（17 项工具）**：覆盖 0 Token 只读档案查询、原文全文检索、动态跟踪四关漏斗、三层驾驶舱两段式提交、API 费用账本与单并发防重任务队列（支持 SSE 流式保活与可选 SMTP 邮件进度/费用通知）。
+- **内置 MCP Server（17 项工具 + 4 项 Prompt 模板）**：覆盖 0 Token 只读档案查询、原文全文检索、动态跟踪四关漏斗、三层驾驶舱两段式提交、API 费用账本与单并发防重任务队列（英文控制面，支持 SSE 流式保活与可配置语言/时区的 SMTP 进度/费用通知）。
 
 ---
 
@@ -35,7 +35,26 @@
 | 5 | `qualitative_curator` | `modules/qualitative_curator/` | 分层 LLM 抽取（`extractor`/`auditor`/`repair`）+ 原文出处门禁校验 |
 | 6 | `briefing_engine` | `modules/briefing_engine/` | 《研究委托单》执行、横评矩阵、Map-Reduce 断点续跑简报、双链证据网与 Obsidian 同步 |
 | 7 | `delta_monitor` | `modules/delta_monitor/` | 持有期增量 Diff、Yahoo RSS + 事件收件箱四关漏斗、优先级门控复核与 Theme 反链传导 |
-| 8 | `mcp_server` | `modules/mcp_server/` | 零依赖 Streamable HTTP (`/mcp`) + OAuth 2.1 & `stdio` MCP 网关（17 项工具） |
+| 8 | `mcp_server` | `modules/mcp_server/` | 零依赖 Streamable HTTP (`/mcp`) + OAuth 2.1 & `stdio` MCP 网关（17 项工具 + 4 项 Prompt 模板） |
+
+---
+
+## LLM 分层角色与职责分工
+
+要跑通完整的投研流水线（`qualitative_curator`、`briefing_engine` 及带 AI 核查的 `delta_monitor` / MCP `dispatch_*` 派单），**必须配置至少一个 OpenAI 兼容大模型 API 密钥以及 3 个基础层级路由（`LLM_MODEL_FAST`、`LLM_MODEL_CURATOR`、`LLM_MODEL_REASONER`）**（仅 L0 确定性采集与 SQLite 算账可无密钥独立运行）。
+
+系统按认知难度将任务拆分给 **5 个内部 AI 角色**（外加外部 L3 MCP 客户端），在压低 Token 成本的同时隔离幻觉风险：
+
+| 角色 / 层级 | 环境变量（未配置时回落） | 调用模块 | 负责内容 |
+| :--- | :--- | :--- | :--- |
+| **`triage`**（Tier 1） | `LLM_MODEL_TRIAGE`（`-> LLM_MODEL_FAST`） | `qualitative_curator`、`delta_monitor` | 从 `8-K / DEF 14A` 提炼 3–5 条关键原文线索；对突发新闻 / RSS 事件做批量假设初筛（`NO_IMPACT` / `REINFORCES` / `CHALLENGES`）及红线初评（`SAFE` / `APPROACHING` / `TRIGGERED` / `INSUFFICIENT_DATA`）。 |
+| **`extractor`**（Tier 1） | `LLM_MODEL_EXTRACTOR`（`-> LLM_MODEL_FAST`） | `qualitative_curator` | 消化切片后的财报/公告/电话会底稿，抽取 `profile`、Append-Only `cycle_timeline` 与 `promise_tracker`，并附上严格逐字的英文原话引文。 |
+| **`repair`**（Tier 1） | `LLM_MODEL_REPAIR`（`-> LLM_MODEL_FAST`） | `qualitative_curator`、`briefing_engine` | 当引用门禁、Anchor ID 或 JSON 结构校验失败时，仅对出错区块做局部修复，避免整包重跑浪费高阶模型费用。 |
+| **`auditor`**（Tier 2） | `LLM_MODEL_AUDITOR`（`-> LLM_MODEL_CURATOR`） | `qualitative_curator`、`briefing_engine`、`delta_monitor` | 设计下行风险路径与可量化证伪指标（`kill_criteria`）；当简报标的数 `> 3` 时负责 Map 阶段单公司分批初审；在预算门控放行时（仅 `core` / 阈值区）对受挑战假设做 Stage B 复核裁决。 |
+| **`reasoner`**（Tier 3） | `LLM_MODEL_REASONER`（必填） | `briefing_engine` | 执行 `<= 3` 标的的单次全量简报推演，或 `> 3` 标的 Map-Reduce Reduce 阶段的跨公司横向总装与 `Theme:` 枢纽双链构建。 |
+| **外部 L3 AI** | 经 MCP 客户端接入（如 Claude、Gemini、Cursor） | `mcp_server` | 调用 0 Token 只读档案与 SEC 原文检索工具，与用户辩论逻辑、发起两段式笔记提案（`propose -> confirm -> commit`）并派发异步后台任务。 |
+
+> **语言分离设计（`ADR-018`）**：内部 LLM 推理骨架、MCP 工具控制面与 SEC `quote_snippet` 原文引文始终保持英文；通过 `.env` 中的 `OUTPUT_LANG=en|zh`（开源默认 `en`）与 `NOTIFY_TIMEZONE=UTC`（如改为 `Asia/Shanghai`）即可切换落盘 Markdown 档案/简报与 SMTP 通知邮件的语言和时区。
 
 ---
 
@@ -48,7 +67,8 @@
   cp .env.example .env
   ```
   - 仅跑 L0 确定性采集与算账，只需配置 `SEC_USER_AGENT`（格式：`YourAppName your_email@example.com`）。
-  - 启用 L1/L2 定性抽取与简报生成时，按需配置 `DEEPSEEK_API_KEY` / `GOOGLE_API_KEY` 及模型分层路由。
+  - 完整运行 L1/L2 定性抽取、简报推演与动态跟踪管线时，**必须**配置 `DEEPSEEK_API_KEY` / `GOOGLE_API_KEY`（或自定义 `LLM_API_KEY` + `LLM_BASE_URL`）及基础 3 级路由 `LLM_MODEL_FAST`、`LLM_MODEL_CURATOR`、`LLM_MODEL_REASONER`（并可按需覆盖 `TRIAGE` / `EXTRACTOR` / `REPAIR` / `AUDITOR`）。
+  - 可按需配置输出语言与通知时区：`OUTPUT_LANG=zh`（开源默认 `en`）与 `NOTIFY_TIMEZONE=Asia/Shanghai`（开源默认 `UTC`）。
 
 ### 2. 初始化并跑通 L0 确定性流水线
 ```bash
@@ -68,7 +88,19 @@ python3 -m modules.metrics_engine compute V MU ORCL
 python3 -m modules.core_store status
 ```
 
-### 3. 启动 MCP Server
+### 3. 运行 L1 / L2 定性抽取、简报与动态跟踪（需已配置 LLM API）
+```bash
+# 1. 抽取过原文引用门禁的定性档案与红队证伪指标
+python3 -m modules.qualitative_curator curate V
+
+# 2. 执行确定性 + AI 红线增量检查（不加 --with-ai 则为 0 Token 纯确定性对比）
+python3 -m modules.delta_monitor check V --with-ai
+
+# 3. 执行每日单并发动态跟踪周期（增量行情/SEC/RSS + 批量初筛 + 预算门控复核）
+python3 -m modules.delta_monitor track --with-sec
+```
+
+### 4. 启动 MCP Server
 ```bash
 # 生成随机 MCP 密钥与 OAuth 客户端凭据（写入 .env 第 7 节）
 python3 -m modules.mcp_server init-auth
@@ -99,7 +131,7 @@ done
 1. [`STANDARDS.md`](STANDARDS.md) — 多 Agent 模块化工程宪法
 2. [`SPEC.md`](SPEC.md) — 业务规格、原型分类与非目标边界
 3. [`ARCHITECTURE.md`](ARCHITECTURE.md) — 模块拆分、数据流向与锁区状态表
-4. [`DECISIONS.md`](DECISIONS.md) — 架构决策账本（`ADR-001` ~ `ADR-017`）
+4. [`DECISIONS.md`](DECISIONS.md) — 架构决策账本（`ADR-001` ~ `ADR-018`）
 5. [`contracts/README.md`](contracts/README.md) — 跨模块 JSON Schema、SQL DDL 与原型定义
 6. [`CONTRIBUTING.md`](CONTRIBUTING.md) — 贡献规范与测试要求
 7. [`SECURITY.md`](SECURITY.md) — 安全规范与漏洞反馈

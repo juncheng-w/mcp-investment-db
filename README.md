@@ -20,11 +20,12 @@ Instead of one-off AI chat summaries, this system maintains a compounding, local
   - **L3 External Strategic AI**: Connects via MCP (`Streamable HTTP + OAuth 2.1` or `stdio`) to query zero-token deterministic dossiers, debate theses, and dispatch single-concurrency background jobs.
 - **Verbatim Citation Gate**: Every qualitative claim extracted by LLMs must pass schema and anchor-existence verification against real SEC filings (`10-K`, `20-F`, `10-Q`, `8-K`, `6-K`, `DEF 14A`) or manually registered earnings transcripts.
 - **Archetype-Aware Analysis**: Computes all financial metrics uniformly at the storage layer, then routes analysis, peer matrices, and red-team kill criteria by company archetype (`compounder`, `cyclical`, `transition_capex`, `deep_value`).
-- **Built-in MCP Server (17 Tools)**:
+- **Built-in MCP Server (17 Tools & 4 Prompt Templates)**:
   - Zero-token read tools (`list_companies`, `get_decision_dossier`, `search_raw_filings`, `get_evidence_links`, `get_latest_briefing`, `get_job_status`, `get_api_cost_summary`).
   - Dynamic tracking & delta tools (`check_deltas`, `manage_tracking_policy`, `ingest_market_event`).
   - Two-phase owner note management (`propose_owner_note_update`, `commit_owner_note_update`, `rollback_owner_note`).
-  - Serial background dispatchers (`dispatch_ingest_and_metrics`, `dispatch_curate`, `dispatch_briefing`, `dispatch_tracking_cycle`) with deduplication, SSE streaming heartbeats, and optional SMTP progress/cost notifications.
+  - Serial background dispatchers (`dispatch_ingest_and_metrics`, `dispatch_curate`, `dispatch_briefing`, `dispatch_tracking_cycle`) with deduplication, SSE streaming heartbeats, and configurable-locale/timezone SMTP progress/cost notifications (`OUTPUT_LANG`, `NOTIFY_TIMEZONE`).
+  - Built-in MCP `prompts` (`deep-dive-ticker`, `peer-comparison`, `red-team-audit`, `update-research-note`) with an English control plane and neutral institutional tone.
 
 ---
 
@@ -61,7 +62,26 @@ External Sources (SEC EDGAR XBRL/Filings/Form 4 + Yahoo Finance Chart/RSS + Manu
 | 5 | `qualitative_curator` | `modules/qualitative_curator/` | Tiered LLM extraction (`extractor` / `auditor` / `repair`) with verbatim citation gate |
 | 6 | `briefing_engine` | `modules/briefing_engine/` | Research mandate execution, peer matrix, Map-Reduce resumable briefings, evidence backlinks & Obsidian sync |
 | 7 | `delta_monitor` | `modules/delta_monitor/` | Hold-period diffing, Yahoo RSS + event inbox triage funnel, priority-gated escalation & Theme propagation |
-| 8 | `mcp_server` | `modules/mcp_server/` | Zero-dependency Streamable HTTP (`/mcp`) + OAuth 2.1 & `stdio` MCP server (17 tools, serial job queue) |
+| 8 | `mcp_server` | `modules/mcp_server/` | Zero-dependency Streamable HTTP (`/mcp`) + OAuth 2.1 & `stdio` MCP server (17 tools, 4 prompts, serial job queue) |
+
+---
+
+## LLM Roles & Model Routing
+
+To run the full research pipeline (`qualitative_curator`, `briefing_engine`, and AI-assisted `delta_monitor` / MCP `dispatch_*` workflows), **at least one OpenAI-compatible LLM API key and the 3 base model tiers (`LLM_MODEL_FAST`, `LLM_MODEL_CURATOR`, `LLM_MODEL_REASONER`) are required**. (Only the L0 deterministic ingestion and SQLite metrics modules run without an LLM key.)
+
+Tasks are routed by cognitive difficulty across **5 internal LLM roles** (plus the external L3 MCP client) to minimize cost while isolating hallucination risk:
+
+| Role / Layer | Env Variable (Fallback) | Modules | Responsibility |
+| :--- | :--- | :--- | :--- |
+| **`triage`** (Tier 1) | `LLM_MODEL_TRIAGE` (`-> LLM_MODEL_FAST`) | `qualitative_curator`, `delta_monitor` | Extracts 3–5 index highlights from 8-K / DEF 14A filings; batch-triages market/RSS events (`NO_IMPACT` / `REINFORCES` / `CHALLENGES`) and performs initial kill-criteria screening (`SAFE` / `APPROACHING` / `TRIGGERED` / `INSUFFICIENT_DATA`). |
+| **`extractor`** (Tier 1) | `LLM_MODEL_EXTRACTOR` (`-> LLM_MODEL_FAST`) | `qualitative_curator` | Digests sliced 10-K/20-F/10-Q/8-K/6-K/DEF 14A filings and transcripts to extract `profile`, append-only `cycle_timeline`, and `promise_tracker` with verbatim English quotes. |
+| **`repair`** (Tier 1) | `LLM_MODEL_REPAIR` (`-> LLM_MODEL_FAST`) | `qualitative_curator`, `briefing_engine` | Performs localized JSON/citation or Anchor ID repair when validation gates reject a block, avoiding expensive full re-runs. |
+| **`auditor`** (Tier 2) | `LLM_MODEL_AUDITOR` (`-> LLM_MODEL_CURATOR`) | `qualitative_curator`, `briefing_engine`, `delta_monitor` | Models downside failure pathways & quantitative `kill_criteria`; runs Map-stage single-company drafts when a briefing covers `> 3` tickers; performs budget-gated Stage B escalation reviews (`core` / `strike_zone` only). |
+| **`reasoner`** (Tier 3) | `LLM_MODEL_REASONER` (required) | `briefing_engine` | Synthesizes single-pass briefings (`<= 3` tickers) or Stage B Reduce cross-company synthesis and `Theme:` hub evidence links (`> 3` tickers). |
+| **External L3 AI** | Connected via MCP client (e.g. Claude, Gemini, Cursor) | `mcp_server` | Queries 0-token dossiers & raw filings, debates theses with the user, proposes scoped `04_owner_notes/` updates (`propose -> confirm -> commit`), and dispatches background pipeline jobs. |
+
+> **Language Separation (`ADR-018`)**: Internal LLM reasoning prompts, MCP tool schemas, and verbatim SEC `quote_snippet` citations always remain in English. Set `OUTPUT_LANG=en` (default) or `OUTPUT_LANG=zh` and `NOTIFY_TIMEZONE=UTC` (or e.g. `Asia/Shanghai`) in `.env` to control generated Markdown reports and SMTP email notifications.
 
 ---
 
@@ -71,15 +91,16 @@ External Sources (SEC EDGAR XBRL/Filings/Form 4 + Yahoo Finance Chart/RSS + Manu
 - **Python 3.12+** (tested on Python 3.13)
 - Optional: `curl` in `PATH` (used automatically as HTTP/2 fallback if Yahoo Finance rate-limits `urllib`)
 - An email address for the SEC EDGAR `User-Agent` header (required by SEC fair-access policy)
-- An OpenAI-compatible LLM API key (DeepSeek, Google Gemini OpenAI endpoint, or any custom provider) for `L1`/`L2` qualitative pipelines (`L0` ingestion and metrics work with **zero API keys**)
+- An OpenAI-compatible LLM API key (DeepSeek, Google Gemini OpenAI endpoint, or any custom provider) — **required** for `qualitative_curator`, `briefing_engine`, and AI-assisted `delta_monitor` workflows (L0 ingestion and SQLite metrics can run standalone without LLM keys)
 
 ### 2. Configure Environment
 ```bash
 cp .env.example .env
 ```
-Edit `.env` and fill in at minimum:
+Edit `.env` and fill in:
 - `SEC_USER_AGENT=YourAppName your_email@example.com`
-- Optional for AI curation/briefings: `DEEPSEEK_API_KEY` and/or `GOOGLE_API_KEY` (and model tier routing `LLM_MODEL_FAST`, `LLM_MODEL_CURATOR`, `LLM_MODEL_REASONER`)
+- **Required for the AI pipeline**: at least one provider key (`DEEPSEEK_API_KEY`, `GOOGLE_API_KEY`, or `LLM_API_KEY` + `LLM_BASE_URL`) and the 3 base model tiers (`LLM_MODEL_FAST`, `LLM_MODEL_CURATOR`, `LLM_MODEL_REASONER`), plus optional `LLM_MODEL_TRIAGE` / `EXTRACTOR` / `REPAIR` / `AUDITOR` overrides.
+- Optional localization: `OUTPUT_LANG=en` (`en` or `zh`) and `NOTIFY_TIMEZONE=UTC` (e.g. `Asia/Shanghai`).
 
 ### 3. Initialize Storage & Run the L0 Deterministic Pipeline
 ```bash
@@ -99,15 +120,15 @@ python3 -m modules.metrics_engine compute V MU ORCL
 python3 -m modules.core_store status
 ```
 
-### 4. Run Qualitative Curation & Delta Monitoring (Optional, requires LLM API key)
+### 4. Run Qualitative Curation, Briefings & Delta Monitoring (Requires LLM API Key)
 ```bash
 # Extract citation-verified qualitative profile, timeline, promises, and red-team criteria
 python3 -m modules.qualitative_curator curate V
 
-# Run deterministic + optional AI delta check
-python3 -m modules.delta_monitor check V
+# Run deterministic + AI-assisted delta check (use without --with-ai for 0-token deterministic diff)
+python3 -m modules.delta_monitor check V --with-ai
 
-# Run daily serial dynamic tracking cycle (SEC + market + RSS triage)
+# Run daily serial dynamic tracking cycle (SEC + market + RSS triage + budget-gated escalation)
 python3 -m modules.delta_monitor track --with-sec
 ```
 
@@ -154,7 +175,7 @@ done
 
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — Module boundaries, data flow, and stability tiers
 - [`SPEC.md`](SPEC.md) — System specification, archetypes, and non-goals
-- [`DECISIONS.md`](DECISIONS.md) — Architecture Decision Records (`ADR-001` through `ADR-017`)
+- [`DECISIONS.md`](DECISIONS.md) — Architecture Decision Records (`ADR-001` through `ADR-018`)
 - [`STANDARDS.md`](STANDARDS.md) — Multi-agent modular engineering constitution
 - [`contracts/README.md`](contracts/README.md) — Cross-module JSON Schemas, SQL DDL, and archetype definitions
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — Contribution workflow and testing requirements
