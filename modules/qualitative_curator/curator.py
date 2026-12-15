@@ -29,6 +29,7 @@ from .gate import (
 )
 from .llm_client import LlmClient, LlmClientError, LlmResponse, summarize_llm_responses
 from .locale import (
+    get_archetype_prompt_guidance,
     infer_deterministic_risk_traits,
     merge_archetype_and_trait_guidance,
     narrative_language_instruction,

@@ -549,6 +549,42 @@ class QualitativeCuratorTestCase(unittest.TestCase):
                 [],
             )
 
+    def test_fast_triage_enabled_with_8k_runs_cleanly(self) -> None:
+        doc_8k_rel = "sec/8-K/2026-11-12_ex99_1.txt"
+        doc_8k_path = self.config.raw_vault_dir / "MU" / doc_8k_rel
+        doc_8k_path.parent.mkdir(parents=True, exist_ok=True)
+        doc_8k_path.write_text(
+            "=== SEC FILING METADATA ===\nTicker: MU\n===========================\n"
+            f"{self.real_quote}\n",
+            encoding="utf-8",
+        )
+        record_artifact(
+            self.config,
+            "MU",
+            {
+                "artifact_id": "sec_8k_2026_triage",
+                "source": "sec_edgar",
+                "doc_type": "sec_8k",
+                "period_end_date": "2026-11-12",
+                "filing_date": "2026-11-12",
+                "relative_path": doc_8k_rel,
+                "status": "ok",
+            },
+        )
+        triage_payload = {
+            "highlights": [
+                {"source_doc": doc_8k_rel, "topic": "demand", "verbatim_quote": self.real_quote}
+            ]
+        }
+        facts_payload = _make_facts_payload(
+            "MU", "cyclical", self.doc_rel, "FY2026Q4", "2026-09-03", self.real_quote
+        )
+        rt_payload = _make_red_team_payload(self.doc_rel, "FY2026Q4", self.real_quote)
+        fake = _FakeLlmClient(self.config, [triage_payload, facts_payload, rt_payload])
+        res = curate_ticker(self.config, "MU", llm_client=fake, enable_fast_triage=True)
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(fake.calls, ["triage", "extractor", "auditor"])
+
 
 if __name__ == "__main__":
     unittest.main()
