@@ -1072,6 +1072,14 @@ class McpToolRegistry:
                             },
                             "description": "Optional (scope='ticker' only): secondary risk-trait tags augmenting archetype audit focus.",
                         },
+                        "archetype": {
+                            "type": "string",
+                            "enum": sorted(load_archetypes(self.config).keys()),
+                            "description": (
+                                "Optional (scope='ticker' only): confirm or switch the primary research archetype "
+                                "(updates companies.archetype upon commit)."
+                            ),
+                        },
                     },
                     "required": ["action_type", "reason_summary"],
                 },
@@ -1130,7 +1138,7 @@ class McpToolRegistry:
                         "tickers": {"type": "array", "items": {"type": "string"}, "minItems": 1},
                         "archetype": {
                             "type": "string",
-                            "enum": ["compounder", "cyclical", "transition_capex", "deep_value"],
+                            "enum": sorted(load_archetypes(self.config).keys()),
                             "description": "Optional archetype assignment for newly added tickers.",
                         },
                         "force_sec": {
@@ -1411,6 +1419,7 @@ class McpToolRegistry:
                 core_positioning=args.get("core_positioning"),
                 linked_themes=lt_val,
                 risk_traits=rt_val,
+                archetype=args.get("archetype"),
                 patch_mode=str(args.get("patch_mode") or "replace"),
                 section_edits=se_val,
             )

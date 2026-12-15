@@ -370,6 +370,76 @@ class CoreStoreTestCase(unittest.TestCase):
         with self.assertRaises(ConfigError):
             load_config(project_root=self.tmp_dir, env_file=bad_env)
 
+    def test_six_archetypes_and_legacy_check_migration_preserves_child_rows(self) -> None:
+        archetypes = load_archetypes(self.config)
+        for name in (
+            "compounder",
+            "cyclical",
+            "transition_capex",
+            "deep_value",
+            "real_asset_royalty",
+            "cyclical_compounder",
+        ):
+            self.assertIn(name, archetypes)
+
+        # Simulate a legacy metrics.sqlite with the old 4-archetype CHECK constraint and child FK rows
+        self.config.metrics_db_dir.mkdir(parents=True, exist_ok=True)
+        legacy_conn = sqlite3.connect(self.config.metrics_db_path)
+        try:
+            legacy_conn.executescript(
+                """
+                PRAGMA foreign_keys = ON;
+                CREATE TABLE companies (
+                    ticker TEXT PRIMARY KEY,
+                    company_name TEXT,
+                    cik TEXT,
+                    sector TEXT,
+                    industry TEXT,
+                    exchange TEXT,
+                    archetype TEXT CHECK (archetype IN ('compounder', 'cyclical', 'transition_capex', 'deep_value') OR archetype IS NULL),
+                    archetype_confirmed_by_owner INTEGER NOT NULL DEFAULT 0,
+                    notes_summary TEXT,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE financial_periods (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ticker TEXT NOT NULL REFERENCES companies(ticker) ON DELETE CASCADE,
+                    period_type TEXT NOT NULL,
+                    fiscal_year INTEGER NOT NULL,
+                    fiscal_period TEXT NOT NULL,
+                    period_end_date TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                INSERT INTO companies (ticker, company_name, archetype, archetype_confirmed_by_owner, updated_at)
+                VALUES ('V', 'Visa Inc.', 'compounder', 1, '2026-01-01T00:00:00Z');
+                INSERT INTO financial_periods (ticker, period_type, fiscal_year, fiscal_period, period_end_date, source, updated_at)
+                VALUES ('V', 'annual', 2025, 'FY', '2025-09-30', 'sec_edgar', '2026-01-01T00:00:00Z');
+                """
+            )
+            legacy_conn.commit()
+        finally:
+            legacy_conn.close()
+
+        # init_workspace must migrate companies CHECK constraint without triggering ON DELETE CASCADE
+        init_workspace(self.config)
+
+        conn = get_db_connection(self.config)
+        try:
+            fp_count = conn.execute("SELECT COUNT(*) FROM financial_periods WHERE ticker='V'").fetchone()[0]
+            self.assertEqual(fp_count, 1)
+            upsert_company(conn, self.config, "FNV", company_name="Franco-Nevada", archetype="real_asset_royalty")
+            upsert_company(conn, self.config, "FIX", company_name="Comfort Systems", archetype="cyclical_compounder")
+            rows = {
+                r["ticker"]: r["archetype"]
+                for r in conn.execute("SELECT ticker, archetype FROM companies").fetchall()
+            }
+            self.assertEqual(rows["V"], "compounder")
+            self.assertEqual(rows["FNV"], "real_asset_royalty")
+            self.assertEqual(rows["FIX"], "cyclical_compounder")
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

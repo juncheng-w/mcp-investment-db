@@ -1871,6 +1871,56 @@ class McpServerTests(unittest.TestCase):
         self.assertGreaterEqual(f40_hits["hits_count"], 1)
         self.assertEqual(f40_hits["hits"][0]["doc_type"], "sec_10k")
 
+        # 4. Plan B: 6 archetypes exposed in tool schemas + two-phase archetype stage transition
+        tools_by_name = {t["name"]: t for t in reg.list_tools()}
+        for t_name in ("propose_owner_note_update", "dispatch_ingest_and_metrics"):
+            enum_vals = set(tools_by_name[t_name]["inputSchema"]["properties"]["archetype"]["enum"])
+            self.assertEqual(
+                enum_vals,
+                {
+                    "compounder",
+                    "cyclical",
+                    "transition_capex",
+                    "deep_value",
+                    "real_asset_royalty",
+                    "cyclical_compounder",
+                },
+            )
+
+        with self.assertRaises(OwnerNotesError):
+            reg.call_tool(
+                "propose_owner_note_update",
+                {
+                    "scope": "macro",
+                    "action_type": "revise",
+                    "reason_summary": "Macro cannot have ticker archetype",
+                    "archetype": "real_asset_royalty",
+                },
+            )
+
+        prop_stage = reg.call_tool(
+            "propose_owner_note_update",
+            {
+                "scope": "ticker",
+                "ticker": "MU",
+                "action_type": "revise",
+                "patch_mode": "append",
+                "reason_summary": "Transition primary archetype to cyclical_compounder",
+                "archetype": "cyclical_compounder",
+            },
+        )
+        self.assertIn("cyclical_compounder", prop_stage["diff_preview"])
+        reg.call_tool("commit_owner_note_update", {"proposal_id": prop_stage["proposal_id"], "confirmed": True})
+        conn = get_db_connection(self.app_cfg)
+        try:
+            row = conn.execute(
+                "SELECT archetype, archetype_confirmed_by_owner FROM companies WHERE ticker='MU'"
+            ).fetchone()
+            self.assertEqual(row["archetype"], "cyclical_compounder")
+            self.assertEqual(row["archetype_confirmed_by_owner"], 1)
+        finally:
+            conn.close()
+
 
 if __name__ == "__main__":
     unittest.main()

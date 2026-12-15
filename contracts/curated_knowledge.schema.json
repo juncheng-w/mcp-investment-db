@@ -19,7 +19,7 @@
   "properties": {
     "schema_version": { "type": "string", "const": "1.0.0" },
     "ticker": { "type": "string" },
-    "archetype": { "type": "string", "enum": ["compounder", "cyclical", "transition_capex", "deep_value"] },
+    "archetype": { "type": "string", "enum": ["compounder", "cyclical", "transition_capex", "deep_value", "real_asset_royalty", "cyclical_compounder"] },
     "updated_at": { "type": "string", "format": "date-time" },
     "profile": {
       "type": "object",

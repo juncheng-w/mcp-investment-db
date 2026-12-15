@@ -6,7 +6,16 @@ import re
 from pathlib import Path
 from typing import Any
 
-ALLOWED_ARCHETYPES = frozenset({"compounder", "cyclical", "transition_capex", "deep_value"})
+ALLOWED_ARCHETYPES = frozenset(
+    {
+        "compounder",
+        "cyclical",
+        "transition_capex",
+        "deep_value",
+        "real_asset_royalty",
+        "cyclical_compounder",
+    }
+)
 ALLOWED_PROMISE_STATUSES = frozenset({"pending", "kept", "partially_kept", "missed", "withdrawn"})
 
 _WS_RE = re.compile(r"[\s|]+")

@@ -106,6 +106,65 @@
         "管理层拒绝止血或继续向沉没业务投钱",
         "债务契约违约或低位增发严重稀释老股东"
       ]
+    },
+    "real_asset_royalty": {
+      "label_zh": "轻资产实物特许权 / 资源收租",
+      "golden_samples": [],
+      "preferred_fcf_metric": "fcf_ex_sbc",
+      "primary_metrics": [
+        "fcf_yield_ex_sbc",
+        "fcf_yield_ex_sbc_hist_percentile",
+        "roic",
+        "gross_margin",
+        "operating_margin",
+        "ev_ebitda",
+        "ev_ebitda_hist_percentile",
+        "net_debt_to_ebitda",
+        "net_buyback_yield"
+      ],
+      "deemphasized_metrics": ["dio", "capex_to_dep"],
+      "qualitative_focus": [
+        "特许权组合实物产量内生变化（如黄金当量/权益产量）vs 单纯商品价格涨幅拆分",
+        "底层资产剩余储量寿命、一级法域（Tier-1）集中度与矿权/水权税率或停产风险",
+        "零/低杠杆扩表纪律：新签流协议/特许权收购增量 ROIC 与股权稀释约束",
+        "与重资产矿企或油服商的成本绝缘度（是否承担直接开采通胀与维持性 CapEx）"
+      ],
+      "red_team_themes": [
+        "商品价格高位掩盖底层实物产量枯竭，价格回落后引发产量与估值双杀",
+        "矿权或资源所在法域突发停产、特许权加税、环保撤销或全球最低税抬升有效税率",
+        "在周期高位举债高溢价收租扩表，导致新增协议增量 ROIC 跌破资金成本"
+      ]
+    },
+    "cyclical_compounder": {
+      "label_zh": "高 ROIC 周期性复利 / 瓶颈设备与工程",
+      "golden_samples": [],
+      "preferred_fcf_metric": "fcf_ex_sbc",
+      "primary_metrics": [
+        "roic",
+        "ev_ebitda",
+        "ev_ebitda_hist_percentile",
+        "ev_sales",
+        "ev_sales_hist_percentile",
+        "pb",
+        "pb_hist_percentile",
+        "gross_margin",
+        "operating_margin",
+        "fcf_yield_ex_sbc",
+        "capex_to_dep",
+        "net_debt_to_ebitda"
+      ],
+      "deemphasized_metrics": [],
+      "qualitative_focus": [
+        "下游资本开支周期位置及在手订单/积压订单（Backlog/RPO）向真实利润率转化可读性",
+        "跨周期平均 ROIC 中枢、技术/供应链垄断壁垒与议价能力持久性",
+        "营运资金（工程预收款/合同负债/存货）波动对表观 FCF 水分与稳态现金流的还原",
+        "扩产期 CapEx/折旧位置以及技工/供应链通胀对固定价合同毛利的侵蚀风险"
+      ],
+      "red_team_themes": [
+        "以周期顶峰利润率叠加偏高历史估值分位，错把强周期高点当成低估值稳定复利",
+        "下游龙头客户集中砍单或放缓 CapEx，引发订单增速、产能利用率与估值共振回撤",
+        "新签订单放缓触发预收款营运资金反向净流出，暴露稳态真实 FCF 低于表观现金流"
+      ]
     }
   }
 }

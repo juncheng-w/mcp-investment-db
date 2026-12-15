@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS companies (
     sector TEXT,
     industry TEXT,
     exchange TEXT,
-    archetype TEXT CHECK (archetype IN ('compounder', 'cyclical', 'transition_capex', 'deep_value') OR archetype IS NULL),
+    archetype TEXT CHECK (archetype IN ('compounder', 'cyclical', 'transition_capex', 'deep_value', 'real_asset_royalty', 'cyclical_compounder') OR archetype IS NULL),
     archetype_confirmed_by_owner INTEGER NOT NULL DEFAULT 0, -- 0=未确认/AI建议, 1=Owner已拍板
     notes_summary TEXT,
     updated_at TEXT NOT NULL

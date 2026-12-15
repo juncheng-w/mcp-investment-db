@@ -71,6 +71,34 @@ ARCHETYPE_GUIDANCE_EN: dict[str, dict[str, Any]] = {
             "Debt covenant breach or highly dilutive equity issuance near trough prices",
         ],
     },
+    "real_asset_royalty": {
+        "label": "Asset-Light Real-Asset Royalty / Streaming Franchise",
+        "qualitative_focus": [
+            "Underlying physical volume trends (attributable production units) separated from commodity spot-price tailwinds",
+            "Reserve life, depletion profile, Tier-1 jurisdiction mix, and royalty/water/mineral tax or suspension risk",
+            "Balance-sheet discipline on new royalty/streaming acquisitions: incremental ROIC, leverage, and equity dilution",
+            "Cost insulation from direct operating, labor, and sustaining CapEx inflation borne by asset operators",
+        ],
+        "red_team_themes": [
+            "Spot commodity strength masking secular volume depletion across producing royalty assets",
+            "Sovereign, permitting, royalty-rate, or minimum-tax regime shocks shutting in or repricing core assets",
+            "Overpaying with debt or equity near cycle-peak commodity prices, pushing incremental ROIC below cost of capital",
+        ],
+    },
+    "cyclical_compounder": {
+        "label": "High-ROIC Cyclical Compounder / Bottleneck Equipment & Engineering",
+        "qualitative_focus": [
+            "Customer CapEx cycle positioning and visibility from backlog/orders into realized revenue and operating margin",
+            "Through-cycle average ROIC, technological or supply-chain bottlenecks, and true pricing power durability",
+            "Working-capital swings (customer prepayments, contract liabilities, inventory) separating steady-state FCF from peak inflows",
+            "Expansion CapEx intensity, labor/supply cost inflation, and fixed-price contract execution discipline",
+        ],
+        "red_team_themes": [
+            "Mistaking peak-cycle margins and elevated valuation percentiles (EV/EBITDA, EV/Sales) for a low-multiple compounder",
+            "Concentrated customer CapEx moderation compressing backlog growth, utilization, and valuation simultaneously",
+            "Order slowdown triggering working-capital outflows that expose steady-state FCF well below headline cash conversion",
+        ],
+    },
 }
 
 

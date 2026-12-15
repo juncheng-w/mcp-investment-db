@@ -25,7 +25,7 @@ from modules.briefing_engine import (
     load_evidence_links,
     normalize_theme_id,
 )
-from modules.core_store import AppConfig, get_db_connection, validate_ticker
+from modules.core_store import AppConfig, get_db_connection, load_archetypes, validate_ticker
 from modules.core_store.logging_utils import utc_now_iso
 from modules.qualitative_curator import ALLOWED_RISK_TRAITS
 
@@ -36,7 +36,16 @@ _CONFIRMED_ARCHETYPE_RE = re.compile(r"已确认原型（Archetype）[^`]*`([a-z
 _LAST_UPDATED_RE = re.compile(r"(?m)^-\s*\*\*最后确认更新时间\*\*：`([^`]+)`")
 _THEME_DEF_RE = re.compile(r"(?m)^-\s*\*\*主题定义\*\*：(.+)$")
 _PLACEHOLDER_BODY = "- （待补充）"
-_VALID_ARCHETYPES = frozenset({"compounder", "cyclical", "transition_capex", "deep_value"})
+_VALID_ARCHETYPES = frozenset(
+    {
+        "compounder",
+        "cyclical",
+        "transition_capex",
+        "deep_value",
+        "real_asset_royalty",
+        "cyclical_compounder",
+    }
+)
 _ACTION_LABELS = {
     "add": "新增判断",
     "revise": "修正假设",
@@ -827,6 +836,7 @@ def propose_owner_note_update(
     core_positioning: str | None = None,
     linked_themes: list[str] | None = None,
     risk_traits: list[str] | None = None,
+    archetype: str | None = None,
     patch_mode: str = "replace",
     section_edits: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
@@ -860,6 +870,16 @@ def propose_owner_note_update(
     )
     norm_linked_themes = _normalize_linked_themes_input(linked_themes)
     norm_risk_traits = _normalize_risk_traits_input(risk_traits)
+    norm_archetype: str | None = None
+    if archetype is not None:
+        if target["scope"] != "ticker":
+            raise OwnerNotesError("archetype 参数仅适用于 scope='ticker' 的单标的笔记")
+        norm_archetype = str(archetype).strip().lower()
+        valid_archetypes = set(load_archetypes(config).keys()) | set(_VALID_ARCHETYPES)
+        if norm_archetype not in valid_archetypes:
+            raise OwnerNotesError(
+                f"非法 archetype: {archetype!r}，允许值为: {', '.join(sorted(valid_archetypes))}"
+            )
 
     if (
         main_judgment is None
@@ -867,11 +887,12 @@ def propose_owner_note_update(
         and core_positioning is None
         and norm_linked_themes is None
         and norm_risk_traits is None
+        and norm_archetype is None
         and not has_section_edits
     ):
         raise OwnerNotesError(
             "至少需要提供 investment_thesis_and_horizon（或 cycle_horizon_judgment）、"
-            "valuation_anchor_and_kill_criteria、core_positioning、linked_themes、risk_traits 或 section_edits 之一"
+            "valuation_anchor_and_kill_criteria、core_positioning、linked_themes、risk_traits、archetype 或 section_edits 之一"
         )
 
     note_path: Path = target["note_path"]
@@ -917,11 +938,18 @@ def propose_owner_note_update(
         finally:
             conn.close()
         company_name = row["company_name"] if row else None
-        archetype = row["archetype"] if row else None
+        db_archetype = row["archetype"] if row else None
+        existing_arch_m = _CONFIRMED_ARCHETYPE_RE.search(existing_md or "")
+        existing_arch = (
+            existing_arch_m.group(1)
+            if existing_arch_m and existing_arch_m.group(1) != "待确认"
+            else None
+        )
+        effective_archetype = norm_archetype or db_archetype or existing_arch
         proposed_md = _render_ticker_note_markdown(
             ticker=norm_ticker,
             company_name=company_name,
-            archetype=archetype,
+            archetype=effective_archetype,
             existing_md=existing_md,
             thesis_and_horizon=final_judgment,
             valuation_anchor_and_kill_criteria=final_kill,
@@ -1049,7 +1077,8 @@ def commit_owner_note_update(
     _atomic_write(note_path, proposal["proposed_content"])
     if target["scope"] == "ticker" and target["ticker"]:
         arch_match = _CONFIRMED_ARCHETYPE_RE.search(proposal["proposed_content"])
-        if arch_match and arch_match.group(1) in _VALID_ARCHETYPES:
+        valid_archetypes = set(load_archetypes(config).keys()) | set(_VALID_ARCHETYPES)
+        if arch_match and arch_match.group(1) in valid_archetypes:
             conn = get_db_connection(config)
             try:
                 conn.execute(

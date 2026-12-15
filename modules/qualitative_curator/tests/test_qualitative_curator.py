@@ -525,6 +525,30 @@ class QualitativeCuratorTestCase(unittest.TestCase):
         self.assertGreater(len(merged["qualitative_focus"]), len(comp["qualitative_focus"]))
         self.assertGreater(len(merged["red_team_themes"]), len(comp["red_team_themes"]))
 
+        for new_arch in ("real_asset_royalty", "cyclical_compounder"):
+            g = get_archetype_prompt_guidance(new_arch, {})
+            self.assertTrue(g["qualitative_focus"])
+            self.assertTrue(g["red_team_themes"])
+            ticker = "FNV" if new_arch == "real_asset_royalty" else "FIX"
+            valid_payload = _make_valid_knowledge(
+                ticker,
+                new_arch,
+                "sec_40f_1",
+                "FY2025",
+                "2025-12-31",
+                "Royalty revenue grew strongly.",
+            )
+            from modules.qualitative_curator import validate_knowledge_schema
+
+            self.assertEqual(
+                validate_knowledge_schema(
+                    valid_payload,
+                    expected_ticker=valid_payload["ticker"],
+                    expected_archetype=new_arch,
+                ),
+                [],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

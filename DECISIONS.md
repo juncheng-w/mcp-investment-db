@@ -197,3 +197,19 @@
   3. **`excluded` 分级与 `strike_zone` 严格估值门禁（`delta_monitor` + `mcp_server`）**：
      - `delta_monitor/policy.py` & `tracker.py`：新增 `excluded` 追踪层级（`rss_enabled=False`、`auto_escalate=False`），全池自动巡检跳过 `excluded` 并汇报 `excluded_tickers_skipped`；`strike_zone` 默认 `auto_escalate=False` 且 `should_escalate_ticker` 强制要求存在有效 `strike_zone_val_pctile` 且满足当前最低估值分位 `<= strike_zone_val_pctile`；`list_companies` 工具输出每家标的 `tracking_tier`、`strike_zone_val_pctile`、`auto_escalate` 及 `tracking_tier_counts`。
   4. **验收与重锁**：全量 8 模块 87 项单元测试 100% 通过，独立临时沙箱实测 `FNV`（`40-F` + `6-K` + IFRS 10 年报/15 季报）采集算账完整通过，黄金样本 `V`/`MU`/`ORCL` 零回归；`sec_ingestor` 与 `metrics_engine` 立即恢复 `locked`。
+
+---
+
+## ADR-021：临时解锁 `contracts/` 与 `core_store` 落地公司原型方案 B（扩至 6 大主原型 + 安全 SQLite 约束迁移 + 两段式原型切换）（已重新锁定）
+- **日期**：2026-12-15
+- **状态**：Accepted（Owner 明确授权解锁 `core_store` 与 `contracts/`，迁移与验收完毕后立即恢复 `locked`）
+- **背景**：在 `ADR-020` 落地 `risk_traits` 辅助风控标签的基础上，股票池扩容暴露出既有 4 主原型（`compounder` / `cyclical` / `transition_capex` / `deep_value`）将轻资产实物特许权收租（如 `FNV`、`TPL`）与高 ROIC 周期性设备/工程复利（如 `KLAC`、`FIX`）全部挤在 `compounder` 中；同时 `contracts/metrics_tables.sql` 的 `companies.archetype CHECK` 约束与上游硬编码白名单阻断了新原型落地，且 `propose_owner_note_update` 缺乏结构化 `archetype` 参数以承载企业跨阶段原型迁移。
+- **决策内容**：
+  1. **契约扩充至 6 大主原型（`contracts/`）**：
+     - 在 `contracts/archetypes.json`、`contracts/curated_knowledge.schema.json`、`contracts/metrics_tables.sql` 与 `contracts/README.md` 新增两类主原型：`real_asset_royalty`（轻资产实物特许权 / 资源收租）与 `cyclical_compounder`（高 ROIC 周期性复利 / 瓶颈设备与工程），既有 4 类原型配置与历史 17 家标的原样保留。
+  2. **无损 SQLite 表约束迁移（`modules/core_store/storage.py`）**：
+     - 在 `init_workspace` 新增幂等 `_ensure_companies_archetype_check`：检测存量库 `companies` 表 `CHECK` 约束是否包含全部 `archetypes.json` 原型，若缺失则提前提交并在关闭级联外键（`PRAGMA foreign_keys = OFF`）的事务内原子重建 `companies` 并全量拷贝重命名，完成后恢复 `PRAGMA foreign_keys = ON` 与 `PRAGMA foreign_key_check`，避免触发子表 `ON DELETE CASCADE` 误删财报/估值/内部人流水。
+  3. **上游契约对齐与两段式阶段切换（`qualitative_curator` + `mcp_server`）**：
+     - `qualitative_curator/gate.py` 与 `locale.py` 扩展 `ALLOWED_ARCHETYPES` 及纯净中性英文 `ARCHETYPE_GUIDANCE_EN`。
+     - `mcp_server/owner_notes.py` 与 `tools.py` 改为动态读取 `load_archetypes`，并在 `propose_owner_note_update` 新增可选 `archetype` 参数（仅 `scope='ticker'`），使公司随经营阶段切换主原型（如 `compounder ↔ transition_capex`）走严格两段式预览、`_history/` 快照与 `companies.archetype` 同步确认。
+  4. **验收与重锁**：生产库 `metrics.sqlite` 事先冷备至 `.backups/20261215_082432/` 后安全迁移通过（`companies=17`、`financial_periods=915`、`valuation_snapshots=37`、`insider_trades=767`、`pipeline_runs=320` 零行丢失），全量 8 模块 88 项单元测试 100% 通过，`core_store` 与 `contracts/` 立即恢复 `locked` 状态。

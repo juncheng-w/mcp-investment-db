@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import uuid
 from pathlib import Path
@@ -65,6 +66,68 @@ def load_archetypes(config: AppConfig) -> dict[str, Any]:
     return archetypes
 
 
+_COMPANIES_DDL_RE = re.compile(
+    r"CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?companies\s*\((.*?)\)\s*;",
+    re.IGNORECASE | re.DOTALL,
+)
+_ARCHETYPE_CHECK_IN_RE = re.compile(r"archetype\s+IN\s*\(([^)]+)\)", re.IGNORECASE)
+
+
+def _ensure_companies_archetype_check(
+    conn: sqlite3.Connection, config: AppConfig, ddl: str
+) -> bool:
+    """若存量 companies 表的 CHECK 约束滞后于 archetypes.json，则在关闭级联外键的事务内安全重建迁移。"""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='companies';"
+    ).fetchone()
+    if row is None or not row["sql"]:
+        return False
+
+    expected = set(load_archetypes(config).keys())
+    in_match = _ARCHETYPE_CHECK_IN_RE.search(row["sql"])
+    if in_match is not None:
+        current = set(re.findall(r"'([^']+)'", in_match.group(1)))
+        if expected.issubset(current):
+            return False
+
+    ddl_match = _COMPANIES_DDL_RE.search(ddl)
+    if ddl_match is None:
+        raise StorageError("contracts/metrics_tables.sql 中未找到 companies 建表定义")
+    cols_body = ddl_match.group(1)
+
+    existing_cols = [
+        r["name"] for r in conn.execute("PRAGMA table_info(companies);").fetchall()
+    ]
+    if not existing_cols:
+        raise StorageError("无法读取既有 companies 表列结构")
+    col_list = ", ".join(existing_cols)
+
+    # SQLite 必须在无活动事务时切换 PRAGMA foreign_keys，避免 DROP TABLE companies 触发子表 ON DELETE CASCADE
+    conn.commit()
+    conn.execute("PRAGMA foreign_keys = OFF;")
+    try:
+        conn.execute("BEGIN IMMEDIATE;")
+        conn.execute("DROP TABLE IF EXISTS companies_new;")
+        conn.execute(f"CREATE TABLE companies_new ({cols_body});")
+        conn.execute(
+            f"INSERT INTO companies_new ({col_list}) SELECT {col_list} FROM companies;"
+        )
+        conn.execute("DROP TABLE companies;")
+        conn.execute("ALTER TABLE companies_new RENAME TO companies;")
+        conn.commit()
+    except Exception:
+        if conn.in_transaction:
+            conn.rollback()
+        raise
+    finally:
+        conn.execute("PRAGMA foreign_keys = ON;")
+
+    fk_errors = conn.execute("PRAGMA foreign_key_check;").fetchall()
+    if fk_errors:
+        raise StorageError(f"重建 companies 表后外键一致性校验失败: {fk_errors[0]}")
+    return True
+
+
 def get_db_connection(config: AppConfig) -> sqlite3.Connection:
     """获取启用外键约束与按列名读取的 SQLite 连接。"""
     if not config.metrics_db_path.parent.exists():
@@ -96,11 +159,12 @@ def init_workspace(config: AppConfig) -> dict[str, Any]:
     for directory in required_dirs:
         directory.mkdir(parents=True, exist_ok=True)
 
-    # 2. 按 contracts/metrics_tables.sql 建表（单点权威来源）
+    # 2. 按 contracts/metrics_tables.sql 建表（单点权威来源），并在存量库上幂等同步 CHECK 约束
     ddl = sql_path.read_text(encoding="utf-8")
     conn = get_db_connection(config)
     try:
         conn.executescript(ddl)
+        _ensure_companies_archetype_check(conn, config, ddl)
         rows = conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';"
         ).fetchall()
