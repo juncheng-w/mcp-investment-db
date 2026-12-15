@@ -19,8 +19,8 @@
   - **L2 人类驾驶舱与 MCP 网关**（`04_owner_notes/`、`evidence_links.json`、`mcp_server`）：宏观/行业 Theme/个股三层笔记架构，强制走 **`propose -> 人类确认 -> commit`** 两段式提交与 `_history/` 自动快照回滚。
   - **L3 外部战略 AI**：经由 `/mcp`（HTTPS + OAuth 2.1）或本地 `stdio` 接入，秒查 0 Token 确定性档案并异步派发单并发后台任务。
 - **原文溯源门禁（Verbatim Citation Gate）**：AI 抽取的所有商业模式、周期口径与管理层承诺必须通过 Schema 校验及原文锚点存在性核验，杜绝编造引用。
-- **底层全量算账 + 上层原型路由（Archetype）**：底层统一并行计算多口径财务与估值指标，上层按公司原型（`compounder`、`cyclical`、`transition_capex`、`deep_value`）路由横评矩阵与红队证伪清单。
-- **内置 MCP Server（17 项工具 + 4 项 Prompt 模板）**：覆盖 0 Token 只读档案查询、原文全文检索、动态跟踪四关漏斗、三层驾驶舱两段式提交、API 费用账本与单并发防重任务队列（英文控制面，支持 SSE 流式保活与可配置语言/时区的 SMTP 进度/费用通知）。
+- **底层全量算账 + 上层原型路由（Archetype）**：底层统一并行计算多口径财务与估值指标，上层按 6 大公司原型（`compounder`、`cyclical`、`transition_capex`、`deep_value`、`real_asset_royalty`、`cyclical_compounder`）及辅助风控标签路由横评矩阵与红队证伪清单。
+- **内置 MCP Server（18 项工具 + 5 项 Prompt 模板）**：覆盖 0 Token 只读档案查询、原文全文检索、动态跟踪四关漏斗、三层驾驶舱两段式提交、API 费用账本与单并发防重任务队列（英文控制面，支持 SSE 流式保活与可配置语言/时区的 SMTP 进度/费用通知）。
 
 ---
 
@@ -29,13 +29,13 @@
 | 顺序 | 模块 | 路径 | 职责概要 |
 | :- | :--- | :--- | :--- |
 | 1 | `core_store` | `modules/core_store/` | 四层目录初始化、`.env` 加载、SQLite 建表、Manifest 读写与日志工具 |
-| 2 | `sec_ingestor` | `modules/sec_ingestor/` | SEC EDGAR `submissions`、`companyfacts`（10–15 年 XBRL）、`10-K/20-F/10-Q/8-K/6-K/DEF 14A`、`Form 4` 采集 |
+| 2 | `sec_ingestor` | `modules/sec_ingestor/` | SEC EDGAR `submissions`、`companyfacts`（10–15 年 XBRL）、`10-K/20-F/40-F/10-Q/8-K/6-K/DEF 14A`、`Form 4` 采集 |
 | 3 | `market_ingestor` | `modules/market_ingestor/` | 10 年日线行情拉取（内置 429 自动回退 `curl --http2`）与手工电话会底稿登记 |
 | 4 | `metrics_engine` | `modules/metrics_engine/` | 纯确定性财务指标、双口径 FCF、历史分位与内部人交易计算及 CSV 导出 |
 | 5 | `qualitative_curator` | `modules/qualitative_curator/` | 分层 LLM 抽取（`extractor`/`auditor`/`repair`）+ 原文出处门禁校验 |
 | 6 | `briefing_engine` | `modules/briefing_engine/` | 《研究委托单》执行、横评矩阵、Map-Reduce 断点续跑简报、双链证据网与 Obsidian 同步 |
 | 7 | `delta_monitor` | `modules/delta_monitor/` | 持有期增量 Diff、Yahoo RSS + 事件收件箱四关漏斗、优先级门控复核与 Theme 反链传导 |
-| 8 | `mcp_server` | `modules/mcp_server/` | 零依赖 Streamable HTTP (`/mcp`) + OAuth 2.1 & `stdio` MCP 网关（17 项工具 + 4 项 Prompt 模板） |
+| 8 | `mcp_server` | `modules/mcp_server/` | 零依赖 Streamable HTTP (`/mcp`) + OAuth 2.1 & `stdio` MCP 网关（18 项工具 + 5 项 Prompt 模板） |
 
 ---
 
@@ -48,7 +48,7 @@
 | 角色 / 层级 | 环境变量（可选共享缺省） | 调用模块 | 负责内容 |
 | :--- | :--- | :--- | :--- |
 | **`triage`** | `LLM_MODEL_TRIAGE`（`-> LLM_MODEL_FAST`） | `qualitative_curator`、`delta_monitor` | 从 `8-K / DEF 14A` 提炼 3–5 条关键原文线索；对突发新闻 / RSS 事件做批量假设初筛（`NO_IMPACT` / `REINFORCES` / `CHALLENGES`）及红线初评（`SAFE` / `APPROACHING` / `TRIGGERED` / `INSUFFICIENT_DATA`）。 |
-| **`extractor`** | `LLM_MODEL_EXTRACTOR`（`-> LLM_MODEL_FAST`） | `qualitative_curator` | 消化大上下文切片底稿（`10-K / 20-F / 10-Q / 8-K / 6-K / DEF 14A` 与电话会），抽取 `profile`、Append-Only `cycle_timeline` 与 `promise_tracker`，并附上严格逐字的英文原话引文。 |
+| **`extractor`** | `LLM_MODEL_EXTRACTOR`（`-> LLM_MODEL_FAST`） | `qualitative_curator` | 消化大上下文切片底稿（`10-K / 20-F / 40-F / 10-Q / 8-K / 6-K / DEF 14A` 与电话会），抽取 `profile`、Append-Only `cycle_timeline` 与 `promise_tracker`，并附上严格逐字的英文原话引文。 |
 | **`repair`** | `LLM_MODEL_REPAIR`（`-> LLM_MODEL_FAST`） | `qualitative_curator`、`briefing_engine` | 当引用门禁、Anchor ID 或 JSON 结构校验失败时，仅对出错区块做局部修复，避免整包重跑浪费高阶模型费用。 |
 | **`auditor`** | `LLM_MODEL_AUDITOR`（`-> LLM_MODEL_CURATOR`） | `qualitative_curator`、`briefing_engine`、`delta_monitor` | 设计下行风险路径与可量化证伪指标（`kill_criteria`）；当简报标的数 `> 3` 时负责 Map 阶段单公司分批初审；在预算门控放行时（仅 `core` / 阈值区）对受挑战假设做 Stage B 复核裁决。 |
 | **`reasoner`** | `LLM_MODEL_REASONER` | `briefing_engine` | 执行 `<= 3` 标的的单次全量简报推演，或 `> 3` 标的 Map-Reduce Reduce 阶段的跨公司横向总装与 `Theme:` 枢纽双链构建。 |
@@ -133,7 +133,7 @@ done
 1. [`STANDARDS.md`](STANDARDS.md) — 多 Agent 模块化工程宪法
 2. [`SPEC.md`](SPEC.md) — 业务规格、原型分类与非目标边界
 3. [`ARCHITECTURE.md`](ARCHITECTURE.md) — 模块拆分、数据流向与锁区状态表
-4. [`DECISIONS.md`](DECISIONS.md) — 架构决策账本（`ADR-001` ~ `ADR-018`）
+4. [`DECISIONS.md`](DECISIONS.md) — 架构决策账本（`ADR-001` ~ `ADR-023`）
 5. [`contracts/README.md`](contracts/README.md) — 跨模块 JSON Schema、SQL DDL 与原型定义
 6. [`CONTRIBUTING.md`](CONTRIBUTING.md) — 贡献规范与测试要求
 7. [`SECURITY.md`](SECURITY.md) — 安全规范与漏洞反馈

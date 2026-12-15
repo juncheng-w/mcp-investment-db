@@ -8,7 +8,7 @@
   4. 解析 Form 4 原始 XML 提取内部人买卖流水及 `10b5-1` 自动计划标记；
   5. 幂等写入 `data/02_metrics_db/metrics.sqlite`，并导出 Excel 友好（UTF-8-BOM、百万美元 `$M` 单位）审计 CSV 至 `data/02_metrics_db/exports/`。
 - **不负责**：任何网络请求或 AI / LLM 文本总结。
-- **外部依赖**：无（100% Python 3.14 标准库）。
+- **外部依赖**：无（100% Python 3.12+ 标准库）。
 
 ## 2. 一键运行命令（在项目根目录执行）
 

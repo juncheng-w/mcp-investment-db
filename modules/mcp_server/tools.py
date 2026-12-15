@@ -22,6 +22,7 @@ from modules.briefing_engine import (
 from modules.core_store import (
     AppConfig,
     get_db_connection,
+    get_logger,
     init_workspace,
     load_archetypes,
     load_manifest,
@@ -46,6 +47,12 @@ from modules.qualitative_curator import (
     infer_deterministic_risk_traits,
     summarize_cost_ledger,
 )
+from modules.qualitative_curator.llm_client import (
+    LlmResponse,
+    observe_llm_responses,
+    summarize_llm_responses,
+)
+from modules.qualitative_curator.pricing import record_cost_ledger_entry
 from modules.sec_ingestor import ingest_ticker
 
 from .jobs import JobManager
@@ -642,9 +649,11 @@ def _search_raw_filings(
         match_inflections=match_inflections,
     )
 
+    vault_root = vault_dir.resolve()
+    truncated = False
     for art in ok_arts:
-        fpath = vault_dir / art["relative_path"]
-        if not fpath.is_file():
+        fpath = (vault_dir / art["relative_path"]).resolve()
+        if not fpath.is_relative_to(vault_root) or not fpath.is_file():
             continue
         text = fpath.read_text(encoding="utf-8", errors="replace")
 
@@ -711,6 +720,8 @@ def _search_raw_filings(
             continue
 
         selected = filtered_items[offset_idx : offset_idx + per_doc_cap]
+        if len(filtered_items) > offset_idx + per_doc_cap:
+            truncated = True
         doc_summaries.append(
             {
                 "artifact_id": art["artifact_id"],
@@ -724,9 +735,11 @@ def _search_raw_filings(
         )
         for item in selected:
             if len(hits) >= 24:
+                truncated = True
                 break
             hits.append(item)
         if len(hits) >= 24:
+            truncated = True
             break
 
     return {
@@ -744,6 +757,7 @@ def _search_raw_filings(
             "offset": offset_idx,
             "max_hits_per_doc": per_doc_cap,
         },
+        "truncated": truncated,
         "hits_count": len(hits),
         "skipped_zero_hit_docs": skipped_zero_hit_docs,
         "doc_summaries": doc_summaries,
@@ -1392,12 +1406,31 @@ class McpToolRegistry:
 
         if name == "check_deltas":
             tickers = _safe_tickers(args.get("tickers"))
-            return run_delta_monitor(
-                self.config,
-                tickers,
-                with_ai=bool(args.get("with_ai", False)),
-                commit_baseline=bool(args.get("commit_baseline", False)),
-            )
+            with_ai = bool(args.get("with_ai", False))
+            commit_baseline = bool(args.get("commit_baseline", False))
+            observed: list[LlmResponse] = []
+            try:
+                with observe_llm_responses(observed.append):
+                    return run_delta_monitor(
+                        self.config,
+                        tickers,
+                        with_ai=with_ai,
+                        commit_baseline=commit_baseline,
+                    )
+            finally:
+                if observed:
+                    try:
+                        record_cost_ledger_entry(
+                            self.jobs._state_dir,
+                            source="mcp_sync",
+                            job_id=None,
+                            job_type="check_deltas",
+                            tickers=tickers,
+                            status="succeeded",
+                            llm_usage=summarize_llm_responses(observed),
+                        )
+                    except Exception as exc:
+                        get_logger("mcp_server").warning("Failed to record sync check_deltas ledger: %s", exc)
 
         if name == "propose_owner_note_update":
             lt_raw = args.get("linked_themes")
@@ -1507,6 +1540,8 @@ class McpToolRegistry:
                             "has_valuation_snapshot": met_res.get("valuation_snapshot") is not None,
                         }
                     except Exception as exc:
+                        if t in partial_tickers:
+                            partial_tickers.remove(t)
                         t_rec["status"] = "failed"
                         t_rec["errors"].append(f"{type(exc).__name__}: {exc}")
                         failed_tickers.append(t)
@@ -1761,15 +1796,34 @@ class McpToolRegistry:
                 if triage_now:
                     pol_doc = load_tracking_policy(self.config)
                     pol = get_ticker_policy(pol_doc, norm_t)
-                    bundle = gather_ticker_dossier_inputs(self.config, norm_t)
-                    out["triage"] = triage_pending_events_for_ticker(
-                        self.config,
-                        None,
-                        ticker=norm_t,
-                        bundle=bundle,
-                        policy_entry=pol,
-                        force_no_escalate=force_no_escalate,
+                    bundle = gather_ticker_dossier_inputs(
+                        self.config, norm_t, include_owner_notes=False
                     )
+                    observed_tr: list[LlmResponse] = []
+                    try:
+                        with observe_llm_responses(observed_tr.append):
+                            out["triage"] = triage_pending_events_for_ticker(
+                                self.config,
+                                None,
+                                ticker=norm_t,
+                                bundle=bundle,
+                                policy_entry=pol,
+                                force_no_escalate=force_no_escalate,
+                            )
+                    finally:
+                        if observed_tr:
+                            try:
+                                record_cost_ledger_entry(
+                                    self.jobs._state_dir,
+                                    source="mcp_sync",
+                                    job_id=None,
+                                    job_type="ingest_market_event_triage",
+                                    tickers=[norm_t],
+                                    status="succeeded",
+                                    llm_usage=summarize_llm_responses(observed_tr),
+                                )
+                            except Exception as exc:
+                                get_logger("mcp_server").warning("Failed to record sync triage ledger: %s", exc)
                 return out
 
             # Multi-ticker / Theme fan-out path
@@ -1835,15 +1889,34 @@ class McpToolRegistry:
                 rec: dict[str, Any] = {"ingest": ing}
                 if triage_now and pol_doc is not None:
                     pol = get_ticker_policy(pol_doc, t)
-                    bundle = gather_ticker_dossier_inputs(self.config, t)
-                    rec["triage"] = triage_pending_events_for_ticker(
-                        self.config,
-                        None,
-                        ticker=t,
-                        bundle=bundle,
-                        policy_entry=pol,
-                        force_no_escalate=force_no_escalate,
+                    bundle = gather_ticker_dossier_inputs(
+                        self.config, t, include_owner_notes=False
                     )
+                    observed_fan: list[LlmResponse] = []
+                    try:
+                        with observe_llm_responses(observed_fan.append):
+                            rec["triage"] = triage_pending_events_for_ticker(
+                                self.config,
+                                None,
+                                ticker=t,
+                                bundle=bundle,
+                                policy_entry=pol,
+                                force_no_escalate=force_no_escalate,
+                            )
+                    finally:
+                        if observed_fan:
+                            try:
+                                record_cost_ledger_entry(
+                                    self.jobs._state_dir,
+                                    source="mcp_sync",
+                                    job_id=None,
+                                    job_type="ingest_market_event_triage",
+                                    tickers=[t],
+                                    status="succeeded",
+                                    llm_usage=summarize_llm_responses(observed_fan),
+                                )
+                            except Exception as exc:
+                                get_logger("mcp_server").warning("Failed to record sync fanout triage ledger: %s", exc)
                 per_ticker_results[t] = rec
 
             return {
@@ -1888,6 +1961,7 @@ class McpToolRegistry:
                     "refresh_rss": refresh_rss,
                     "with_ai": with_ai,
                     "force_no_escalate": force_no_escalate,
+                    "commit_baseline": commit_baseline,
                 },
                 _job,
                 deduplicate_active=True,

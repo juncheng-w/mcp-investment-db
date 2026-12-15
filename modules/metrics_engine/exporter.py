@@ -28,6 +28,14 @@ def _to_num(val: float | None, digits: int = 2) -> str:
     return f"{val:.{digits}f}"
 
 
+def _to_shares(val: float | None) -> str:
+    if val is None:
+        return ""
+    if abs(val - round(val)) < 1e-4:
+        return f"{val:.0f}"
+    return f"{val:.3f}".rstrip("0").rstrip(".")
+
+
 def export_ticker_csvs(conn: sqlite3.Connection, exports_dir: Path, ticker: str) -> dict[str, str]:
     """为单家公司导出年度指标、季度指标与内部人交易三张 Excel 审计表（UTF-8-BOM）。"""
     exports_dir.mkdir(parents=True, exist_ok=True)
@@ -50,6 +58,7 @@ def export_ticker_csvs(conn: sqlite3.Connection, exports_dir: Path, ticker: str)
             "fiscal_period",
             "period_end_date",
             "filing_date",
+            "currency",
             "source",
             "revenue_usd_m",
             "gross_profit_usd_m",
@@ -75,8 +84,11 @@ def export_ticker_csvs(conn: sqlite3.Connection, exports_dir: Path, ticker: str)
             "tbv_usd_m",
             "roic_pct",
             "net_debt_to_ebitda",
+            "interest_expense_usd_m",
             "interest_coverage",
             "inventory_usd_m",
+            "accounts_receivable_usd_m",
+            "accounts_payable_usd_m",
             "dio_days",
             "dso_days",
             "diluted_shares_m",
@@ -93,6 +105,7 @@ def export_ticker_csvs(conn: sqlite3.Connection, exports_dir: Path, ticker: str)
                         r["fiscal_period"],
                         r["period_end_date"],
                         r["filing_date"] or "",
+                        r["currency"] or "USD",
                         r["source"],
                         _to_m(r["revenue"]),
                         _to_m(r["gross_profit"]),
@@ -118,8 +131,11 @@ def export_ticker_csvs(conn: sqlite3.Connection, exports_dir: Path, ticker: str)
                         _to_m(r["tangible_book_value"]),
                         _to_pct(r["roic"]),
                         _to_num(r["net_debt_to_ebitda"], 2),
+                        _to_m(r["interest_expense"]),
                         _to_num(r["interest_coverage"], 2),
                         _to_m(r["inventory"]),
+                        _to_m(r["accounts_receivable"]),
+                        _to_m(r["accounts_payable"]),
                         _to_num(r["dio"], 1),
                         _to_num(r["dso"], 1),
                         _to_m(r["diluted_shares"]),
@@ -166,7 +182,7 @@ def export_ticker_csvs(conn: sqlite3.Connection, exports_dir: Path, ticker: str)
                     r["insider_title"] or "",
                     r["transaction_type"] or "",
                     flag,
-                    _to_num(r["shares"], 0),
+                    _to_shares(r["shares"]),
                     _to_num(r["price"], 2),
                     _to_num(r["total_value"], 2),
                     r["source_doc"] or "",
@@ -198,6 +214,7 @@ def export_summary_comparison_csv(
         "ev_sales_hist_pctile",
         "ev_ebitda",
         "ev_ebitda_hist_pctile",
+        "ev_ebit",
         "fcf_yield_std_pct",
         "fcf_yield_ex_sbc_pct",
         "fcf_yield_ex_sbc_pctile",
@@ -273,6 +290,7 @@ def export_summary_comparison_csv(
                     _to_pct(s("ev_sales_hist_percentile")),
                     _to_num(s("ev_ebitda"), 2),
                     _to_pct(s("ev_ebitda_hist_percentile")),
+                    _to_num(s("ev_ebit"), 2),
                     _to_pct(s("fcf_yield_standard")),
                     _to_pct(s("fcf_yield_ex_sbc")),
                     _to_pct(s("fcf_yield_ex_sbc_hist_percentile")),

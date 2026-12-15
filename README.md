@@ -18,14 +18,14 @@ Instead of one-off AI chat summaries, this system maintains a compounding, local
   - **L1 Blind-Audited AI Curators** (`qualitative_curator`, `delta_monitor`): Read only raw filings and deterministic metrics; **strictly blocked from reading human notes** (`04_owner_notes/`) to avoid confirmation bias.
   - **L2 Human Cockpit & MCP Gateway** (`04_owner_notes/`, `evidence_links.json`, `mcp_server`): Three-scope note hierarchy (`macro` / `theme` / `ticker`) protected by **two-phase commit** (`propose -> confirm -> commit`) and automatic `_history/` snapshot rollback.
   - **L3 External Strategic AI**: Connects via MCP (`Streamable HTTP + OAuth 2.1` or `stdio`) to query zero-token deterministic dossiers, debate theses, and dispatch single-concurrency background jobs.
-- **Verbatim Citation Gate**: Every qualitative claim extracted by LLMs must pass schema and anchor-existence verification against real SEC filings (`10-K`, `20-F`, `10-Q`, `8-K`, `6-K`, `DEF 14A`) or manually registered earnings transcripts.
-- **Archetype-Aware Analysis**: Computes all financial metrics uniformly at the storage layer, then routes analysis, peer matrices, and red-team kill criteria by company archetype (`compounder`, `cyclical`, `transition_capex`, `deep_value`).
-- **Built-in MCP Server (17 Tools & 4 Prompt Templates)**:
-  - Zero-token read tools (`list_companies`, `get_decision_dossier`, `search_raw_filings`, `get_evidence_links`, `get_latest_briefing`, `get_job_status`, `get_api_cost_summary`).
+- **Verbatim Citation Gate**: Every qualitative claim extracted by LLMs must pass schema and anchor-existence verification against real SEC filings (`10-K`, `20-F`, `40-F`, `10-Q`, `8-K`, `6-K`, `DEF 14A`) or manually registered earnings transcripts.
+- **Archetype-Aware Analysis**: Computes all financial metrics uniformly at the storage layer, then routes analysis, peer matrices, and red-team kill criteria by company archetype (`compounder`, `cyclical`, `transition_capex`, `deep_value`, `real_asset_royalty`, `cyclical_compounder`) plus deterministic risk traits.
+- **Built-in MCP Server (18 Tools & 5 Prompt Templates)**:
+  - Zero-token read tools (`list_companies`, `get_decision_dossier`, `search_raw_filings`, `get_owner_notes`, `get_evidence_links`, `get_latest_briefing`, `get_job_status`, `get_api_cost_summary`).
   - Dynamic tracking & delta tools (`check_deltas`, `manage_tracking_policy`, `ingest_market_event`).
   - Two-phase owner note management (`propose_owner_note_update`, `commit_owner_note_update`, `rollback_owner_note`).
   - Serial background dispatchers (`dispatch_ingest_and_metrics`, `dispatch_curate`, `dispatch_briefing`, `dispatch_tracking_cycle`) with deduplication, SSE streaming heartbeats, and configurable-locale/timezone SMTP progress/cost notifications (`OUTPUT_LANG`, `NOTIFY_TIMEZONE`).
-  - Built-in MCP `prompts` (`deep-dive-ticker`, `peer-comparison`, `red-team-audit`, `update-research-note`) with an English control plane and neutral institutional tone.
+  - Built-in MCP `prompts` (`deep-dive-ticker`, `peer-comparison`, `red-team-audit`, `update-research-note`, `opportunity-scout`) with an English control plane and neutral institutional tone.
 
 ---
 
@@ -56,13 +56,13 @@ External Sources (SEC EDGAR XBRL/Filings/Form 4 + Yahoo Finance Chart/RSS + Manu
 | # | Module | Path | Role |
 | :- | :--- | :--- | :--- |
 | 1 | `core_store` | `modules/core_store/` | 4-layer storage layout, `.env` loader, SQLite schema init, manifest & logging utilities |
-| 2 | `sec_ingestor` | `modules/sec_ingestor/` | SEC EDGAR `submissions`, `companyfacts` (10–15y XBRL), `10-K/20-F/10-Q/8-K/6-K/DEF 14A`, `Form 4` XML |
+| 2 | `sec_ingestor` | `modules/sec_ingestor/` | SEC EDGAR `submissions`, `companyfacts` (10–15y XBRL), `10-K/20-F/40-F/10-Q/8-K/6-K/DEF 14A`, `Form 4` XML |
 | 3 | `market_ingestor` | `modules/market_ingestor/` | 10-year daily price history (with `curl --http2` fallback on 429) & manual transcript ingestion |
 | 4 | `metrics_engine` | `modules/metrics_engine/` | Pure deterministic financial metrics, dual FCF, ROIC, cycle percentiles, insider flow & CSV export |
 | 5 | `qualitative_curator` | `modules/qualitative_curator/` | Tiered LLM extraction (`extractor` / `auditor` / `repair`) with verbatim citation gate |
 | 6 | `briefing_engine` | `modules/briefing_engine/` | Research mandate execution, peer matrix, Map-Reduce resumable briefings, evidence backlinks & Obsidian sync |
 | 7 | `delta_monitor` | `modules/delta_monitor/` | Hold-period diffing, Yahoo RSS + event inbox triage funnel, priority-gated escalation & Theme propagation |
-| 8 | `mcp_server` | `modules/mcp_server/` | Zero-dependency Streamable HTTP (`/mcp`) + OAuth 2.1 & `stdio` MCP server (17 tools, 4 prompts, serial job queue) |
+| 8 | `mcp_server` | `modules/mcp_server/` | Zero-dependency Streamable HTTP (`/mcp`) + OAuth 2.1 & `stdio` MCP server (18 tools, 5 prompts, serial job queue) |
 
 ---
 
@@ -75,7 +75,7 @@ Rather than routing entire modules to a single expensive model, every LLM call i
 | Role / Layer | Env Variable (Optional Shorthand Fallback) | Modules | Responsibility |
 | :--- | :--- | :--- | :--- |
 | **`triage`** | `LLM_MODEL_TRIAGE` (`-> LLM_MODEL_FAST`) | `qualitative_curator`, `delta_monitor` | Extracts 3–5 index highlights from 8-K / DEF 14A filings; batch-triages market/RSS events (`NO_IMPACT` / `REINFORCES` / `CHALLENGES`) and performs initial kill-criteria screening (`SAFE` / `APPROACHING` / `TRIGGERED` / `INSUFFICIENT_DATA`). |
-| **`extractor`** | `LLM_MODEL_EXTRACTOR` (`-> LLM_MODEL_FAST`) | `qualitative_curator` | Digests large sliced 10-K/20-F/10-Q/8-K/6-K/DEF 14A filings and transcripts to extract `profile`, append-only `cycle_timeline`, and `promise_tracker` with verbatim English quotes. |
+| **`extractor`** | `LLM_MODEL_EXTRACTOR` (`-> LLM_MODEL_FAST`) | `qualitative_curator` | Digests large sliced 10-K/20-F/40-F/10-Q/8-K/6-K/DEF 14A filings and transcripts to extract `profile`, append-only `cycle_timeline`, and `promise_tracker` with verbatim English quotes. |
 | **`repair`** | `LLM_MODEL_REPAIR` (`-> LLM_MODEL_FAST`) | `qualitative_curator`, `briefing_engine` | Performs localized JSON/citation or Anchor ID repair when validation gates reject a block, avoiding expensive full re-runs. |
 | **`auditor`** | `LLM_MODEL_AUDITOR` (`-> LLM_MODEL_CURATOR`) | `qualitative_curator`, `briefing_engine`, `delta_monitor` | Models downside failure pathways & quantitative `kill_criteria`; runs Map-stage single-company drafts when a briefing covers `> 3` tickers; performs budget-gated Stage B escalation reviews (`core` / `strike_zone` only). |
 | **`reasoner`** | `LLM_MODEL_REASONER` | `briefing_engine` | Synthesizes single-pass briefings (`<= 3` tickers) or Stage B Reduce cross-company synthesis and `Theme:` hub evidence links (`> 3` tickers). |
@@ -177,7 +177,7 @@ done
 
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — Module boundaries, data flow, and stability tiers
 - [`SPEC.md`](SPEC.md) — System specification, archetypes, and non-goals
-- [`DECISIONS.md`](DECISIONS.md) — Architecture Decision Records (`ADR-001` through `ADR-018`)
+- [`DECISIONS.md`](DECISIONS.md) — Architecture Decision Records (`ADR-001` through `ADR-023`)
 - [`STANDARDS.md`](STANDARDS.md) — Multi-agent modular engineering constitution
 - [`contracts/README.md`](contracts/README.md) — Cross-module JSON Schemas, SQL DDL, and archetype definitions
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — Contribution workflow and testing requirements

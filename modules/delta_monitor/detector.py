@@ -11,6 +11,66 @@ from typing import Any
 from modules.briefing_engine.confidence import estimate_upcoming_catalysts
 from modules.core_store import AppConfig
 from modules.core_store.logging_utils import utc_now_iso
+from modules.core_store.manifest import atomic_write_text, file_lock
+
+
+def merge_llm_usage_dicts(usages: list[dict[str, Any]]) -> dict[str, Any]:
+    """聚合多个子任务的 LLM 用量字典，完整保留 by_tier、by_model 与 cached/peak/offpeak 明细。"""
+    by_tier: dict[str, dict[str, Any]] = {}
+    by_model: dict[str, dict[str, Any]] = {}
+    total_calls = 0
+    total_prompt = 0
+    total_cached = 0
+    total_completion = 0
+    _model_int_keys = (
+        "calls",
+        "prompt_tokens",
+        "cached_tokens",
+        "completion_tokens",
+        "peak_calls",
+        "peak_prompt_tokens",
+        "peak_cached_tokens",
+        "peak_completion_tokens",
+        "offpeak_calls",
+        "offpeak_prompt_tokens",
+        "offpeak_cached_tokens",
+        "offpeak_completion_tokens",
+    )
+    for u in usages:
+        if not u:
+            continue
+        total_calls += int(u.get("total_calls") or 0)
+        total_prompt += int(u.get("total_prompt_tokens") or 0)
+        total_cached += int(u.get("total_cached_tokens") or 0)
+        total_completion += int(u.get("total_completion_tokens") or 0)
+        for tier_name, stats in (u.get("by_tier") or {}).items():
+            if not isinstance(stats, dict):
+                continue
+            slot = by_tier.setdefault(
+                tier_name,
+                {"calls": 0, "models": [], "prompt_tokens": 0, "cached_tokens": 0, "completion_tokens": 0},
+            )
+            slot["calls"] += int(stats.get("calls") or 0)
+            for m in stats.get("models") or []:
+                if m not in slot["models"]:
+                    slot["models"].append(m)
+            slot["prompt_tokens"] += int(stats.get("prompt_tokens") or 0)
+            slot["cached_tokens"] += int(stats.get("cached_tokens") or 0)
+            slot["completion_tokens"] += int(stats.get("completion_tokens") or 0)
+        for m_tag, ms in (u.get("by_model") or {}).items():
+            if not isinstance(ms, dict):
+                continue
+            m_slot = by_model.setdefault(m_tag, {k: 0 for k in _model_int_keys})
+            for k in _model_int_keys:
+                m_slot[k] += int(ms.get(k) or 0)
+    return {
+        "total_calls": total_calls,
+        "total_prompt_tokens": total_prompt,
+        "total_cached_tokens": total_cached,
+        "total_completion_tokens": total_completion,
+        "by_tier": by_tier,
+        "by_model": by_model,
+    }
 
 # 确定性异动触发阈值（透明可审计，避免日常微幅波动造成噪音轰炸）
 THRESHOLDS = {
@@ -48,10 +108,9 @@ def load_baseline(config: AppConfig, ticker: str) -> dict[str, Any] | None:
 
 def save_baseline(config: AppConfig, ticker: str, snapshot: dict[str, Any]) -> Path:
     path = baseline_path_for(config, ticker)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(snapshot, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    content = json.dumps(snapshot, ensure_ascii=False, indent=2) + "\n"
+    with file_lock(path.parent / ".baseline.lock"):
+        atomic_write_text(path, content)
     return path
 
 
@@ -66,6 +125,14 @@ def build_ticker_snapshot(
         a["artifact_id"]
         for a in ok_arts
         if a.get("doc_type") in ("sec_10k", "sec_10q", "sec_8k", "sec_def14a", "manual_transcript")
+    )
+    high_priority_artifact_ids = sorted(
+        a["artifact_id"]
+        for a in ok_arts
+        if a.get("doc_type") in ("sec_10k", "sec_10q", "manual_transcript")
+        or str(a.get("artifact_id") or "").startswith(
+            ("sec_10k", "sec_10q", "sec_20f", "sec_40f", "manual_transcript")
+        )
     )
 
     ann = (bundle.get("annuals") or [None])[0]
@@ -104,6 +171,7 @@ def build_ticker_snapshot(
         "archetype": (bundle.get("company") or {}).get("archetype"),
         "captured_at": utc_now_iso(),
         "artifact_ids": artifact_ids,
+        "high_priority_artifact_ids": high_priority_artifact_ids,
         "insider_trade_uids": trade_uids,
         "latest_annual_end": ann.get("period_end_date") if ann else None,
         "latest_annual_metrics": {
@@ -177,8 +245,11 @@ def detect_ticker_deltas(
         prev_arts = set(baseline.get("artifact_ids") or [])
         new_arts = [aid for aid in current["artifact_ids"] if aid not in prev_arts]
         if new_arts:
+            curr_high = set(current.get("high_priority_artifact_ids") or [])
             has_major = any(
-                aid.startswith(("sec_10k", "sec_10q", "manual_transcript")) for aid in new_arts
+                aid in curr_high
+                or aid.startswith(("sec_10k", "sec_10q", "sec_20f", "sec_40f", "manual_transcript"))
+                for aid in new_arts
             )
             add_sig(
                 "new_filings",
@@ -190,7 +261,9 @@ def detect_ticker_deltas(
         # 2. 新增 Form 4 内部人交易（重点区分自主买卖 vs 10b5-1）
         prev_uids = set(baseline.get("insider_trade_uids") or [])
         new_trades = [
-            t for t in (bundle.get("insider_trades") or []) if str(t.get("trade_uid")) not in prev_uids
+            t
+            for t in (bundle.get("insider_trades") or [])
+            if t.get("trade_uid") and str(t.get("trade_uid")) not in prev_uids
         ]
         if new_trades:
             auto_buys = [
@@ -389,9 +462,11 @@ def propagate_theme_ripples(
     # 建立 Theme -> 连接到该 Theme 的边列表
     theme_to_edges: dict[str, list[dict[str, Any]]] = {}
     for l in all_links:
-        if l.get("target_ticker") == "THEME":
+        if not isinstance(l, dict):
+            continue
+        if l.get("target_ticker") == "THEME" and l.get("target_id"):
             theme_to_edges.setdefault(l["target_id"], []).append(l)
-        if l.get("source_ticker") == "THEME":
+        if l.get("source_ticker") == "THEME" and l.get("source_id"):
             theme_to_edges.setdefault(l["source_id"], []).append(l)
 
     ripples: list[dict[str, Any]] = []
@@ -408,7 +483,7 @@ def propagate_theme_ripples(
         # 找 src_ticker 连接到的所有 Theme 枢纽
         for theme_id, edges in theme_to_edges.items():
             src_connected = any(
-                e["source_ticker"] == src_ticker or e["target_ticker"] == src_ticker
+                e.get("source_ticker") == src_ticker or e.get("target_ticker") == src_ticker
                 for e in edges
             )
             if not src_connected:
@@ -417,17 +492,19 @@ def propagate_theme_ripples(
             # 找出挂载在同一 Theme 枢纽上的其他公司
             for peer_edge in edges:
                 peer_t = (
-                    peer_edge["source_ticker"]
-                    if peer_edge["source_ticker"] != "THEME"
-                    else peer_edge["target_ticker"]
+                    peer_edge.get("source_ticker")
+                    if peer_edge.get("source_ticker") != "THEME"
+                    else peer_edge.get("target_ticker")
                 )
-                if peer_t == src_ticker or peer_t == "THEME":
+                if not peer_t or peer_t == src_ticker or peer_t == "THEME":
                     continue
                 peer_anchor = (
-                    peer_edge["source_id"]
-                    if peer_edge["source_ticker"] == peer_t
-                    else peer_edge["target_id"]
+                    peer_edge.get("source_id")
+                    if peer_edge.get("source_ticker") == peer_t
+                    else peer_edge.get("target_id")
                 )
+                if not peer_anchor:
+                    continue
                 key = (src_ticker, theme_id, peer_t)
                 if key in seen:
                     continue
@@ -440,7 +517,7 @@ def propagate_theme_ripples(
                         "via_theme": theme_id,
                         "affected_ticker": peer_t,
                         "affected_anchor": peer_anchor,
-                        "affected_relation": peer_edge["relation"],
+                        "affected_relation": peer_edge.get("relation") or "",
                         "affected_rationale": peer_edge.get("rationale") or "",
                     }
                 )

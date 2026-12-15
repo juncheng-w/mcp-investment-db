@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import html
 import re
 from html.parser import HTMLParser
 
@@ -29,6 +28,9 @@ _BLOCK_TAGS = frozenset(
 _CELL_TAGS = frozenset({"td", "th"})
 _MULTI_SPACE_RE = re.compile(r"[ \t\xa0]+")
 _MULTI_NEWLINE_RE = re.compile(r"\n{3,}")
+_HTML_SNIFF_RE = re.compile(
+    r"<(?:html|body|div|p|table|tr|td|font|ix:|!doctype)\b", re.IGNORECASE
+)
 
 
 class _SecHtmlTextExtractor(HTMLParser):
@@ -36,15 +38,18 @@ class _SecHtmlTextExtractor(HTMLParser):
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self._skip_depth = 0
+        self._skip_stack: list[str] = []
         self._chunks: list[str] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag_l = tag.lower()
+        # 若 HTML 省略 </head> 直接进入 <body>，自动退出 <head> 跳过状态
+        if tag_l == "body" and self._skip_stack == ["head"]:
+            self._skip_stack.clear()
         if tag_l in _SKIP_TAGS:
-            self._skip_depth += 1
+            self._skip_stack.append(tag_l)
             return
-        if self._skip_depth > 0:
+        if self._skip_stack:
             return
         if tag_l in _BLOCK_TAGS:
             self._chunks.append("\n")
@@ -54,23 +59,23 @@ class _SecHtmlTextExtractor(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         tag_l = tag.lower()
         if tag_l in _SKIP_TAGS:
-            if self._skip_depth > 0:
-                self._skip_depth -= 1
+            if tag_l in self._skip_stack:
+                idx = len(self._skip_stack) - 1 - self._skip_stack[::-1].index(tag_l)
+                del self._skip_stack[idx:]
             return
-        if self._skip_depth > 0:
+        if self._skip_stack:
             return
         if tag_l in _BLOCK_TAGS:
             self._chunks.append("\n")
 
     def handle_data(self, data: str) -> None:
-        if self._skip_depth > 0:
+        if self._skip_stack:
             return
         if data:
             self._chunks.append(data)
 
     def get_text(self) -> str:
         raw = "".join(self._chunks)
-        raw = html.unescape(raw)
         lines = []
         for line in raw.splitlines():
             cleaned = _MULTI_SPACE_RE.sub(" ", line).strip()
@@ -93,8 +98,7 @@ def extract_clean_text(
 ) -> str:
     """将 SEC 原始 HTML/文本字节转换为带审计元数据头的干净 UTF-8 文本。"""
     decoded = raw_bytes.decode("utf-8", errors="replace")
-    lower_head = decoded[:2000].lower()
-    if "<html" in lower_head or "<body" in lower_head or "<div" in lower_head or "<ix:" in lower_head:
+    if _HTML_SNIFF_RE.search(decoded[:16384]):
         parser = _SecHtmlTextExtractor()
         parser.feed(decoded)
         parser.close()

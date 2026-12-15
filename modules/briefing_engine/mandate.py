@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any
 
 from modules.core_store import AppConfig, validate_ticker
+from modules.core_store.manifest import atomic_write_text
 
 ALLOWED_HORIZONS = frozenset({"short", "medium", "long"})
 _MANDATE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -68,7 +70,10 @@ def validate_mandate(data: Any) -> dict[str, Any]:
             return None
         if isinstance(v, bool) or not isinstance(v, (int, float)):
             raise MandateValidationError(f"hard_exclusions.{key} 必须为数字或 null")
-        return float(v)
+        f = float(v)
+        if not math.isfinite(f):
+            raise MandateValidationError(f"hard_exclusions.{key} 不能为 NaN/Inf")
+        return f
 
     req_pos_fcf = raw_ex.get("require_positive_fcf_ex_sbc", False)
     if not isinstance(req_pos_fcf, bool):
@@ -115,8 +120,8 @@ def save_mandate_if_missing(config: AppConfig, mandate: dict[str, Any]) -> Path:
     config.mandates_dir.mkdir(parents=True, exist_ok=True)
     target = config.mandates_dir / f"{mandate['mandate_id']}.json"
     if not target.exists():
-        target.write_text(
+        atomic_write_text(
+            target,
             json.dumps(mandate, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
         )
     return target

@@ -106,13 +106,16 @@ INSTANT_TAGS: dict[str, tuple[str, ...]] = {
         "LongTermNotesPayable",
         "LongTermNotesAndLoans",
         "LongTermDebtAndCapitalLeaseObligations",
-        "LongTermDebt",
         "ConvertibleLongTermNotesPayable",
         "ConvertibleDebtNoncurrent",
-        "ConvertibleNotesPayable",
-        "ConvertibleDebt",
         "NoncurrentPortionOfNoncurrentBorrowings",
         "LongtermBorrowings",
+    ),
+    # 混合/总债务口径标签（如 LongTermDebt / ConvertibleDebt 通常已含当期部分，不可直接与 st_debt 相加防双倍计算）
+    "debt_total_fallback": (
+        "LongTermDebt",
+        "ConvertibleDebt",
+        "ConvertibleNotesPayable",
     ),
     "st_debt": (
         "LongTermDebtCurrent",
@@ -135,12 +138,21 @@ INSTANT_TAGS: dict[str, tuple[str, ...]] = {
     "goodwill": ("Goodwill",),
     "intangibles": (
         "IntangibleAssetsNetExcludingGoodwill",
+        "IntangibleAssetsOtherThanGoodwill",
         "FiniteLivedIntangibleAssetsNet",
         "IndefiniteLivedIntangibleAssetsExcludingGoodwill",
     ),
-    "inventory": ("InventoryNet", "InventoryFinishedGoods"),
-    "accounts_receivable": ("AccountsReceivableNetCurrent", "ReceivablesNetCurrent"),
-    "accounts_payable": ("AccountsPayableCurrent", "AccountsPayableTradeCurrent"),
+    "inventory": ("InventoryNet", "InventoryFinishedGoods", "Inventories"),
+    "accounts_receivable": (
+        "AccountsReceivableNetCurrent",
+        "ReceivablesNetCurrent",
+        "TradeAndOtherCurrentReceivables",
+    ),
+    "accounts_payable": (
+        "AccountsPayableCurrent",
+        "AccountsPayableTradeCurrent",
+        "TradeAndOtherCurrentPayables",
+    ),
     "common_shares_out": (
         "CommonStockSharesOutstanding",
         "EntityCommonStockSharesOutstanding",
@@ -184,15 +196,33 @@ def _get_tag_items(
     gaap = facts_root.get("us-gaap") or {}
     ifrs = facts_root.get("ifrs-full") or {}
     dei = facts_root.get("dei") or {}
-    node = gaap.get(tag) or ifrs.get(tag) or dei.get(tag)
-    if not isinstance(node, dict):
-        return []
-    units = node.get("units") or {}
     preferred = _UNIT_PREF.get(field_name, ("USD",))
-    for uk in preferred:
-        if uk in units and isinstance(units[uk], list):
-            return units[uk]
-    return []
+    merged: list[dict[str, Any]] = []
+    for tax in (gaap, ifrs, dei):
+        node = tax.get(tag)
+        if not isinstance(node, dict):
+            continue
+        units = node.get("units") or {}
+        for uk in preferred:
+            items = units.get(uk)
+            if isinstance(items, list) and items:
+                merged.extend(items)
+                break
+    return merged
+
+
+_NONZERO_PREFERRED_FIELDS = frozenset({"revenue", "cost_of_revenue"})
+_NON_NEGATIVE_Q4_FIELDS = frozenset(
+    {"revenue", "cost_of_revenue", "da_combined", "depreciation_only", "amortization_only", "capex"}
+)
+
+
+def _filed_gap_days(newer_filed: str, older_filed: str) -> int:
+    nd = _parse_date(newer_filed)
+    od = _parse_date(older_filed)
+    if nd is None or od is None:
+        return 0
+    return (nd - od).days
 
 
 def _dedupe_best_by_period(
@@ -203,7 +233,8 @@ def _dedupe_best_by_period(
     返回键：
       - is_instant=True:  ('instant', end_date) -> {'val': float, 'filed': str, 'fy': int, 'fp': str, 'tag': str}
       - is_instant=False: (bucket, end_date) where bucket in {'fy', 'q', 'ytd6', 'ytd9'}
-    优先按候选标签顺序，同一期间内取最新 filed 日期（自动覆盖旧报重述数据）。
+    优先按候选标签顺序，同一标签取最新 filed 日期；不同标签若后者报送晚于前者 >30 天（重述或切换标签）
+    或核心营收/成本主标签为 0 占位符而次标签非 0 时，更新为更晚/有效记录。
     """
     selected: dict[tuple[str, str], dict[str, Any]] = {}
 
@@ -239,6 +270,9 @@ def _dedupe_best_by_period(
                 # 防止年报里出现极少数非财年口径的错配标签（同时兼容外企 20-F）
                 if bucket == "fy" and form not in _ANNUAL_FORMS:
                     continue
+                # 防止年报中把整年数字误标成 3 个月跨度且 fp='FY' 污染 Q4（如 ORCL FY2018-2022）
+                if bucket == "q" and form in _ANNUAL_FORMS and fp.upper() == "FY":
+                    continue
                 key = (bucket, end_s)
 
             candidate = {
@@ -246,6 +280,7 @@ def _dedupe_best_by_period(
                 "filed": filed,
                 "fy": int(fy) if isinstance(fy, int) else None,
                 "fp": fp,
+                "form": form,
                 "start": item.get("start"),
                 "end": end_s,
                 "tag": tag,
@@ -254,12 +289,23 @@ def _dedupe_best_by_period(
             prev = selected.get(key)
             if prev is None:
                 selected[key] = candidate
-            else:
-                # 同一标签取最新 filed；不同标签优先高优先级标签，但若旧标签已过时（filed 更晚的更优先）则取最新
-                if candidate["priority"] < prev["priority"]:
+                continue
+
+            if candidate["priority"] == prev["priority"]:
+                if candidate["filed"] >= prev["filed"]:
                     selected[key] = candidate
-                elif candidate["priority"] == prev["priority"] and candidate["filed"] >= prev["filed"]:
+                continue
+
+            # 跨标签竞争（外层按 priority 递增遍历，因此 candidate.priority > prev.priority）
+            if field_name in _NONZERO_PREFERRED_FIELDS:
+                if prev["val"] == 0.0 and candidate["val"] != 0.0:
                     selected[key] = candidate
+                    continue
+                if prev["val"] != 0.0 and candidate["val"] == 0.0:
+                    continue
+
+            if candidate["filed"] > prev["filed"] and _filed_gap_days(candidate["filed"], prev["filed"]) > 30:
+                selected[key] = candidate
     return selected
 
 
@@ -286,10 +332,20 @@ def _lookup_instant_near(
     return best_val
 
 
+def _starts_aligned(rec_a: dict[str, Any], rec_b: dict[str, Any], max_diff_days: int = 7) -> bool:
+    sa = _parse_date(rec_a.get("start"))
+    sb = _parse_date(rec_b.get("start"))
+    if sa is None or sb is None:
+        return True
+    return abs((sa - sb).days) <= max_diff_days
+
+
 def _derive_quarterly_flow(
     field_map: dict[tuple[str, str], dict[str, Any]],
     q_end_dates: list[str],
     fy_end_dates: set[str],
+    *,
+    field_name: str = "",
 ) -> dict[str, float]:
     """
     为每个季度截止日还原“单季流量”：
@@ -297,17 +353,29 @@ def _derive_quarterly_flow(
       2. 现金流常见情况：只有 6M/9M YTD 与 12M FY -> 通过相邻季度差值精确还原
          Q2 = ytd6(Q2) - q(Q1); Q3 = ytd9(Q3) - ytd6(Q2); Q4 = fy(Q4) - ytd9(Q3)
       3. 利润表 Q4 常见情况：10-K 只报全年 FY -> Q4 = fy(Q4) - (Q1+Q2+Q3) 或 fy(Q4) - ytd9(Q3)
+    同时校验财年起止日对齐，拒绝跨重述期的负值错减。
     """
     out: dict[str, float] = {}
     sorted_q = sorted(q_end_dates)
+
+    # 若属于 IFRS 负值流出口径（全部 FY 均 <= 0 且存在 < 0），先按绝对值统一为正流出再做 YTD 差值
+    normalize_neg_capex = False
+    if field_name == "capex":
+        fy_vals = [rec["val"] for (b, _), rec in field_map.items() if b == "fy"]
+        if fy_vals and all(v <= 0 for v in fy_vals) and any(v < 0 for v in fy_vals):
+            normalize_neg_capex = True
+
+    def _val(rec: dict[str, Any]) -> float:
+        v = float(rec["val"])
+        return abs(v) if normalize_neg_capex else v
 
     # 先填入所有已直接披露的单季数据
     for d in sorted_q:
         rec = field_map.get(("q", d))
         if rec is not None:
-            out[d] = rec["val"]
+            out[d] = _val(rec)
 
-    # 构建时间索引，利用紧邻前一个财季（间隔 75–110 天）的累计值做差
+    # 构建时间索引，利用紧邻前一个财季（间隔 70–115 天）的累计值做差
     def prev_quarter_date(curr_d: str) -> str | None:
         curr_obj = _parse_date(curr_d)
         if curr_obj is None:
@@ -330,24 +398,44 @@ def _derive_quarterly_flow(
         prev_d = prev_quarter_date(d)
         # 情况 A：本季是 Q2（有 ytd6），前一季是 Q1（有 q）
         if ("ytd6", d) in field_map and prev_d and prev_d in out:
-            out[d] = field_map[("ytd6", d)]["val"] - out[prev_d]
-            continue
+            ytd6_rec = field_map[("ytd6", d)]
+            q1_rec = field_map.get(("q", prev_d))
+            if q1_rec is None or _starts_aligned(ytd6_rec, q1_rec):
+                cand_q2 = _val(ytd6_rec) - out[prev_d]
+                if not (field_name in ("revenue", "cost_of_revenue") and cand_q2 < 0):
+                    out[d] = cand_q2
+                continue
         # 情况 B：本季是 Q3（有 ytd9），前一季是 Q2（有 ytd6）
         if ("ytd9", d) in field_map and prev_d and ("ytd6", prev_d) in field_map:
-            out[d] = field_map[("ytd9", d)]["val"] - field_map[("ytd6", prev_d)]["val"]
-            continue
+            ytd9_rec = field_map[("ytd9", d)]
+            ytd6_rec = field_map[("ytd6", prev_d)]
+            if _starts_aligned(ytd9_rec, ytd6_rec):
+                cand_q3 = _val(ytd9_rec) - _val(ytd6_rec)
+                if not (field_name in ("revenue", "cost_of_revenue") and cand_q3 < 0):
+                    out[d] = cand_q3
+                continue
         # 情况 C：本季是 Q4（属于年报截止日），优先用 FY - ytd9(Q3)
         if d in fy_end_dates and ("fy", d) in field_map:
-            fy_val = field_map[("fy", d)]["val"]
+            fy_rec = field_map[("fy", d)]
+            fy_val = _val(fy_rec)
             if prev_d and ("ytd9", prev_d) in field_map:
-                out[d] = fy_val - field_map[("ytd9", prev_d)]["val"]
-                continue
+                ytd9_rec = field_map[("ytd9", prev_d)]
+                if _starts_aligned(fy_rec, ytd9_rec):
+                    q4_val = fy_val - _val(ytd9_rec)
+                    # 防止已剥离业务的跨年重述 10-K 减去未重述 10-Q 导致 Q4 出现负营收/负成本/负折旧/负 CapEx
+                    if field_name in _NON_NEGATIVE_Q4_FIELDS and q4_val < 0:
+                        continue
+                    out[d] = q4_val
+                    continue
             # 退一步：如果 Q1, Q2, Q3 单季全齐，则 Q4 = FY - (Q1 + Q2 + Q3)
             q3 = prev_d
             q2 = prev_quarter_date(q3) if q3 else None
             q1 = prev_quarter_date(q2) if q2 else None
             if q1 and q2 and q3 and q1 in out and q2 in out and q3 in out:
-                out[d] = fy_val - (out[q1] + out[q2] + out[q3])
+                q4_val = fy_val - (out[q1] + out[q2] + out[q3])
+                if field_name in _NON_NEGATIVE_Q4_FIELDS and q4_val < 0:
+                    continue
+                out[d] = q4_val
 
     return out
 
@@ -667,7 +755,7 @@ def _extract_segmented_cost_of_revenue_from_filings(
                         "cols": cols_valid,
                     }
                 )
-            break
+                break
 
     if not filing_tables:
         return 0
@@ -818,15 +906,15 @@ def _merge_6k_xbrl_instances(facts_root: dict[str, Any], ticker_vault: Path) -> 
                 if not uid:
                     continue
                 measures = [
-                    (m.text or "").strip()
+                    (m.text or "").strip().split(":")[-1].upper()
                     for m in child.iter()
                     if m.tag.split("}")[-1] == "measure" and (m.text or "").strip()
                 ]
-                if measures == ["iso4217:USD"]:
+                if measures == ["USD"]:
                     units[uid] = "USD"
-                elif measures == ["shares"]:
+                elif measures == ["SHARES"]:
                     units[uid] = "shares"
-                elif measures == ["iso4217:USD", "shares"]:
+                elif measures == ["USD", "SHARES"]:
                     units[uid] = "USD/shares"
             elif local == "DocumentFiscalPeriodFocus" and child.text:
                 fp_focus = child.text.strip()
@@ -912,13 +1000,14 @@ def parse_company_facts(
     }
 
     # 收集所有以核心利润表科目（revenue 或 operating_income 或 net_income）锚定的年度与季度截止日
+    # 提前多纳入 min_year - 1 以便跨年财年（如 ORCL 5月）推导 min_year Q3 现金流，最终落盘再按 min_year 过滤
     fy_dates_meta: dict[str, dict[str, Any]] = {}
     q_dates_meta: dict[str, dict[str, Any]] = {}
 
     for anchor_field in ("revenue", "operating_income", "net_income"):
         for (bucket, end_s), rec in flow_maps[anchor_field].items():
             end_d = _parse_date(end_s)
-            if end_d is None or end_d.year < min_year:
+            if end_d is None or end_d.year < (min_year - 1):
                 continue
             if bucket == "fy":
                 fy_dates_meta.setdefault(end_s, rec)
@@ -929,15 +1018,18 @@ def parse_company_facts(
     all_q_dates = sorted(set(q_dates_meta.keys()) | set(fy_dates_meta.keys()))
     fy_date_set = set(fy_dates_meta.keys())
 
-    # 预先推导全部流量科目的单季数值（注意：diluted_shares 是加权平均值而非可加减流量，严禁做 YTD 差值）
+    # 预先推导全部流量科目的单季数值
+    # （注意：diluted_shares 与 eps_diluted 均不是可加减流量，严禁做 YTD/跨拆股差值）
     quarterly_flows: dict[str, dict[str, float]] = {}
     for field, fmap in flow_maps.items():
-        if field == "diluted_shares":
+        if field in ("diluted_shares", "eps_diluted"):
             quarterly_flows[field] = {
                 d: fmap[("q", d)]["val"] for d in all_q_dates if ("q", d) in fmap
             }
         else:
-            quarterly_flows[field] = _derive_quarterly_flow(fmap, all_q_dates, fy_date_set)
+            quarterly_flows[field] = _derive_quarterly_flow(
+                fmap, all_q_dates, fy_date_set, field_name=field
+            )
 
     def assemble_balance_sheet(end_s: str) -> dict[str, float | None]:
         cash_comb = _lookup_instant_near(instant_maps["cash_combined"], end_s)
@@ -967,8 +1059,14 @@ def parse_company_facts(
         else:
             lt_d = _lookup_instant_near(instant_maps["lt_debt"], end_s)
             st_d = _lookup_instant_near(instant_maps["st_debt"], end_s)
-            if lt_d is not None or st_d is not None:
-                total_debt = (lt_d or 0.0) + (st_d or 0.0)
+            fb_d = _lookup_instant_near(instant_maps["debt_total_fallback"], end_s)
+            if lt_d is not None:
+                total_debt = lt_d + (st_d or 0.0)
+            elif fb_d is not None:
+                # LongTermDebt / ConvertibleDebt 通常为含当期部分的总债务口径，避免再加 st_debt 造成双倍计算
+                total_debt = max(fb_d, st_d or 0.0)
+            elif st_d is not None:
+                total_debt = st_d
             elif (
                 cash_and_st is not None
                 and equity is not None
@@ -1007,14 +1105,20 @@ def parse_company_facts(
             return dep + amort
         return dep
 
-    # 1. 组装年度记录
+    # 1. 组装年度记录（按 min_year 过滤最终输出，同时处理 52/53 周跨 1 月初财年）
+    def _fiscal_year_for_annual_end(end_d: date) -> int:
+        # 52/53 周财年若落在 1 月 1–7 日（典型财年末为 12 月），属于上一日历财年
+        if end_d.month == 1 and end_d.day <= 7:
+            return end_d.year - 1
+        return end_d.year
+
     annual_rows: list[dict[str, Any]] = []
     for end_s in sorted(fy_dates_meta.keys()):
         meta = fy_dates_meta[end_s]
         end_d = _parse_date(end_s)
-        assert end_d is not None
-        # 以截止日所在年份作为财年标签（清晰且无歧义，如 2026-09-03 -> FY2026）
-        fy_year = end_d.year
+        if end_d is None or end_d.year < min_year:
+            continue
+        fy_year = _fiscal_year_for_annual_end(end_d)
 
         def g_fy(field: str) -> float | None:
             rec = flow_maps[field].get(("fy", end_s))
@@ -1079,24 +1183,26 @@ def parse_company_facts(
 
     def infer_fiscal_year_and_quarter(end_s: str) -> tuple[int, str]:
         d = _parse_date(end_s)
-        assert d is not None
+        if d is None:
+            return min_year, "Q4"
         # 优先精确匹配已知年报截止日（彻底避免 52/53 周跨月误标为 Q3）
         if end_s in fy_date_set:
-            return d.year, "Q4"
+            return _fiscal_year_for_annual_end(d), "Q4"
         # 查找该日期之前最近的一个已知财年末，按间隔天数确定 Q1/Q2/Q3
         prev_fys = [fd for fd in fy_date_objs if fd < d]
         if prev_fys:
+            prev_fy_y = _fiscal_year_for_annual_end(prev_fys[-1])
             days_since_fy = (d - prev_fys[-1]).days
             if 60 <= days_since_fy <= 115:
-                return prev_fys[-1].year + 1, "Q1"
+                return prev_fy_y + 1, "Q1"
             if 150 <= days_since_fy <= 205:
-                return prev_fys[-1].year + 1, "Q2"
+                return prev_fy_y + 1, "Q2"
             if 240 <= days_since_fy <= 295:
-                return prev_fys[-1].year + 1, "Q3"
+                return prev_fy_y + 1, "Q3"
         # 回退到按典型财年月份估算（适用于最早一个财年末之前的季度）
         months_after_fy = (d.month - fy_month) % 12
         if months_after_fy == 0:
-            return d.year, "Q4"
+            return _fiscal_year_for_annual_end(d), "Q4"
         fy_y = d.year + 1 if d.month > fy_month else d.year
         if months_after_fy <= 3:
             return fy_y, "Q1"
@@ -1106,6 +1212,9 @@ def parse_company_facts(
 
     quarterly_rows: list[dict[str, Any]] = []
     for end_s in all_q_dates:
+        end_d = _parse_date(end_s)
+        if end_d is None or end_d.year < min_year:
+            continue
         rev = quarterly_flows["revenue"].get(end_s)
         oi = quarterly_flows["operating_income"].get(end_s)
         ni = quarterly_flows["net_income"].get(end_s)
@@ -1118,7 +1227,7 @@ def parse_company_facts(
             gp = rev - cor
 
         capex_raw = quarterly_flows["capex"].get(end_s)
-        capex = abs(capex_raw) if capex_raw is not None else None
+        capex = capex_raw if (capex_raw is not None and capex_raw >= 0) else None
         da = resolve_da(
             quarterly_flows["da_combined"].get(end_s),
             quarterly_flows["depreciation_only"].get(end_s),

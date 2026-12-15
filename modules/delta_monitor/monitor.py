@@ -21,6 +21,7 @@ from modules.core_store import (
     validate_ticker,
 )
 from modules.core_store.logging_utils import utc_now_iso
+from modules.core_store.manifest import atomic_write_text
 from modules.qualitative_curator.llm_client import LlmClient
 from modules.qualitative_curator.locale import normalize_output_lang, resolve_output_lang
 
@@ -28,6 +29,7 @@ from .detector import (
     DeltaMonitorError,
     detect_ticker_deltas,
     load_baseline,
+    merge_llm_usage_dicts,
     propagate_theme_ripples,
     save_baseline,
 )
@@ -65,10 +67,7 @@ _KILL_BADGE_EN = {
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    atomic_write_text(path, text)
 
 
 def render_delta_report_markdown(
@@ -253,19 +252,20 @@ def run_delta_monitor(
     try:
         ticker_results: list[dict[str, Any]] = []
         bundles_by_ticker: dict[str, dict[str, Any]] = {}
+        pending_baselines: list[tuple[str, dict[str, Any]]] = []
         committed_baselines: list[str] = []
 
         emit("detect", f"开始对 {len(norm_tickers)} 家标的执行确定性增量对比")
         for t in norm_tickers:
-            bundle = gather_ticker_dossier_inputs(config, t)
+            bundle = gather_ticker_dossier_inputs(config, t, include_owner_notes=False)
             bundles_by_ticker[t] = bundle
             prev_base = load_baseline(config, t)
             res = detect_ticker_deltas(bundle, prev_base, as_of_date=as_of_date)
             ticker_results.append(res)
 
-            # 首次运行自动建立基线；已有基线时仅在显式 commit_baseline=True 时推进
+            # 首次运行或显式 commit_baseline=True 时先记录待提交基线，待后续 AI 核查与报告生成成功后再原子落盘
             if prev_base is None or commit_baseline:
-                save_baseline(config, t, res["current_snapshot"])
+                pending_baselines.append((t, res["current_snapshot"]))
                 committed_baselines.append(t)
 
         # ADR-010: 沿 Theme 枢纽计算跨公司反链传导预警
@@ -297,32 +297,10 @@ def run_delta_monitor(
                         emit("ai_kill_escalate", f"{t} 检出红线预警，已升级 Auditor ({ev.get('auditor_model')}) 复核")
                     ai_evaluations[t] = ev
 
-        # 汇总本次监控各层 LLM 消耗（0 调用时均为 0）
-        agg_by_tier: dict[str, dict[str, Any]] = {}
-        total_calls = 0
-        total_prompt_tokens = 0
-        total_completion_tokens = 0
-        for ev in ai_evaluations.values():
-            u = ev.get("llm_usage") or {}
-            total_calls += int(u.get("total_calls") or 0)
-            total_prompt_tokens += int(u.get("total_prompt_tokens") or 0)
-            total_completion_tokens += int(u.get("total_completion_tokens") or 0)
-            for t_name, t_stats in (u.get("by_tier") or {}).items():
-                slot = agg_by_tier.setdefault(
-                    t_name, {"calls": 0, "models": [], "prompt_tokens": 0, "completion_tokens": 0}
-                )
-                slot["calls"] += int(t_stats.get("calls") or 0)
-                for m in t_stats.get("models") or []:
-                    if m not in slot["models"]:
-                        slot["models"].append(m)
-                slot["prompt_tokens"] += int(t_stats.get("prompt_tokens") or 0)
-                slot["completion_tokens"] += int(t_stats.get("completion_tokens") or 0)
-        llm_usage = {
-            "total_calls": total_calls,
-            "total_prompt_tokens": total_prompt_tokens,
-            "total_completion_tokens": total_completion_tokens,
-            "by_tier": agg_by_tier,
-        }
+        # 汇总本次监控各层 LLM 消耗（0 调用时均为 0，完整保留 by_model 与 cached_tokens）
+        llm_usage = merge_llm_usage_dicts(
+            [ev.get("llm_usage") or {} for ev in ai_evaluations.values()]
+        )
         escalated_tickers = sorted(t for t, ev in ai_evaluations.items() if ev.get("escalated"))
 
         generated_at = utc_now_iso()
@@ -334,6 +312,10 @@ def run_delta_monitor(
             committed_baselines=committed_baselines,
             output_lang=resolved_lang,
         )
+
+        # AI 评估与报告渲染均成功后再正式落盘基线，避免中途异常吞掉未复核异动
+        for t, snap_to_save in pending_baselines:
+            save_baseline(config, t, snap_to_save)
 
         # 写入隔离运行目录 runs/ 与同步 Obsidian 视图 data/05_briefings/delta_monitor_latest.md
         run_dir = create_run_dir(config, "delta_monitor")

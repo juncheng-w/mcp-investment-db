@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import queue
+import re
 import smtplib
 import ssl
 import threading
@@ -84,7 +85,7 @@ def send_smtp_email_direct(smtp_cfg: SmtpConfig, subject: str, body: str) -> Non
     assert smtp_cfg.host and smtp_cfg.user and smtp_cfg.password
 
     msg = EmailMessage()
-    msg["Subject"] = subject
+    msg["Subject"] = re.sub(r"[\r\n]+", " ", str(subject)).strip()
     msg["From"] = formataddr(("US Equity Harness", smtp_cfg.user))
     msg["To"] = ", ".join(smtp_cfg.to_emails)
     msg.set_content(body, subtype="plain", charset="utf-8")
@@ -335,10 +336,18 @@ class EmailNotifier:
         self._transport = transport or send_smtp_email_direct
         self._logger = get_logger("mcp_server")
         self._queue: queue.Queue[tuple[str, str]] = queue.Queue()
-        self._worker = threading.Thread(
-            target=self._loop, name="email-notifier-worker", daemon=True
-        )
-        self._worker.start()
+        self._worker_lock = threading.Lock()
+        self._worker: threading.Thread | None = None
+        if self.enabled:
+            self._ensure_worker_started()
+
+    def _ensure_worker_started(self) -> None:
+        with self._worker_lock:
+            if self._worker is None or not self._worker.is_alive():
+                self._worker = threading.Thread(
+                    target=self._loop, name="email-notifier-worker", daemon=True
+                )
+                self._worker.start()
 
     @property
     def enabled(self) -> bool:
@@ -377,6 +386,7 @@ class EmailNotifier:
     def notify_async(self, subject: str, body: str) -> bool:
         if not self.enabled:
             return False
+        self._ensure_worker_started()
         self._queue.put((subject, body))
         return True
 

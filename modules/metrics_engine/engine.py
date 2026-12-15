@@ -309,9 +309,16 @@ def compute_ticker_metrics(
                         source_doc=art["relative_path"],
                     )
                 )
+            else:
+                logger.warning("[%s] manifest 登记的 Form 4 文件缺失: %s", norm_ticker, xml_path)
 
-        # 读取行情快照与历史日线，计算估值快照与历史分位
-        hist_art = next((a for a in artifacts if a["doc_type"] == "market_quote_history"), None)
+        # 读取行情快照与历史日线（若存在多个区间历史文件，取最新 fetched_at），计算估值快照与历史分位
+        hist_arts = [a for a in artifacts if a["doc_type"] == "market_quote_history"]
+        hist_art = (
+            max(hist_arts, key=lambda a: str(a.get("fetched_at") or ""))
+            if hist_arts
+            else None
+        )
         snap_art = next((a for a in artifacts if a["doc_type"] == "market_snapshot"), None)
         valuation_snap: dict[str, Any] | None = None
         if hist_art and snap_art:
@@ -321,25 +328,57 @@ def compute_ticker_metrics(
                 emit("valuation", "结合 10 年日线股价计算估值快照与历史周期分位")
                 market_history = json.loads(hist_path.read_text(encoding="utf-8"))
                 market_snapshot = json.loads(snap_path.read_text(encoding="utf-8"))
-                valuation_snap = compute_valuation_snapshot(
+                cand_snap = compute_valuation_snapshot(
                     ticker=norm_ticker,
                     annual_rows=annual_enriched,
                     quarterly_rows=quarterly_enriched,
                     market_history=market_history,
                     market_snapshot=market_snapshot,
                 )
+                if cand_snap.get("snapshot_date"):
+                    valuation_snap = cand_snap
+                else:
+                    logger.warning("[%s] 行情快照缺少 snapshot_date，跳过写入 valuation_snapshots", norm_ticker)
+            else:
+                logger.warning("[%s] manifest 登记的行情文件缺失 (%s / %s)", norm_ticker, hist_path, snap_path)
 
-        # 写入 SQLite Metrics DB（确保外键 companies 记录存在）
+        # 写入 SQLite Metrics DB（确保外键 companies 记录存在，并清理本次重算不再产生的废弃期间/交易）
         now = utc_now_iso()
         conn = get_db_connection(config)
         try:
             upsert_company(conn, config, norm_ticker, cik=manifest.get("cik"))
+            valid_periods = {
+                (r["period_type"], r["period_end_date"])
+                for r in (annual_enriched + quarterly_enriched)
+            }
+            existing_fp = conn.execute(
+                "SELECT id, period_type, period_end_date, fiscal_year FROM financial_periods WHERE ticker = ?",
+                (norm_ticker,),
+            ).fetchall()
+            stale_fp_ids = [
+                r["id"]
+                for r in existing_fp
+                if r["fiscal_year"] >= min_year
+                and (r["period_type"], r["period_end_date"]) not in valid_periods
+            ]
+            if stale_fp_ids:
+                conn.executemany("DELETE FROM financial_periods WHERE id = ?", [(i,) for i in stale_fp_ids])
+
             for row in annual_enriched:
                 _upsert_financial_period(conn, norm_ticker, row, now)
             for row in quarterly_enriched:
                 _upsert_financial_period(conn, norm_ticker, row, now)
             if valuation_snap is not None:
                 _upsert_valuation_snapshot(conn, valuation_snap, now)
+
+            valid_uids = {t["trade_uid"] for t in insider_trades}
+            existing_it = conn.execute(
+                "SELECT id, trade_uid FROM insider_trades WHERE ticker = ?", (norm_ticker,)
+            ).fetchall()
+            stale_it_ids = [r["id"] for r in existing_it if r["trade_uid"] not in valid_uids]
+            if stale_it_ids:
+                conn.executemany("DELETE FROM insider_trades WHERE id = ?", [(i,) for i in stale_it_ids])
+
             for trade in insider_trades:
                 _upsert_insider_trade(conn, trade, now)
             conn.commit()
@@ -374,13 +413,16 @@ def compute_ticker_metrics(
             "exports": csv_paths,
         }
     except Exception as exc:
-        finish_pipeline_run(
-            config,
-            run_id,
-            "failed",
-            records_written=0,
-            message=f"{type(exc).__name__}: {exc}",
-        )
+        try:
+            finish_pipeline_run(
+                config,
+                run_id,
+                "failed",
+                records_written=0,
+                message=f"{type(exc).__name__}: {exc}",
+            )
+        except Exception as fin_exc:
+            logger.warning("[%s] 写入 failed pipeline_run 失败: %s", norm_ticker, fin_exc)
         raise
 
 
@@ -411,8 +453,12 @@ def compute_tickers_metrics(
     if ok_tickers:
         conn = get_db_connection(config)
         try:
+            all_db_tickers = [
+                str(r["ticker"])
+                for r in conn.execute("SELECT ticker FROM companies ORDER BY ticker").fetchall()
+            ]
             summary_csv = export_summary_comparison_csv(
-                conn, config.metrics_exports_dir, ok_tickers
+                conn, config.metrics_exports_dir, all_db_tickers or ok_tickers
             )
         finally:
             conn.close()

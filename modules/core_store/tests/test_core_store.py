@@ -276,6 +276,11 @@ class CoreStoreTestCase(unittest.TestCase):
         with self.assertRaises(ConfigError):
             cfg2.resolve_llm_tier("nonexistent_tier")
 
+        # 4. repr(config) 与 repr(endpoint) 绝不泄露密钥明文
+        self.assertNotIn("sk-ds-real-123456", repr(cfg2))
+        self.assertNotIn("AIza-google-real-7890", repr(cfg2))
+        self.assertNotIn("sk-ds-real-123456", repr(ep_ext))
+
     def test_pipeline_runs_and_create_run_dir(self) -> None:
         init_workspace(self.config)
         run_id = start_pipeline_run(self.config, "core_store_test", ticker="ORCL")
@@ -301,9 +306,11 @@ class CoreStoreTestCase(unittest.TestCase):
 
     def test_invalid_ticker_and_path_traversal_fail_loudly(self) -> None:
         init_workspace(self.config)
-        for bad in ("", "   ", "../V", "V/MU", "INVALID$"):
+        for bad in ("", "   ", "../V", "V/MU", "INVALID$", ".", "-", ".ENV", "A.", "A..B"):
             with self.assertRaises(ManifestValidationError):
                 validate_ticker(bad)
+        for good in ("V", "MU", "BRK.B", "BRK-B"):
+            self.assertEqual(validate_ticker(good), good)
 
         with self.assertRaises(ManifestValidationError):
             record_artifact(
@@ -366,9 +373,27 @@ class CoreStoreTestCase(unittest.TestCase):
 
     def test_malformed_dotenv_raises_config_error(self) -> None:
         bad_env = self.tmp_dir / ".env.bad"
-        bad_env.write_text("INVALID_LINE_WITHOUT_EQUALS\n", encoding="utf-8")
-        with self.assertRaises(ConfigError):
+        bad_env.write_text("SECRET_TOKEN_LINE_WITHOUT_EQUALS\n", encoding="utf-8")
+        with self.assertRaises(ConfigError) as ctx:
             load_config(project_root=self.tmp_dir, env_file=bad_env)
+        self.assertNotIn("SECRET_TOKEN_LINE_WITHOUT_EQUALS", str(ctx.exception))
+
+    def test_db_busy_timeout_wal_and_atomic_upsert(self) -> None:
+        init_workspace(self.config)
+        conn = get_db_connection(self.config)
+        try:
+            bt = conn.execute("PRAGMA busy_timeout;").fetchone()[0]
+            self.assertGreaterEqual(int(bt), 30000)
+            jm = conn.execute("PRAGMA journal_mode;").fetchone()[0]
+            self.assertEqual(str(jm).lower(), "wal")
+            upsert_company(conn, self.config, "BRK.B", company_name="Berkshire Hathaway", archetype="compounder")
+            upsert_company(conn, self.config, "BRK.B", sector="Financials")
+            row = conn.execute("SELECT company_name, sector, archetype FROM companies WHERE ticker='BRK.B'").fetchone()
+            self.assertEqual(row["company_name"], "Berkshire Hathaway")
+            self.assertEqual(row["sector"], "Financials")
+            self.assertEqual(row["archetype"], "compounder")
+        finally:
+            conn.close()
 
     def test_six_archetypes_and_legacy_check_migration_preserves_child_rows(self) -> None:
         archetypes = load_archetypes(self.config)

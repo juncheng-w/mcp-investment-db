@@ -6,8 +6,8 @@
 
 | 文件 | 适用模块 | 用途 |
 | :--- | :--- | :--- |
-| [archetypes.json](archetypes.json) | `qualitative_curator`, `briefing_engine`, `delta_monitor` | 定义 6 类公司研究原型（`compounder` / `cyclical` / `transition_capex` / `deep_value` / `real_asset_royalty` / `cyclical_compounder`）的指标优先级、分析焦点与红队证伪主题 |
-| [raw_vault_manifest.schema.json](raw_vault_manifest.schema.json) | `core_store`, `fmp_ingestor`, `sec_ingestor`, `metrics_engine`, `qualitative_curator` | 规范 Layer 1（Raw Vault）中每家公司 `manifest.json` 的索引格式，确保底稿可审计、可去重、可溯源 |
+| [archetypes.json](archetypes.json) | `core_store`, `qualitative_curator`, `briefing_engine`, `delta_monitor`, `mcp_server` | 定义 6 类公司研究原型（`compounder` / `cyclical` / `transition_capex` / `deep_value` / `real_asset_royalty` / `cyclical_compounder`）的指标优先级、分析焦点与红队证伪主题 |
+| [raw_vault_manifest.schema.json](raw_vault_manifest.schema.json) | `core_store`, `sec_ingestor`, `market_ingestor`, `metrics_engine`, `qualitative_curator` | 规范 Layer 1（Raw Vault）中每家公司 `manifest.json` 的索引格式，确保底稿可审计、可去重、可溯源 |
 | [metrics_tables.sql](metrics_tables.sql) | `core_store`, `metrics_engine`, `briefing_engine`, `delta_monitor` | Layer 2（Metrics DB）的权威 SQLite 表结构定义；缺失值一律存 `NULL`，严禁静默填 `0` |
 | [curated_knowledge.schema.json](curated_knowledge.schema.json) | `qualitative_curator`, `briefing_engine`, `delta_monitor` | Layer 3（Curated Knowledge）的定性结构化档案规范，强制要求每条事实附带原文出处锚点（`citations`） |
 | [evidence_links.schema.json](evidence_links.schema.json) | `briefing_engine`, `delta_monitor` | ADR-009 轻量双链证据网索引规范（支持 `supports` / `contradicts` / `depends_on` / `falsifies` 双向查询与 A/B/C 信源分级） |

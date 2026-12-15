@@ -10,6 +10,7 @@ from typing import Any
 
 from modules.core_store import AppConfig
 from modules.core_store.logging_utils import utc_now_iso
+from modules.core_store.manifest import atomic_write_text, file_lock
 
 ALLOWED_RELATIONS = frozenset({"supports", "contradicts", "depends_on", "falsifies"})
 ALLOWED_GRADES = frozenset({"A", "B", "C"})
@@ -48,33 +49,57 @@ def load_evidence_links(config: AppConfig) -> dict[str, Any]:
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    atomic_write_text(path, text)
 
 
-def save_evidence_links(
+def _write_evidence_links_unlocked(
     config: AppConfig, doc: dict[str, Any], *, briefing_ids_by_ticker: dict[str, list[str]] | None = None
 ) -> tuple[Path, Path]:
     j_path = links_json_path(config)
     m_path = links_md_path(config)
-    _atomic_write_text(j_path, json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
-    _atomic_write_text(m_path, render_evidence_links_markdown(doc))
-
-    # 仅对真实股票标的生成 Obsidian 专属双链页（跳过 THEME 中继类别）
     links = doc.get("links") or []
     tickers = sorted(
         t
         for t in ({l["source_ticker"] for l in links} | {l["target_ticker"] for l in links})
         if t and t != "THEME"
     )
+    _atomic_write_text(j_path, json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
+    _atomic_write_text(m_path, render_evidence_links_markdown(doc))
     for t in tickers:
         b_ids = (briefing_ids_by_ticker or {}).get(t, [])
         t_path = config.curated_kb_dir / t / "backlinks.md"
         _atomic_write_text(t_path, render_ticker_backlinks_markdown(doc, t, briefing_ids=b_ids))
-
     return j_path, m_path
+
+
+def save_evidence_links(
+    config: AppConfig, doc: dict[str, Any], *, briefing_ids_by_ticker: dict[str, list[str]] | None = None
+) -> tuple[Path, Path]:
+    with file_lock(config.curated_kb_dir / ".evidence_links.lock"):
+        return _write_evidence_links_unlocked(config, doc, briefing_ids_by_ticker=briefing_ids_by_ticker)
+
+
+def merge_and_save_evidence_links(
+    config: AppConfig,
+    raw_links: list[dict[str, Any]],
+    anchor_catalog: dict[str, dict[str, str]],
+    *,
+    mandate_id: str,
+    briefing_ids_by_ticker: dict[str, list[str]] | None = None,
+) -> tuple[dict[str, Any], Path, Path]:
+    """在单次文件锁内重载最新 evidence_links.json、合并新边并原子写回，避免长耗时推理期间丢失并发写入。"""
+    with file_lock(config.curated_kb_dir / ".evidence_links.lock"):
+        latest_doc = load_evidence_links(config)
+        merged_doc, _, _ = validate_and_merge_links(
+            latest_doc,
+            raw_links,
+            anchor_catalog,
+            mandate_id=mandate_id,
+        )
+        j_path, m_path = _write_evidence_links_unlocked(
+            config, merged_doc, briefing_ids_by_ticker=briefing_ids_by_ticker
+        )
+        return merged_doc, j_path, m_path
 
 
 def _make_link_id(source_id: str, relation: str, target_id: str) -> str:
@@ -224,7 +249,7 @@ def render_ticker_backlinks_markdown(
             src_t, tgt_t = l["source_ticker"], l["target_ticker"]
             lines.append(
                 f"- {_obs_ticker_link(src_t, l['source_id'])} (`[{l['source_grade']}] {l['source_id']}`) "
-                f"—**{_RELATION_ZH[l['relation']]}**→ "
+                f"—**{_RELATION_ZH.get(l['relation'], l['relation'])}**→ "
                 f"{_obs_ticker_link(tgt_t, l['target_id'])} (`[{l['target_grade']}] {l['target_id']}`)  \n"
                 f"  说明：{l['rationale']}"
             )
@@ -237,7 +262,7 @@ def render_ticker_backlinks_markdown(
             tgt_t = l["target_ticker"]
             tgt_ref = _obs_ticker_link(tgt_t, l["target_id"]) if tgt_t != t else f"`{tgt_t}`"
             lines.append(
-                f"- `[{l['source_grade']}] {l['source_id']}` → **{_RELATION_ZH[l['relation']]}** → "
+                f"- `[{l['source_grade']}] {l['source_id']}` → **{_RELATION_ZH.get(l['relation'], l['relation'])}** → "
                 f"{tgt_ref} `[{l['target_grade']}] {l['target_id']}`：{l['rationale']}"
             )
 
@@ -250,7 +275,7 @@ def render_ticker_backlinks_markdown(
             src_ref = _obs_ticker_link(src_t, l["source_id"]) if src_t != t else f"`{src_t}`"
             lines.append(
                 f"- ← 来自 {src_ref} `[{l['source_grade']}] {l['source_id']}` "
-                f"**{_RELATION_ZH[l['relation']]}** `[{l['target_grade']}] {l['target_id']}`：{l['rationale']}"
+                f"**{_RELATION_ZH.get(l['relation'], l['relation'])}** `[{l['target_grade']}] {l['target_id']}`：{l['rationale']}"
             )
 
     lines.append("")
@@ -288,7 +313,7 @@ def render_evidence_links_markdown(links_doc: dict[str, Any]) -> str:
     else:
         for l in conflicts:
             lines.append(
-                f"- **⚠️ {_obs_ticker_link(l['source_ticker'], l['source_id'])} `[{l['source_grade']}] {l['source_id']}` —[{_RELATION_ZH[l['relation']]}]→ {_obs_ticker_link(l['target_ticker'], l['target_id'])} `[{l['target_grade']}] {l['target_id']}`**  \n"
+                f"- **⚠️ {_obs_ticker_link(l['source_ticker'], l['source_id'])} `[{l['source_grade']}] {l['source_id']}` —[{_RELATION_ZH.get(l['relation'], l['relation'])}]→ {_obs_ticker_link(l['target_ticker'], l['target_id'])} `[{l['target_grade']}] {l['target_id']}`**  \n"
                 f"  说明：{l['rationale']}"
             )
 
@@ -307,7 +332,7 @@ def render_evidence_links_markdown(links_doc: dict[str, Any]) -> str:
                 if l["source_id"] == tid or l["target_id"] == tid:
                     lines.append(
                         f"- {_obs_ticker_link(l['source_ticker'], l['source_id'])} `[{l['source_grade']}] {l['source_id']}` "
-                        f"—**{_RELATION_ZH[l['relation']]}**→ "
+                        f"—**{_RELATION_ZH.get(l['relation'], l['relation'])}**→ "
                         f"{_obs_ticker_link(l['target_ticker'], l['target_id'])} `[{l['target_grade']}] {l['target_id']}`  \n"
                         f"  说明：{l['rationale']}"
                     )
@@ -333,7 +358,7 @@ def render_evidence_links_markdown(links_doc: dict[str, Any]) -> str:
         else:
             for l in q["outgoing"]:
                 lines.append(
-                    f"- `[{l['source_grade']}] {l['source_id']}` → **{_RELATION_ZH[l['relation']]}** → `[{l['target_grade']}] {l['target_id']}`：{l['rationale']}"
+                    f"- `[{l['source_grade']}] {l['source_id']}` → **{_RELATION_ZH.get(l['relation'], l['relation'])}** → `[{l['target_grade']}] {l['target_id']}`：{l['rationale']}"
                 )
         lines.append("\n**反向溯源（Incoming Backlinks — 谁依赖或反证了它）**：")
         if not q["incoming"]:
@@ -341,7 +366,7 @@ def render_evidence_links_markdown(links_doc: dict[str, Any]) -> str:
         else:
             for l in q["incoming"]:
                 lines.append(
-                    f"- ← 被 `[{l['source_grade']}] {l['source_id']}` **{_RELATION_ZH[l['relation']]}** `[{l['target_grade']}] {l['target_id']}`：{l['rationale']}"
+                    f"- ← 被 `[{l['source_grade']}] {l['source_id']}` **{_RELATION_ZH.get(l['relation'], l['relation'])}** `[{l['target_grade']}] {l['target_id']}`：{l['rationale']}"
                 )
         lines.append("")
 

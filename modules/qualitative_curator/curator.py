@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import json
-import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from modules.core_store import (
     AppConfig,
+    atomic_write_text,
     finish_pipeline_run,
     get_db_connection,
     get_logger,
@@ -43,17 +43,20 @@ ProgressCallback = Callable[[str, str], None]
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    atomic_write_text(path, text)
 
 
 def _load_readonly_metrics_context(config: AppConfig, ticker: str) -> dict[str, Any]:
-    """只读方式从 Metrics DB 读取确定性数字摘要，防止 LLM 自行心算或猜数字。"""
+    """只读方式从 Metrics DB 读取确定性数字摘要，防止 LLM 自行心算或猜数字（显式排除 notes_summary 严守盲审隔离）。"""
     conn = get_db_connection(config)
     try:
-        comp = conn.execute("SELECT * FROM companies WHERE ticker = ?", (ticker,)).fetchone()
+        comp = conn.execute(
+            """
+            SELECT ticker, company_name, cik, sector, industry, exchange, archetype, updated_at
+            FROM companies WHERE ticker = ?
+            """,
+            (ticker,),
+        ).fetchone()
         if comp is None:
             raise ValueError(f"companies 表中找不到 {ticker}，请先运行 core_store / sec_ingestor")
         if not comp["archetype"]:
@@ -68,7 +71,7 @@ def _load_readonly_metrics_context(config: AppConfig, ticker: str) -> dict[str, 
         annuals = conn.execute(
             """
             SELECT fiscal_year, period_end_date, revenue, gross_margin, operating_margin,
-                   ocf, capex, sbc, fcf_standard, fcf_ex_sbc, roic, capex_to_dep,
+                   net_income, ocf, capex, sbc, fcf_standard, fcf_ex_sbc, roic, capex_to_dep,
                    net_debt_to_ebitda, interest_coverage, dio, rpo_backlog
             FROM financial_periods
             WHERE ticker = ? AND period_type = 'annual'
@@ -79,7 +82,8 @@ def _load_readonly_metrics_context(config: AppConfig, ticker: str) -> dict[str, 
         quarters = conn.execute(
             """
             SELECT fiscal_year, fiscal_period, period_end_date, revenue, gross_margin,
-                   operating_margin, capex, fcf_ex_sbc, dio, rpo_backlog
+                   operating_margin, capex, fcf_ex_sbc, capex_to_dep, net_debt_to_ebitda,
+                   dio, rpo_backlog
             FROM financial_periods
             WHERE ticker = ? AND period_type = 'quarterly'
             ORDER BY period_end_date DESC LIMIT 4
@@ -135,8 +139,11 @@ def _fast_triage_optional(
     try:
         parsed, resp = llm.chat_json("triage", sys_prompt, user_prompt, max_tokens=16384)
         return json.dumps(parsed, ensure_ascii=False, indent=2), resp
-    except Exception:
-        # 初筛为可选增强，失败不阻断后续抽取直接读原始切片
+    except (LlmClientError, ValueError) as exc:
+        # 初筛为可选增强，失败不阻断后续抽取直接读原始切片，但必须记录告警
+        get_logger("qualitative_curator").warning(
+            "[%s] 轻量初筛 (triage) 失败，跳过并直读完整底稿切片: %s", ticker, exc
+        )
         return None, None
 
 
@@ -449,21 +456,37 @@ def _build_localized_repair_prompts(
     failing_sections: list[str],
     gate_errors: list[str],
     packet: list[dict[str, Any]],
+    output_lang: str = "en",
 ) -> tuple[str, str]:
     """构造仅包含出错区块与必要底稿片段的轻量修复 Prompt（路由至 repair -> fast）。"""
+    lang_directive = narrative_language_instruction(output_lang)
     sys_prompt = (
         "You are a JSON validation-gate repair specialist.\n"
         "Fix only the failing sections listed below according to the gate errors (in particular, "
         "replace invalid `quote_snippet` values with exact verbatim English substrings from the "
         "source documents and ensure `source_doc` matches an allowed path). Preserve all valid prose.\n"
+        f"{lang_directive}\n"
         "Output strictly a valid JSON object containing only the failing top-level section keys."
     )
     failing_subset = {sec: candidate.get(sec) for sec in failing_sections}
     valid_docs = [str(p["source_doc"]) for p in packet]
-    doc_refs = "\n\n".join(
-        f"=== SOURCE_DOC: {p['source_doc']} ===\n{str(p['excerpt'])[:6000]}"
-        for p in packet
-    )
+    err_blob = "\n".join(gate_errors)
+    risk_focus = "red_team" in failing_sections
+    doc_refs_parts: list[str] = []
+    for p in packet:
+        sdoc = str(p["source_doc"])
+        excerpt = str(p["excerpt"])
+        # 被报错直接点名的文件给足全量切片（最多 24K），避免截断到前 6K 看不到 Item 1A/MD&A
+        budget = 24000 if sdoc in err_blob else 10000
+        if risk_focus and len(excerpt) > budget:
+            compact = _extract_compact_risk_snippets([p], max_total_chars=budget)
+            snippet_txt = compact[0]["excerpt"] if compact else ""
+            if len(snippet_txt) < 2000:
+                snippet_txt = excerpt[:budget]
+        else:
+            snippet_txt = excerpt[:budget]
+        doc_refs_parts.append(f"=== SOURCE_DOC: {sdoc} ===\n{snippet_txt}")
+    doc_refs = "\n\n".join(doc_refs_parts)
     user_prompt = (
         "The following sections failed schema or verbatim-citation validation:\n"
         + "\n".join(f"- {e}" for e in gate_errors)
@@ -660,7 +683,10 @@ def curate_ticker(
     init_workspace(config)
 
     if llm_client is None:
-        config.require_credentials(["LLM_EXTRACTOR", "LLM_AUDITOR", "LLM_REPAIR"])
+        req_tiers = ["LLM_EXTRACTOR", "LLM_AUDITOR", "LLM_REPAIR"]
+        if enable_fast_triage:
+            req_tiers.insert(0, "LLM_TRIAGE")
+        config.require_credentials(req_tiers)
         llm_client = LlmClient(config)
 
     run_id = start_pipeline_run(config, "qualitative_curator", ticker=norm_ticker)
@@ -671,6 +697,13 @@ def curate_ticker(
             progress_cb(stage, msg)
 
     try:
+        # 提前读取并校验既有档案，防止损坏 JSON 在跑完昂贵 LLM 调用后才报错浪费费用
+        kb_dir = config.curated_kb_dir / norm_ticker
+        kb_json_path = kb_dir / "knowledge.json"
+        existing: dict[str, Any] | None = None
+        if kb_json_path.is_file():
+            existing = json.loads(kb_json_path.read_text(encoding="utf-8"))
+
         metrics_ctx = _load_readonly_metrics_context(config, norm_ticker)
         archetype = str(metrics_ctx["company"]["archetype"])
         archetypes = load_archetypes(config)
@@ -728,7 +761,7 @@ def curate_ticker(
             output_lang=resolved_lang,
         )
         emit("auditor", "Generating downside pathways and falsification criteria")
-        aud_out, aud_resp = llm_client.chat_json("auditor", aud_sys, aud_user, max_tokens=8192)
+        aud_out, aud_resp = llm_client.chat_json("auditor", aud_sys, aud_user, max_tokens=16384)
         responses.append(aud_resp)
 
         red_team_obj = (
@@ -770,6 +803,7 @@ def curate_ticker(
                 failing_sections=failing_sections,
                 gate_errors=gate_errors,
                 packet=packet,
+                output_lang=resolved_lang,
             )
             patched, rep_resp = llm_client.chat_json("repair", rep_sys, rep_user, max_tokens=16384)
             responses.append(rep_resp)
@@ -777,17 +811,12 @@ def curate_ticker(
             for sec in failing_sections:
                 if sec in patched:
                     candidate[sec] = patched[sec]
+                elif sec == "red_team" and "top_failure_paths" in patched:
+                    candidate["red_team"] = patched
             gate_errors, verified_cnt = run_gate(candidate)
 
         if gate_errors:
             raise ValidationGateError(gate_errors)
-
-        # 读取已有档案并执行 Append-Only 历史保护合并
-        kb_dir = config.curated_kb_dir / norm_ticker
-        kb_json_path = kb_dir / "knowledge.json"
-        existing: dict[str, Any] | None = None
-        if kb_json_path.is_file():
-            existing = json.loads(kb_json_path.read_text(encoding="utf-8"))
 
         merged = merge_append_only_knowledge(
             existing, candidate, force_overwrite_timeline=force_overwrite_timeline

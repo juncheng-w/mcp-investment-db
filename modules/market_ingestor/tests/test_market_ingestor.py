@@ -224,6 +224,70 @@ class MarketIngestorTestCase(unittest.TestCase):
             self.assertEqual(mocked_curl.call_count, 1)
             self.assertIn("--http2", mocked_curl.call_args.args[0])
 
+    def test_range_str_validation_null_quote_nan_and_curl_business_error(self) -> None:
+        # 1. Invalid range_str rejected before any write
+        with self.assertRaises(MarketIngestError):
+            ingest_market_ticker(self.config, "V", range_str="../evil", client=_FakeYahooClient(payload={}))
+
+        # 2. NaN values become None (valid JSON), and quote: [None] raises MarketIngestError cleanly (not AttributeError)
+        res = ingest_market_ticker(
+            self.config,
+            "V",
+            client=_FakeYahooClient(
+                payload={
+                    "meta": {"currency": "USD", "regularMarketPrice": float("nan"), "fiftyTwoWeekHigh": float("inf")},
+                    "timestamp": [1796936400],
+                    "indicators": {
+                        "quote": [{"open": [float("nan")], "close": [100.0]}],
+                        "adjclose": [{"adjclose": [100.0]}],
+                    },
+                }
+            ),
+        )
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(res["price"], 100.0)
+        snap_txt = Path(res["snapshot_path"]).read_text(encoding="utf-8")
+        self.assertNotIn("NaN", snap_txt)
+        self.assertNotIn("Infinity", snap_txt)
+
+        with self.assertRaises(MarketIngestError):
+            YahooChartClient.normalize_chart(
+                "V",
+                "https://example.com",
+                {
+                    "meta": {"currency": "USD", "regularMarketPrice": float("nan")},
+                    "timestamp": [1796936400],
+                    "indicators": {"quote": [None], "adjclose": [None]},
+                },
+                "2026-12-15T00:00:00Z",
+            )
+
+        # 3. curl --http2 returning HTTP 200 Yahoo business error propagates MarketIngestError instead of masking as 429
+        client = YahooChartClient(min_interval_sec=0.0, max_retries=0, backoff_base_sec=0.01)
+        err_429 = urllib.error.HTTPError(
+            "https://query2.finance.yahoo.com/v8/finance/chart/DELIST",
+            429,
+            "Too Many Requests",
+            {},
+            io.BytesIO(b"429"),
+        )
+        delisted_body = json.dumps(
+            {"chart": {"result": None, "error": {"code": "Not Found", "description": "No data found"}}}
+        ).encode("utf-8")
+
+        class _ProcErr:
+            returncode = 0
+            stdout = delisted_body + b"\n200"
+
+        with (
+            mock.patch("urllib.request.urlopen", side_effect=err_429),
+            mock.patch("shutil.which", return_value="/usr/bin/curl"),
+            mock.patch("subprocess.run", return_value=_ProcErr()),
+        ):
+            with self.assertRaises(MarketIngestError) as ctx:
+                client.fetch_chart_raw("DELIST")
+            self.assertIn("Yahoo 返回业务错误", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

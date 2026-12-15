@@ -6,8 +6,10 @@ import json
 import os
 import queue
 import re
+import shutil
 import statistics
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
@@ -15,6 +17,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from modules.core_store.logging_utils import get_logger, utc_now_iso
+from modules.core_store.manifest import atomic_write_text
 from modules.qualitative_curator.llm_client import (
     LlmResponse,
     observe_llm_responses,
@@ -169,7 +172,13 @@ class JobManager:
             return {}
         try:
             raw = json.loads(self._state_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
+        except (OSError, json.JSONDecodeError) as exc:
+            self._logger.warning("Corrupt jobs.json (%s); backing up and resetting", exc)
+            try:
+                bak = self._state_path.with_name(f"jobs.json.corrupt.{int(time.time())}")
+                shutil.copy2(self._state_path, bak)
+            except OSError:
+                pass
             return {}
         if not isinstance(raw, list):
             return {}
@@ -189,10 +198,16 @@ class JobManager:
             self._jobs.values(),
             key=lambda j: j.get("created_at") or "",
             reverse=True,
-        )[:100]
-        tmp = self._state_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(ordered, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, self._state_path)
+        )
+        active_keep = [j for j in ordered if j.get("status") in ("queued", "running")]
+        active_ids = {str(j["job_id"]) for j in active_keep}
+        rest_keep = [j for j in ordered if str(j["job_id"]) not in active_ids][: max(100 - len(active_keep), 0)]
+        kept = active_keep + rest_keep
+        self._jobs = {str(j["job_id"]): j for j in kept}
+        atomic_write_text(
+            self._state_path,
+            json.dumps(kept[:100], ensure_ascii=False, indent=2) + "\n",
+        )
 
     def _estimate_duration_locked(
         self,
@@ -203,8 +218,16 @@ class JobManager:
         n_tickers = _extract_ticker_count(params)
         req_force_sec = bool((params or {}).get("force_sec", False)) if job_type == "ingest_and_metrics" else None
         per_ticker_samples: list[float] = []
-        for j in self._jobs.values():
+        newest_first = sorted(
+            self._jobs.values(),
+            key=lambda j: j.get("created_at") or "",
+            reverse=True,
+        )
+        for j in newest_first:
             if j.get("job_type") != job_type or j.get("status") != "succeeded":
+                continue
+            j_res = j.get("result")
+            if isinstance(j_res, dict) and j_res.get("overall_status") in ("failed", "partial"):
                 continue
             if req_force_sec is not None:
                 j_force = bool((j.get("params") or {}).get("force_sec", False))
@@ -532,38 +555,55 @@ class JobManager:
                     else calculate_usage_cost(None, state_dir=self._state_dir)
                 )
 
+                overall_failed = isinstance(result, dict) and result.get("overall_status") == "failed"
+                final_status = "failed" if overall_failed else "succeeded"
+
                 with self._lock:
                     job = self._jobs[job_id]
-                    job["status"] = "succeeded"
-                    job["stage"] = "done"
-                    job["progress_message"] = "Completed"
-                    job["progress_pct"] = 100
-                    if job.get("step_total"):
+                    job["status"] = final_status
+                    job["stage"] = "error" if overall_failed else "done"
+                    job["progress_message"] = "Failed (overall_status=failed)" if overall_failed else "Completed"
+                    job["progress_pct"] = int(job.get("progress_pct") or 0) if overall_failed else 100
+                    if not overall_failed and job.get("step_total"):
                         job["step_current"] = job["step_total"]
+                    if overall_failed:
+                        job["error"] = job.get("error") or "Background job reported overall_status=failed"
                     job["finished_at"] = finished_at
                     job["result"] = result
                     job["llm_usage"] = final_usage
                     job["cost_summary"] = final_cost
                     ms = job.setdefault("milestones", [])
-                    ms.append({"at": finished_at, "stage": "done", "message": "Completed"})
+                    ms.append(
+                        {
+                            "at": finished_at,
+                            "stage": job["stage"],
+                            "message": job["progress_message"],
+                        }
+                    )
                     if len(ms) > 15:
                         del ms[:-15]
                     self._save_locked()
                     snap = self._decorate_job_locked(job)
 
-                record_cost_ledger_entry(
-                    self._state_dir,
-                    source="mcp",
-                    job_id=job_id,
-                    job_type=str(snap.get("job_type") or ""),
-                    tickers=_extract_ticker_list(snap.get("params")),
-                    status="succeeded",
-                    llm_usage=final_usage,
-                    duration_sec=snap.get("elapsed_sec"),
-                )
-                self._logger.info("[%s] Background job completed (%.1fs)", job_id, snap.get("elapsed_sec") or 0.0)
+                try:
+                    record_cost_ledger_entry(
+                        self._state_dir,
+                        source="mcp",
+                        job_id=job_id,
+                        job_type=str(snap.get("job_type") or ""),
+                        tickers=_extract_ticker_list(snap.get("params")),
+                        status=final_status,
+                        llm_usage=final_usage,
+                        duration_sec=snap.get("elapsed_sec"),
+                    )
+                except Exception as ledger_exc:
+                    self._logger.warning("[%s] Non-fatal cost ledger write failed: %s", job_id, ledger_exc)
+                self._logger.info("[%s] Background job %s (%.1fs)", job_id, final_status, snap.get("elapsed_sec") or 0.0)
                 if self._notifier is not None:
-                    self._notifier.notify_job_finished(snap)
+                    try:
+                        self._notifier.notify_job_finished(snap)
+                    except Exception as notify_exc:
+                        self._logger.warning("[%s] Non-fatal notification dispatch failed: %s", job_id, notify_exc)
 
             except Exception as exc:
                 finished_at = utc_now_iso()
@@ -596,19 +636,25 @@ class JobManager:
                     snap = self._decorate_job_locked(job)
 
                 if partial_usage is not None:
-                    record_cost_ledger_entry(
-                        self._state_dir,
-                        source="mcp",
-                        job_id=job_id,
-                        job_type=str(snap.get("job_type") or ""),
-                        tickers=_extract_ticker_list(snap.get("params")),
-                        status="failed",
-                        llm_usage=partial_usage,
-                        duration_sec=snap.get("elapsed_sec"),
-                    )
+                    try:
+                        record_cost_ledger_entry(
+                            self._state_dir,
+                            source="mcp",
+                            job_id=job_id,
+                            job_type=str(snap.get("job_type") or ""),
+                            tickers=_extract_ticker_list(snap.get("params")),
+                            status="failed",
+                            llm_usage=partial_usage,
+                            duration_sec=snap.get("elapsed_sec"),
+                        )
+                    except Exception as ledger_exc:
+                        self._logger.warning("[%s] Non-fatal failure ledger write failed: %s", job_id, ledger_exc)
                 self._logger.warning("[%s] Background job failed: %s", job_id, err_txt)
                 if self._notifier is not None:
-                    self._notifier.notify_job_finished(snap)
+                    try:
+                        self._notifier.notify_job_finished(snap)
+                    except Exception as notify_exc:
+                        self._logger.warning("[%s] Non-fatal failure notification failed: %s", job_id, notify_exc)
             finally:
                 with self._lock:
                     self._active_job_id = None

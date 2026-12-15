@@ -88,6 +88,11 @@ def validate_knowledge_schema(
             errors.append("profile.revenue_drivers 必须为非空字符串列表")
         if not _non_empty_str_list(profile.get("moat_sources")):
             errors.append("profile.moat_sources 必须为非空字符串列表")
+        erosion = profile.get("moat_erosion_signs")
+        if erosion is not None and (
+            not isinstance(erosion, list) or not all(_non_empty_str(x) for x in erosion)
+        ):
+            errors.append("profile.moat_erosion_signs 若提供则必须为非空字符串列表")
         if not _non_empty_str(profile.get("capital_allocation_incentives")):
             errors.append("profile.capital_allocation_incentives 不能为空")
         _check_citations_structure(profile.get("citations"), "profile", errors)
@@ -186,8 +191,8 @@ def _snippet_exists_in_text(snippet: str, raw_text_ws: str, raw_text_alnum: str)
 
     # 处理模型用 ... 拼接前后两句的情况
     if "..." in cleaned or "…" in cleaned:
-        parts = [p.strip() for p in re.split(r"\.\.\.|…", cleaned) if len(p.strip()) >= 12]
-        if parts:
+        parts = [p.strip() for p in re.split(r"\.\.\.|…", cleaned) if p.strip()]
+        if parts and all(len(p) >= 5 for p in parts):
             return all(_snippet_exists_in_text(p, raw_text_ws, raw_text_alnum) for p in parts)
 
     norm_q = _normalize_ws(cleaned)
@@ -198,31 +203,51 @@ def _snippet_exists_in_text(snippet: str, raw_text_ws: str, raw_text_alnum: str)
     if len(alnum_q) >= 10 and alnum_q in raw_text_alnum:
         return True
 
-    # 针对长摘录（>=8 个词）允许最多 15% 标点/连字符误差的窗口连续锚点匹配
+    # 针对长摘录（>=8 个词）遍历全部锚点匹配，允许最多 15% 标点/连字符误差的窗口连续锚点匹配
     tokens = alnum_q.split()
     if len(tokens) >= 8:
         anchor = " ".join(tokens[:5])
         tail_anchor = " ".join(tokens[-4:])
-        idx = raw_text_alnum.find(anchor)
-        if idx != -1:
+        start_pos = 0
+        while True:
+            idx = raw_text_alnum.find(anchor, start_pos)
+            if idx == -1:
+                break
             window = raw_text_alnum[idx : idx + len(alnum_q) + 120]
             if tail_anchor in window:
                 return True
+            start_pos = idx + 1
     return False
 
 
 def _collect_all_citations(payload: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
     items: list[tuple[str, dict[str, Any]]] = []
-    for i, c in enumerate((payload.get("profile") or {}).get("citations") or []):
-        items.append((f"profile.citations[{i}]", c))
-    for ti, tl in enumerate(payload.get("cycle_timeline") or []):
-        for i, c in enumerate((tl or {}).get("citations") or []):
-            items.append((f"cycle_timeline[{ti}].citations[{i}]", c))
-    for pi, pr in enumerate(payload.get("promise_tracker") or []):
-        for i, c in enumerate((pr or {}).get("citations") or []):
-            items.append((f"promise_tracker[{pi}].citations[{i}]", c))
-    for i, c in enumerate((payload.get("red_team") or {}).get("citations") or []):
-        items.append((f"red_team.citations[{i}]", c))
+    if not isinstance(payload, dict):
+        return items
+    profile = payload.get("profile")
+    if isinstance(profile, dict) and isinstance(profile.get("citations"), list):
+        for i, c in enumerate(profile["citations"]):
+            if isinstance(c, dict):
+                items.append((f"profile.citations[{i}]", c))
+    timeline = payload.get("cycle_timeline")
+    if isinstance(timeline, list):
+        for ti, tl in enumerate(timeline):
+            if isinstance(tl, dict) and isinstance(tl.get("citations"), list):
+                for i, c in enumerate(tl["citations"]):
+                    if isinstance(c, dict):
+                        items.append((f"cycle_timeline[{ti}].citations[{i}]", c))
+    promises = payload.get("promise_tracker")
+    if isinstance(promises, list):
+        for pi, pr in enumerate(promises):
+            if isinstance(pr, dict) and isinstance(pr.get("citations"), list):
+                for i, c in enumerate(pr["citations"]):
+                    if isinstance(c, dict):
+                        items.append((f"promise_tracker[{pi}].citations[{i}]", c))
+    red_team = payload.get("red_team")
+    if isinstance(red_team, dict) and isinstance(red_team.get("citations"), list):
+        for i, c in enumerate(red_team["citations"]):
+            if isinstance(c, dict):
+                items.append((f"red_team.citations[{i}]", c))
     return items
 
 
@@ -287,7 +312,7 @@ def merge_append_only_knowledge(
       - cycle_timeline 默认严格 Append-Only（已有 period_end_date/fiscal_period 历史记录绝不覆写删除）；
       - promise_tracker 保留历史承诺，并对同一承诺允许状态更新（如 pending -> kept/missed）。
     """
-    if existing is None or force_overwrite_timeline:
+    if existing is None:
         merged = dict(incoming)
         merged["cycle_timeline"] = sorted(
             incoming.get("cycle_timeline") or [],
@@ -297,22 +322,32 @@ def merge_append_only_knowledge(
 
     merged = dict(incoming)
 
-    # 1. cycle_timeline: 保留所有既有历史条目，只追加新财季
-    existing_tl = list(existing.get("cycle_timeline") or [])
-    seen_keys = {
-        (e.get("fiscal_period"), e.get("period_end_date")) for e in existing_tl
-    }
-    combined_tl = list(existing_tl)
-    for item in incoming.get("cycle_timeline") or []:
-        key = (item.get("fiscal_period"), item.get("period_end_date"))
-        if key not in seen_keys:
-            combined_tl.append(item)
-            seen_keys.add(key)
+    # 1. cycle_timeline: 默认严格 Append-Only（仅在显式 force_overwrite_timeline=True 时覆写时间线，但仍保留 promise_tracker）
+    if force_overwrite_timeline:
+        merged["cycle_timeline"] = sorted(
+            incoming.get("cycle_timeline") or [],
+            key=lambda x: (x.get("period_end_date") or "", x.get("fiscal_period") or ""),
+        )
+    else:
+        existing_tl = list(existing.get("cycle_timeline") or [])
+        seen_keys = {
+            (str(e.get("fiscal_period") or "").strip().upper(), str(e.get("period_end_date") or "").strip())
+            for e in existing_tl
+        }
+        combined_tl = list(existing_tl)
+        for item in incoming.get("cycle_timeline") or []:
+            key = (
+                str(item.get("fiscal_period") or "").strip().upper(),
+                str(item.get("period_end_date") or "").strip(),
+            )
+            if key not in seen_keys:
+                combined_tl.append(item)
+                seen_keys.add(key)
 
-    combined_tl.sort(
-        key=lambda x: (x.get("period_end_date") or "", x.get("fiscal_period") or "")
-    )
-    merged["cycle_timeline"] = combined_tl
+        combined_tl.sort(
+            key=lambda x: (x.get("period_end_date") or "", x.get("fiscal_period") or "")
+        )
+        merged["cycle_timeline"] = combined_tl
 
     # 2. promise_tracker: 保留历史承诺，同条承诺用新状态覆盖旧状态
     def _p_key(p: dict[str, Any]) -> tuple[str, str]:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gzip
+import http.client
 import json
 import os
 import re
@@ -11,6 +12,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -208,24 +210,38 @@ def _normalize_base_url(endpoint: LlmEndpoint) -> str:
     return url
 
 
+_FENCE_BLOCK_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
+
+
 def extract_json_object(raw_text: str) -> dict[str, Any]:
-    """从模型回复中安全提取顶层 JSON 对象（自动剥离 ```json 代码围栏）。"""
+    """从模型回复中安全提取顶层 JSON 对象（自动剥离 ```json 代码围栏及前后说明文字）。"""
     text = raw_text.strip()
-    if text.startswith("```"):
+    m_fence = _FENCE_BLOCK_RE.search(text)
+    if m_fence:
+        text = m_fence.group(1).strip()
+    elif text.startswith("```"):
         text = _FENCE_RE.sub("", text).strip()
 
     try:
         parsed = json.loads(text)
     except json.JSONDecodeError:
-        # 若模型在 JSON 前后附带了简短说明，尝试定位最外层 {...}
-        start = text.find("{")
-        end = text.rfind("}")
-        if start == -1 or end == -1 or end <= start:
+        decoder = json.JSONDecoder()
+        parsed = None
+        pos = 0
+        while True:
+            idx = text.find("{", pos)
+            if idx == -1:
+                break
+            try:
+                obj, _ = decoder.raw_decode(text, idx)
+                if isinstance(obj, dict):
+                    parsed = obj
+                    break
+            except json.JSONDecodeError:
+                pass
+            pos = idx + 1
+        if parsed is None:
             raise LlmClientError(f"模型未返回合法 JSON 对象，前 200 字符: {raw_text[:200]!r}")
-        try:
-            parsed = json.loads(text[start : end + 1])
-        except json.JSONDecodeError as exc:
-            raise LlmClientError(f"模型返回 JSON 解析失败: {exc}") from exc
 
     if not isinstance(parsed, dict):
         raise LlmClientError(f"期望 JSON 顶层为对象 (dict)，实际为 {type(parsed).__name__}")
@@ -368,6 +384,7 @@ class LlmClient:
         content_chars = 0
         reasoning_chars = 0
         finish_reason: str | None = None
+        saw_done = False
         final_usage: dict[str, Any] = {}
         last_emit_ts = started_monotonic
         last_emit_chars = 0
@@ -391,6 +408,7 @@ class LlmClient:
             if not data_str:
                 continue
             if data_str == "[DONE]":
+                saw_done = True
                 break
             try:
                 chunk = json.loads(data_str)
@@ -422,7 +440,7 @@ class LlmClient:
                     if isinstance(piece, str) and piece:
                         content_parts.append(piece)
                         content_chars += len(piece)
-                    r_piece = delta.get("reasoning_content")
+                    r_piece = delta.get("reasoning_content") or delta.get("reasoning")
                     if isinstance(r_piece, str) and r_piece:
                         reasoning_chars += len(r_piece)
 
@@ -442,11 +460,17 @@ class LlmClient:
                     elapsed_sec=now_mono - started_monotonic,
                 )
 
+        if not saw_done and finish_reason is None:
+            raise http.client.IncompleteRead(
+                "".join(content_parts).encode("utf-8", errors="replace")
+            )
+
         return {
             "choices": [
                 {
                     "message": {"role": "assistant", "content": "".join(content_parts)},
                     "finish_reason": finish_reason,
+                    "_reasoning_chars": reasoning_chars,
                 }
             ],
             "usage": final_usage,
@@ -487,22 +511,38 @@ class LlmClient:
                     encoding = (resp.headers.get("Content-Encoding") or "").lower()
                     if "gzip" in encoding or raw[:2] == b"\x1f\x8b":
                         raw = gzip.decompress(raw)
+                    elif "deflate" in encoding:
+                        try:
+                            raw = zlib.decompress(raw)
+                        except zlib.error:
+                            raw = zlib.decompress(raw, -zlib.MAX_WBITS)
                     return json.loads(raw.decode("utf-8"))
             except urllib.error.HTTPError as exc:
-                err_body = exc.read().decode("utf-8", errors="replace")[:300]
+                try:
+                    err_body = exc.read().decode("utf-8", errors="replace")[:300]
+                    ra = exc.headers.get("Retry-After") if exc.headers else None
+                    if ra:
+                        try:
+                            retry_after_sec = min(max(float(ra), 0.5), 15.0)
+                        except ValueError:
+                            retry_after_sec = None
+                finally:
+                    exc.close()
                 err_body = err_body.replace(endpoint.api_key, "***")
                 last_err = LlmClientError(
                     f"LLM 请求失败 [{endpoint.provider}:{endpoint.model}] HTTP {exc.code}: {err_body}"
                 )
-                ra = exc.headers.get("Retry-After") if exc.headers else None
-                if ra:
-                    try:
-                        retry_after_sec = min(max(float(ra), 0.5), 15.0)
-                    except ValueError:
-                        retry_after_sec = None
                 if exc.code not in _RETRYABLE_STATUS or attempt >= self.max_retries:
                     raise last_err from exc
-            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            except (
+                urllib.error.URLError,
+                TimeoutError,
+                OSError,
+                http.client.HTTPException,
+                json.JSONDecodeError,
+                EOFError,
+                zlib.error,
+            ) as exc:
                 safe_msg = str(exc).replace(endpoint.api_key, "***")
                 last_err = LlmClientError(
                     f"LLM 网络异常 [{endpoint.provider}:{endpoint.model}]: {type(exc).__name__}: {safe_msg}"
@@ -539,7 +579,7 @@ class LlmClient:
         user_prompt: str,
         *,
         json_mode: bool = False,
-        max_tokens: int = 8192,
+        max_tokens: int = 16384,
         temperature: float | None = 0.1,
         stream: bool | None = None,
     ) -> LlmResponse:
@@ -568,16 +608,21 @@ class LlmClient:
             except LlmClientError as exc:
                 err_s = str(exc)
                 if "HTTP 400" in err_s:
+                    err_low = err_s.lower()
                     # 1. 若端点不支持 stream_options，移除 stream_options 后保持流式重试
-                    if payload.get("stream_options") and "stream_options" in err_s:
+                    if payload.get("stream_options") and "stream_options" in err_low:
                         payload.pop("stream_options", None)
                         return _invoke_with_compat_fallbacks()
                     # 2. 若端点不支持 response_format=json_object，移除后重试
-                    if payload.get("response_format") and "response_format" in err_s:
+                    if payload.get("response_format") and "response_format" in err_low:
                         payload.pop("response_format", None)
                         return _invoke_with_compat_fallbacks()
-                    # 3. 若端点不支持 stream，自动降级为非流式重试
-                    if payload.get("stream") and "stream" in err_s.lower():
+                    # 3. 若推理模型不支持 temperature，移除后重试
+                    if "temperature" in payload and "temperature" in err_low:
+                        payload.pop("temperature", None)
+                        return _invoke_with_compat_fallbacks()
+                    # 4. 若端点不支持 stream，自动降级为非流式重试
+                    if payload.get("stream") and "stream" in err_low:
                         payload.pop("stream", None)
                         payload.pop("stream_options", None)
                         return _invoke_with_compat_fallbacks()
@@ -593,15 +638,11 @@ class LlmClient:
         msg = choices[0].get("message") or {}
         finish_reason = choices[0].get("finish_reason")
         content = (msg.get("content") or "").strip()
-        if not content:
-            raise LlmClientError(
-                f"LLM 返回空正文 [{endpoint.provider}:{endpoint.model}] (finish_reason={finish_reason})"
-            )
-        if finish_reason == "length":
-            raise LlmClientError(
-                f"LLM 输出被 max_tokens={max_tokens} 截断 [{endpoint.provider}:{endpoint.model}]，"
-                f"已输出 {len(content)} 字符（请调大 max_tokens 或精简输出长度）"
-            )
+        reasoning_chars = int(
+            choices[0].get("_reasoning_chars")
+            or len(str(msg.get("reasoning_content") or msg.get("reasoning") or ""))
+        )
+        reasoning_hint = f"，思考 {reasoning_chars} 字符" if reasoning_chars > 0 else ""
 
         usage = data.get("usage") or {}
         llm_resp = LlmResponse(
@@ -614,15 +655,32 @@ class LlmClient:
             cached_tokens=_extract_cached_tokens(usage),
             created_at=utc_now_iso(),
         )
-        self.call_history.append(llm_resp)
-        for obs in list(getattr(_USAGE_LOCAL, "observers", ())):
-            try:
-                obs(llm_resp)
-            except Exception as obs_exc:
-                get_logger("qualitative_curator").warning(
-                    "LLM 用量监听回调异常（已忽略，不影响主流程）: %s",
-                    obs_exc,
-                )
+        # 即使响应为空或被 max_tokens 截断，只要接口实际计费返回了 usage，也必须记入账本
+        if (
+            usage.get("prompt_tokens") is not None
+            or usage.get("completion_tokens") is not None
+            or (content and finish_reason != "length")
+        ):
+            self.call_history.append(llm_resp)
+            for obs in list(getattr(_USAGE_LOCAL, "observers", ())):
+                try:
+                    obs(llm_resp)
+                except Exception as obs_exc:
+                    get_logger("qualitative_curator").warning(
+                        "LLM 用量监听回调异常（已忽略，不影响主流程）: %s",
+                        obs_exc,
+                    )
+
+        if not content:
+            raise LlmClientError(
+                f"LLM 返回空正文 [{endpoint.provider}:{endpoint.model}] (finish_reason={finish_reason}{reasoning_hint})"
+            )
+        if finish_reason == "length":
+            raise LlmClientError(
+                f"LLM 输出被 max_tokens={max_tokens} 截断 [{endpoint.provider}:{endpoint.model}]，"
+                f"已输出 {len(content)} 字符{reasoning_hint}（请调大 max_tokens 或精简输出长度）"
+            )
+
         return llm_resp
 
     def chat_json(

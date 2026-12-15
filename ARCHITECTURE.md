@@ -54,7 +54,7 @@
 ├── ARCHITECTURE.md          # 本文件：架构与模块状态
 ├── DECISIONS.md             # 关键架构决策记录（ADR）
 ├── contracts/               # 跨模块契约（JSON Schema / SQL DDL / Archetype 配置）
-├── modules/                 # 7 个独立功能模块（每个模块独立目录与 tests/）
+├── modules/                 # 8 个独立功能模块（每个模块独立目录与 tests/）
 ├── data/                    # 本地数据资产（默认忽略，不提交 Git）
 │   ├── 01_raw_vault/        # <TICKER>/sec/、market/ 与 manual/ + manifest.json
 │   ├── 02_metrics_db/       # metrics.sqlite + exports/<TICKER>_metrics.csv

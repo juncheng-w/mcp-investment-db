@@ -8,8 +8,11 @@ import re
 import time
 import urllib.error
 import urllib.request
+import zlib
 from pathlib import Path
 from typing import Any
+
+from modules.core_store import atomic_write_text, get_logger
 
 SEC_TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 SEC_SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik10}.json"
@@ -18,7 +21,9 @@ SEC_ARCHIVE_DOC_URL = "https://www.sec.gov/Archives/edgar/data/{cik_int}/{acc_no
 SEC_ARCHIVE_INDEX_URL = "https://www.sec.gov/Archives/edgar/data/{cik_int}/{acc_nodash}/index.json"
 
 _RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
-_EX99_1_RE = re.compile(r"(?:ex(?:hibit)?[-_.]?99[-_.]?1|99[-_.]?1|q[1-4].*press|earnings.*release)", re.IGNORECASE)
+_EX99_1_RE = re.compile(r"(?:ex(?:hibit)?[-_.d]?99[-_.d]?0?1(?:\D|$)|q[1-4].*press|earnings.*release)", re.IGNORECASE)
+_EX99_1_STRICT_RE = re.compile(r"(?:^|[-_.x])(?:ex|exhibit)?[-_.d]?99[-_.d]?0?1(?:\D|$)", re.IGNORECASE)
+_SGML_BUNDLE_RE = re.compile(r"^\d{10}-\d{2}-\d{6}\.txt$")
 _TEXT_DOC_EXTS = (".htm", ".html", ".txt")
 
 
@@ -78,7 +83,7 @@ class SecClient:
         """带限流、Gzip 解压与有限重试的字节拉取。"""
         headers = {
             "User-Agent": self.user_agent,
-            "Accept-Encoding": "gzip, deflate",
+            "Accept-Encoding": "gzip",
             "Accept": "application/json, text/html, application/xml, text/plain, */*",
         }
         last_error: Exception | None = None
@@ -86,25 +91,44 @@ class SecClient:
         for attempt in range(self.max_retries + 1):
             self._throttle()
             req = urllib.request.Request(url, headers=headers)
+            retry_after_sec: float | None = None
             try:
                 with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
                     raw = resp.read()
                     encoding = (resp.headers.get("Content-Encoding") or "").lower()
                     if "gzip" in encoding or raw[:2] == b"\x1f\x8b":
                         raw = gzip.decompress(raw)
+                    elif "deflate" in encoding:
+                        try:
+                            raw = zlib.decompress(raw)
+                        except zlib.error:
+                            raw = zlib.decompress(raw, -zlib.MAX_WBITS)
                     return raw
             except urllib.error.HTTPError as exc:
-                body_preview = exc.read().decode("utf-8", errors="replace")[:200]
+                try:
+                    body_preview = exc.read().decode("utf-8", errors="replace")[:200]
+                    ra = exc.headers.get("Retry-After") if exc.headers else None
+                    if ra:
+                        try:
+                            retry_after_sec = min(max(float(ra), 0.5), 30.0)
+                        except ValueError:
+                            retry_after_sec = None
+                finally:
+                    exc.close()
                 last_error = SecHttpError(url, exc.code, body_preview)
                 if exc.code not in _RETRYABLE_STATUS or attempt >= self.max_retries:
                     raise last_error from exc
-            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            except (urllib.error.URLError, TimeoutError, OSError, EOFError, zlib.error) as exc:
                 last_error = SecHttpError(url, None, f"{type(exc).__name__}: {exc}")
                 if attempt >= self.max_retries:
                     raise last_error from exc
 
-            # 指数退避后重试
-            sleep_sec = self.backoff_base_sec * (2**attempt)
+            # 指数退避后重试（尊重有界的 Retry-After）
+            sleep_sec = (
+                retry_after_sec
+                if retry_after_sec is not None
+                else self.backoff_base_sec * (2**attempt)
+            )
             time.sleep(sleep_sec)
 
         assert last_error is not None
@@ -127,15 +151,19 @@ class SecClient:
             if age_hours <= max_age_hours:
                 use_cache = True
 
+        raw_map: Any = None
         if use_cache:
-            raw_map = json.loads(cache_path.read_text(encoding="utf-8"))
-        else:
+            try:
+                raw_map = json.loads(cache_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                get_logger("sec_ingestor").warning(
+                    "company_tickers.json 缓存损坏，自动重新拉取 (%s): %s", cache_path, exc
+                )
+                raw_map = None
+
+        if raw_map is None:
             raw_map = self.fetch_json(SEC_TICKERS_URL)
-            cache_path.parent.mkdir(parents=True, exist_ok=True)
-            cache_path.write_text(
-                json.dumps(raw_map, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
+            atomic_write_text(cache_path, json.dumps(raw_map, ensure_ascii=False, indent=2))
 
         if not isinstance(raw_map, dict):
             raise SecIngestError("SEC company_tickers.json 结构异常（期望字典）")
@@ -173,14 +201,16 @@ class SecClient:
         return SEC_ARCHIVE_DOC_URL.format(cik_int=cik_int, acc_nodash=acc_nodash, doc_name=doc_name)
 
     def _fetch_index_items(self, cik10: str, accession_number: str) -> list[dict[str, Any]]:
-        """拉取单次披露目录 index.json 中的文件列表，失败时返回空列表。"""
+        """拉取单次披露目录 index.json 中的文件列表（仅 404 返回空列表，其他异常显式上抛）。"""
         cik_int = int(cik10)
         acc_nodash = accession_number.replace("-", "")
         idx_url = SEC_ARCHIVE_INDEX_URL.format(cik_int=cik_int, acc_nodash=acc_nodash)
         try:
             idx_data = self.fetch_json(idx_url)
-        except Exception:
-            return []
+        except SecHttpError as exc:
+            if exc.status_code == 404:
+                return []
+            raise
         items = (idx_data.get("directory") or {}).get("item") or []
         return [it for it in items if isinstance(it, dict)]
 
@@ -194,14 +224,13 @@ class SecClient:
                 continue
             if not low.endswith(_TEXT_DOC_EXTS):
                 continue
-            # 排除 XBRL 渲染碎片文件（如 R1.htm）
-            if re.match(r"^r\d+\.htm", low):
+            # 排除 XBRL 渲染碎片文件（如 R1.htm）与整包 SGML 提交文件（<acc>.txt）
+            if re.match(r"^r\d+\.htm", low) or _SGML_BUNDLE_RE.fullmatch(low):
                 continue
-            if "99" in low and ("1" in low or "01" in low):
-                prio = 0 if re.search(r"99[-_.]?0?1(?:\D|$)", low) else 1
-                candidates.append((prio, name))
+            if _EX99_1_STRICT_RE.search(low):
+                candidates.append((0, name))
             elif _EX99_1_RE.search(low):
-                candidates.append((2, name))
+                candidates.append((1, name))
 
         if not candidates:
             return None
@@ -225,7 +254,7 @@ class SecClient:
                 continue
             if not low.endswith(_TEXT_DOC_EXTS):
                 continue
-            if re.match(r"^r\d+\.htm", low):
+            if re.match(r"^r\d+\.htm", low) or _SGML_BUNDLE_RE.fullmatch(low):
                 continue
             raw_size = it.get("size")
             if raw_size is not None and str(raw_size).strip().isdigit():
@@ -279,12 +308,17 @@ class SecClient:
         exhibits_map: dict[int, str] = {}
 
         ex1 = self._match_exhibit_99_1(items, primary_l)
+        seen_names: set[str] = set()
         if ex1:
             exhibits_map[1] = ex1
+            seen_names.add(ex1.lower())
         for slot, fname in self._match_numbered_exhibits(
             items, primary_l, slots=(2, 3), min_bytes=min_secondary_bytes
         ).items():
+            if fname.lower() in seen_names:
+                continue
             exhibits_map[slot] = fname
+            seen_names.add(fname.lower())
 
         xbrl_candidates: list[tuple[int, int, str]] = []
         for it in items:
@@ -305,9 +339,9 @@ class SecClient:
             if size_int is not None and size_int < min_xbrl_bytes:
                 continue
             if low.endswith("_htm.xml"):
-                xbrl_candidates.append((0, len(name), name))
+                xbrl_candidates.append((0, -(size_int or 0), name))
             elif size_int is not None and size_int >= min_xbrl_bytes:
-                xbrl_candidates.append((1, len(name), name))
+                xbrl_candidates.append((1, -(size_int or 0), name))
 
         xbrl_xml = min(xbrl_candidates)[2] if xbrl_candidates else None
         return {

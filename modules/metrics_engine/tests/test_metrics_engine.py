@@ -812,6 +812,20 @@ class MetricsEngineTestCase(unittest.TestCase):
                                     ]
                                 }
                             },
+                            "CashAndCashEquivalentsAtCarryingValue": {
+                                "units": {
+                                    "USD": [
+                                        {"end": "2025-12-31", "val": 2_000_000_000, "form": "10-K", "filed": "2026-02-26"},
+                                    ]
+                                }
+                            },
+                            "LongTermDebtNoncurrent": {
+                                "units": {
+                                    "USD": [
+                                        {"end": "2025-12-31", "val": 8_000_000_000, "form": "10-K", "filed": "2026-02-26"},
+                                    ]
+                                }
+                            },
                             # FY2024 若已有标准标签（模拟只存在某一年）绝不覆盖：这里故意不提供 OperatingIncomeLoss 测试拒绝
                         }
                     }
@@ -1173,6 +1187,126 @@ class MetricsEngineTestCase(unittest.TestCase):
         # market_cap = 246.63 * 193.3M = ~47.6736B; rev_ttm must fall back to FY2025 1.8228B (ev_sales ~ 25.6x), NOT 2024Q2+2025Q2+2026Q2 sum
         self.assertIsNotNone(snap["ev_sales"])
         self.assertGreater(snap["ev_sales"], 20.0)
+
+    def test_debt_no_double_count_zero_rev_override_10k_q4_guard_and_roic_guards(self) -> None:
+        """覆盖本次审计修复的五大算账边界：总负债防翻倍、0占位营收覆盖、10-K 3个月错标、EPS防相减、ROIC缺值/极小分母保护。"""
+        cf_path = self.tmp_dir / "audit_fixes_cf.json"
+        cf_path.write_text(
+            json.dumps(
+                {
+                    "facts": {
+                        "us-gaap": {
+                            "Revenues": {
+                                "units": {
+                                    "USD": [
+                                        # 1. 零占位旧报 vs 正值 SalesRevenueNet
+                                        {"start": "2024-01-01", "end": "2024-12-31", "val": 0, "form": "10-K", "filed": "2026-02-20"},
+                                        # 2. 10-K fp='FY' 误标为 3 个月跨度却填全年数字（ORCL 模式）
+                                        {"start": "2025-10-01", "end": "2025-12-31", "val": 20_000_000_000, "form": "10-K", "fp": "FY", "filed": "2026-02-20"},
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 20_000_000_000, "form": "10-K", "fp": "FY", "filed": "2026-02-20"},
+                                        {"start": "2025-07-01", "end": "2025-09-30", "val": 5_000_000_000, "form": "10-Q", "fp": "Q3", "filed": "2025-11-05"},
+                                        {"start": "2025-01-01", "end": "2025-09-30", "val": 14_500_000_000, "form": "10-Q", "fp": "Q3", "filed": "2025-11-05"},
+                                    ]
+                                }
+                            },
+                            "SalesRevenueNet": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2024-01-01", "end": "2024-12-31", "val": 18_000_000_000, "form": "10-K", "filed": "2026-02-20"},
+                                    ]
+                                }
+                            },
+                            "OperatingIncomeLoss": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2024-01-01", "end": "2024-12-31", "val": 2_000_000_000, "form": "10-K", "filed": "2026-02-20"},
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 2_500_000_000, "form": "10-K", "filed": "2026-02-20"},
+                                    ]
+                                }
+                            },
+                            "EarningsPerShareDiluted": {
+                                "units": {
+                                    "USD/shares": [
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 3.66, "form": "10-K", "fp": "FY", "filed": "2026-02-20"},
+                                        {"start": "2025-01-01", "end": "2025-09-30", "val": 26.26, "form": "10-Q", "fp": "Q3", "filed": "2025-11-05"},
+                                    ]
+                                }
+                            },
+                            # 3. LongTermDebt + ConvertibleDebtCurrent 不可翻倍（PANW 模式）
+                            "LongTermDebt": {
+                                "units": {
+                                    "USD": [{"end": "2025-12-31", "val": 3_682_100_000, "form": "10-K", "filed": "2026-02-20"}]
+                                }
+                            },
+                            "ConvertibleDebtCurrent": {
+                                "units": {
+                                    "USD": [{"end": "2025-12-31", "val": 3_682_100_000, "form": "10-K", "filed": "2026-02-20"}]
+                                }
+                            },
+                            # 4. 极微投入资本奇异点（CHKP FY2024 模式：Equity=2789.4M, Cash=2783.8M -> IC=5.6M）
+                            "StockholdersEquity": {
+                                "units": {
+                                    "USD": [
+                                        {"end": "2024-12-31", "val": 2_789_400_000, "form": "10-K", "filed": "2025-02-20"},
+                                        {"end": "2025-12-31", "val": 10_000_000_000, "form": "10-K", "filed": "2026-02-20"},
+                                    ]
+                                }
+                            },
+                            "CashAndCashEquivalentsAtCarryingValue": {
+                                "units": {
+                                    "USD": [
+                                        {"end": "2024-12-31", "val": 2_783_800_000, "form": "10-K", "filed": "2025-02-20"},
+                                        {"end": "2025-12-31", "val": 4_000_000_000, "form": "10-K", "filed": "2026-02-20"},
+                                    ]
+                                }
+                            },
+                            "Assets": {
+                                "units": {
+                                    "USD": [
+                                        {"end": "2024-12-31", "val": 6_000_000_000, "form": "10-K", "filed": "2025-02-20"},
+                                    ]
+                                }
+                            },
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        ann, qtr = parse_company_facts(cf_path)
+        by_fy = {r["fiscal_year"]: enrich_financial_period(r) for r in ann}
+        by_q = {r["period_end_date"]: enrich_financial_period(r) for r in qtr}
+
+        self.assertEqual(by_fy[2024]["revenue"], 18_000_000_000.0)
+        self.assertIsNone(by_fy[2024]["roic"])  # 极微投入资本奇异点返回 None，绝不算 13,609%
+        self.assertEqual(by_fy[2025]["total_debt"], 3_682_100_000.0)  # 绝不翻倍成 7.36B
+        self.assertEqual(by_q["2025-12-31"]["revenue"], 5_500_000_000.0)  # Q4 = 20B - 14.5B，而非 20B
+        self.assertIsNone(by_q["2025-12-31"]["eps_diluted"])  # EPS 不跨拆股做减法
+
+        # 5. 缺失 cash 或 total_debt 时，_compute_roic 绝不静默填 0
+        no_cash = dict(ann[1])
+        no_cash["cash_and_st_inv"] = None
+        self.assertIsNone(enrich_financial_period(no_cash)["roic"])
+
+        # 6. TTM 估值快照绝不静默混入旧 FY 的 ebitda（防止 CME ev_ebitda > ev_ebit）
+        ann_cme = [
+            {"fiscal_year": 2025, "period_end_date": "2025-12-31", "revenue": 100.0, "operating_income": 60.0, "ebitda": 70.0, "net_income": 50.0, "shareholders_equity": 100.0, "net_debt": 0.0, "fcf_standard": 50.0, "fcf_ex_sbc": 45.0, "diluted_shares": 10.0}
+        ]
+        q_cme = [
+            {"fiscal_year": 2025, "fiscal_period": "Q4", "period_end_date": "2025-12-31", "revenue": 30.0, "operating_income": 20.0, "ebitda": None, "net_income": 15.0, "diluted_shares": 10.0},
+            {"fiscal_year": 2026, "fiscal_period": "Q1", "period_end_date": "2026-03-31", "revenue": 30.0, "operating_income": 20.0, "ebitda": 22.0, "net_income": 15.0, "diluted_shares": 10.0},
+            {"fiscal_year": 2026, "fiscal_period": "Q2", "period_end_date": "2026-06-30", "revenue": 30.0, "operating_income": 20.0, "ebitda": 22.0, "net_income": 15.0, "diluted_shares": 10.0},
+            {"fiscal_year": 2026, "fiscal_period": "Q3", "period_end_date": "2026-09-30", "revenue": 30.0, "operating_income": 20.0, "ebitda": 22.0, "net_income": 15.0, "shareholders_equity": 110.0, "net_debt": 0.0, "diluted_shares": 10.0},
+        ]
+        snap_cme = compute_valuation_snapshot(
+            ticker="CME",
+            annual_rows=ann_cme,
+            quarterly_rows=q_cme,
+            market_history={"daily_bars": [{"date": "2026-12-14", "close": 100.0}], "splits": [], "dividends": []},
+            market_snapshot={"price": 100.0, "snapshot_date": "2026-12-14"},
+        )
+        self.assertIsNotNone(snap_cme["ev_ebit"])
+        self.assertIsNone(snap_cme["ev_ebitda"])  # 不得回退旧 FY2025 制造 ev_ebitda > ev_ebit
 
 
 if __name__ == "__main__":

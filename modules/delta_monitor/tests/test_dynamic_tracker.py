@@ -49,7 +49,14 @@ class _FakeTrackerLlm:
         *,
         max_tokens: int = 4096,
     ) -> tuple[dict[str, Any], LlmResponse]:
-        self.calls.append({"tier": tier, "system_prompt": system_prompt, "user_prompt": user_prompt})
+        self.calls.append(
+            {
+                "tier": tier,
+                "system_prompt": system_prompt,
+                "user_prompt": user_prompt,
+                "max_tokens": max_tokens,
+            }
+        )
         payload = json.loads(user_prompt)
 
         if tier == "triage" and "pending_events" in payload:
@@ -409,6 +416,7 @@ class DynamicTrackerTests(unittest.TestCase):
         )
         self.assertEqual(res3["escalated_tickers"], ["ORCL"])
         self.assertEqual([c["tier"] for c in llm3.calls], ["triage", "auditor"])
+        self.assertTrue(all(c["max_tokens"] >= 16384 for c in llm3.calls))
         report3 = Path(res3["obsidian_tracker_md"]).read_text(encoding="utf-8")
         self.assertIn("THESIS_IMPAIRED", report3)
 
@@ -441,6 +449,171 @@ class DynamicTrackerTests(unittest.TestCase):
         report_zh = Path(res_zh["obsidian_tracker_md"]).read_text(encoding="utf-8")
         self.assertIn("动态市场跟踪与假设验证简报", report_zh)
         self.assertNotIn("撞针", report_zh)
+
+    def test_events_triage_detector_policy_cli_and_deferred_baseline_hardening(self) -> None:
+        from unittest import mock
+        from modules.delta_monitor.__main__ import build_parser
+        from modules.delta_monitor.detector import (
+            baseline_path_for,
+            detect_ticker_deltas,
+            load_baseline,
+            merge_llm_usage_dicts,
+            propagate_theme_ripples,
+        )
+        from modules.delta_monitor.events import (
+            EventInboxError,
+            RSS_MAX_BYTES,
+            _parse_rss_date,
+            fetch_yahoo_rss_events,
+        )
+        from modules.delta_monitor.monitor import run_delta_monitor
+        from modules.delta_monitor.policy import load_tracking_policy, set_ticker_policy
+        from modules.delta_monitor.triage import triage_pending_events_for_ticker
+        from modules.qualitative_curator.llm_client import LlmResponse, summarize_llm_responses
+
+        # 1. RSS date normalizes timezone offsets to UTC & oversize RSS raises
+        self.assertEqual(_parse_rss_date("Mon, 15 Dec 2026 10:00:00 +0500"), "2026-12-15T05:00:00Z")
+
+        class _OversizeResp:
+            def read(self, n: int = -1) -> bytes:
+                return b"<rss>" + b"x" * RSS_MAX_BYTES
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with mock.patch("modules.delta_monitor.events.urlopen_with_proxy_fallback", return_value=_OversizeResp()):
+            with self.assertRaises(EventInboxError):
+                fetch_yahoo_rss_events("ORCL")
+
+        # 2. Policy demotion clears strike_zone_val_pctile; CLI accepts --tier excluded
+        set_ticker_policy(self.config, "ORCL", tier="strike_zone", strike_zone_val_pctile=0.25)
+        demoted = set_ticker_policy(self.config, "ORCL", tier="watchlist")
+        self.assertIsNone(demoted["policy"]["strike_zone_val_pctile"])
+        parsed = build_parser().parse_args(["policy", "set", "ORCL", "--tier", "excluded"])
+        self.assertEqual(parsed.tier, "excluded")
+        self.assertEqual(load_tracking_policy(self.config)["tickers"]["ORCL"]["tier"], "watchlist")
+
+        # 3. 40-F exhibit treated as HIGH priority (WARNING); missing trade_uid ignored; ripple tolerates missing relation
+        b_prev = {
+            "ticker": "FNV",
+            "archetype": "real_asset_royalty",
+            "artifact_ids": ["sec_8k_1"],
+            "high_priority_artifact_ids": [],
+            "insider_trade_uids": [],
+        }
+        dr_40f = detect_ticker_deltas(
+            {
+                "ticker": "FNV",
+                "company": {"archetype": "real_asset_royalty"},
+                "manifest": {
+                    "artifacts": [
+                        {"artifact_id": "sec_40f_ex99_1", "doc_type": "sec_10k", "status": "ok"}
+                    ]
+                },
+                "insider_trades": [{"trade_uid": None, "transaction_type": "S"}],
+                "annuals": [],
+                "quarterlies": [],
+            },
+            b_prev,
+        )
+        self.assertEqual(dr_40f["max_severity"], "WARNING")
+        self.assertFalse(any(s["category"] == "insider_trade" for s in dr_40f["signals"]))
+        ripples = propagate_theme_ripples(
+            [dr_40f],
+            {
+                "links": [
+                    {
+                        "source_ticker": "FNV",
+                        "source_id": "FNV:a1",
+                        "target_ticker": "THEME",
+                        "target_id": "Theme:Gold",
+                    },
+                    {
+                        "source_ticker": "MU",
+                        "source_id": "MU:a2",
+                        "target_ticker": "THEME",
+                        "target_id": "Theme:Gold",
+                    },
+                ]
+            },
+        )
+        self.assertEqual(len(ripples), 1)
+        self.assertEqual(ripples[0]["affected_relation"], "")
+
+        # 4. Usage merge preserves by_model and cached_tokens
+        u1 = summarize_llm_responses(
+            [LlmResponse(tier="triage", provider="deepseek", model="deepseek-flash", content="{}", prompt_tokens=100, cached_tokens=40, completion_tokens=20)]
+        )
+        merged_u = merge_llm_usage_dicts([u1, u1])
+        self.assertEqual(merged_u["total_cached_tokens"], 80)
+        self.assertEqual(merged_u["by_model"]["deepseek:deepseek-flash"]["calls"], 2)
+
+        # 5. Stage B auditor failure preserves Stage A challenges & concurrent inbox write is preserved
+        (self.config.owner_notes_dir / "ORCL.md").write_text("SECRET_OWNER_NOTE_IGNORED", encoding="utf-8")
+        set_ticker_policy(self.config, "ORCL", tier="core")
+        ingest_manual_event(
+            self.config,
+            "ORCL",
+            title="Major Debt Refinancing Delayed",
+            summary="Senior notes syndication postponed.",
+            source="mcp",
+            published_at="2026-12-14T08:00:00Z",
+        )
+        pending_evt = [r for r in load_event_inbox(self.config, "ORCL") if r["status"] == "pending"][0]
+
+        class _StageBFailingLlm:
+            def chat_json(self, tier: str, sys_p: str, usr_p: str, *, max_tokens: int = 16384):
+                if tier == "triage":
+                    ingest_manual_event(
+                        self.outer_cfg,
+                        "ORCL",
+                        title="Concurrent Breaking Filing",
+                        summary="Arrived mid-triage",
+                        source="mcp",
+                        published_at="2026-12-14T09:00:00Z",
+                    )
+                    return {
+                        "event_assessments": [
+                            {
+                                "event_id": pending_evt["event_id"],
+                                "verdict": "CHALLENGES",
+                                "severity": "CRITICAL",
+                                "matched_criterion": "Debt Refinancing",
+                                "rationale": "Delayed debt deal",
+                            }
+                        ]
+                    }, LlmResponse(tier="triage", provider="mock", model="m-triage", content="{}", prompt_tokens=50, completion_tokens=10)
+                raise RuntimeError("simulated auditor outage")
+
+        stage_b_llm = _StageBFailingLlm()
+        stage_b_llm.outer_cfg = self.config
+        tr_out = triage_pending_events_for_ticker(
+            self.config,
+            stage_b_llm,  # type: ignore[arg-type]
+            ticker="ORCL",
+            bundle={"ticker": "ORCL", "company": {"archetype": "transition_capex"}, "valuation_snapshot": {}, "annuals": [], "knowledge": {}},
+            policy_entry={"tier": "core", "auto_escalate": True},
+        )
+        self.assertEqual(len(tr_out["challenges"]), 1)
+        self.assertIsNotNone(tr_out["auditor_error"])
+        self.assertEqual(tr_out["remaining_pending"], 1)
+
+        # 6. Monitor defers baseline commit when with_ai raises & commits on success
+        baseline_path_for(self.config, "ORCL").unlink(missing_ok=True)
+        with mock.patch("modules.delta_monitor.monitor.evaluate_kill_criteria_with_llm", side_effect=RuntimeError("boom")):
+            with mock.patch("modules.delta_monitor.monitor.detect_ticker_deltas", return_value={
+                "ticker": "ORCL", "archetype": "transition_capex", "mode": "initial_baseline",
+                "max_severity": "WARNING", "has_material_delta": True, "signals_count": 1,
+                "material_signals_count": 1, "signals": [], "current_snapshot": {"ticker": "ORCL"},
+            }):
+                with self.assertRaises(RuntimeError):
+                    run_delta_monitor(self.config, ["ORCL"], with_ai=True, llm_client=stage_b_llm)  # type: ignore[arg-type]
+        self.assertIsNone(load_baseline(self.config, "ORCL"))
+        run_delta_monitor(self.config, ["ORCL"], with_ai=False)
+        self.assertIsNotNone(load_baseline(self.config, "ORCL"))
 
 
 if __name__ == "__main__":

@@ -8,18 +8,30 @@ import hmac
 import html
 import json
 import os
+import re
 import secrets
+import shutil
 import threading
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
+
+from modules.core_store import get_logger
 
 from .config import McpServerConfig
 
 ACCESS_TOKEN_TTL_SEC = 86400 * 7      # 7 天有效，支持 refresh_token 续期
 REFRESH_TOKEN_TTL_SEC = 86400 * 30    # 30 天有效
 AUTH_CODE_TTL_SEC = 300               # 授权码 5 分钟有效
+CSRF_TOKEN_TTL_SEC = 600              # 表单一次性 CSRF Token 10 分钟有效
+MAX_DYNAMIC_CLIENTS = 50
+MAX_REDIRECT_URIS_PER_CLIENT = 10
+MAX_REDIRECT_URI_LEN = 512
+MAX_CLIENT_NAME_LEN = 128
+PW_FAILURE_WINDOW_SEC = 300
+PW_FAILURE_MAX_ATTEMPTS = 5
+_CODE_VERIFIER_RE = re.compile(r"^[A-Za-z0-9._~-]{43,128}$")
 
 
 def _sha256_hex(text: str) -> str:
@@ -32,11 +44,22 @@ def _pkce_s256(code_verifier: str) -> str:
 
 
 def _is_safe_redirect_uri(uri: str) -> bool:
-    low = uri.strip().lower()
-    if low.startswith("https://"):
-        return True
-    if low.startswith(("http://localhost:", "http://localhost/", "http://127.0.0.1:", "http://127.0.0.1/")):
-        return True
+    if not isinstance(uri, str) or not uri or len(uri) > MAX_REDIRECT_URI_LEN:
+        return False
+    if uri != uri.strip() or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in uri):
+        return False
+    try:
+        parsed = urlparse(uri)
+    except ValueError:
+        return False
+    if parsed.fragment or parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        return False
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").lower()
+    if scheme == "https":
+        return bool(host)
+    if scheme == "http":
+        return host in ("localhost", "127.0.0.1")
     return False
 
 
@@ -56,16 +79,29 @@ class OAuthManager:
         self._lock = threading.Lock()
         self._store_path = config.state_dir / "oauth_store.json"
         self._auth_codes: dict[str, dict[str, Any]] = {}
+        self._csrf_tokens: dict[str, float] = {}
+        self._pw_failures: list[float] = []
         self._store = self._load_store()
+
+    def _backup_corrupt_store(self) -> None:
+        try:
+            bak = self._store_path.with_name(f"oauth_store.json.corrupt.{int(time.time())}")
+            shutil.copy2(self._store_path, bak)
+            get_logger("mcp_server").warning("Backed up corrupt OAuth store to %s", bak)
+        except OSError as exc:
+            get_logger("mcp_server").warning("Failed to back up corrupt OAuth store: %s", exc)
 
     def _load_store(self) -> dict[str, Any]:
         if not self._store_path.is_file():
             return {"clients": {}, "access_tokens": {}, "refresh_tokens": {}}
         try:
             data = json.loads(self._store_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
+        except (OSError, json.JSONDecodeError) as exc:
+            get_logger("mcp_server").warning("Corrupt oauth_store.json (%s); resetting", exc)
+            self._backup_corrupt_store()
             return {"clients": {}, "access_tokens": {}, "refresh_tokens": {}}
         if not isinstance(data, dict):
+            self._backup_corrupt_store()
             return {"clients": {}, "access_tokens": {}, "refresh_tokens": {}}
         data.setdefault("clients", {})
         data.setdefault("access_tokens", {})
@@ -75,16 +111,29 @@ class OAuthManager:
     def _save_store_locked(self) -> None:
         self._store_path.parent.mkdir(parents=True, exist_ok=True)
         now = time.time()
-        # 清理过期 token，控制状态文件体积
+        # 清理过期 token，控制状态文件体积，并以 0o600 权限原子落盘
         self._store["access_tokens"] = {
             k: v for k, v in self._store["access_tokens"].items() if v.get("expires_at", 0) > now
         }
         self._store["refresh_tokens"] = {
             k: v for k, v in self._store["refresh_tokens"].items() if v.get("expires_at", 0) > now
         }
-        tmp = self._store_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(self._store, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, self._store_path)
+        content = json.dumps(self._store, ensure_ascii=False, indent=2) + "\n"
+        tmp = self._store_path.with_name(f".{self._store_path.name}.{secrets.token_hex(6)}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(content)
+                f.flush()
+                os.fsync(f.fileno())
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, self._store_path)
+        except Exception:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise
 
     def protected_resource_metadata(self, base_url: str) -> dict[str, Any]:
         base = base_url.rstrip("/")
@@ -117,15 +166,26 @@ class OAuthManager:
         """RFC 7591 动态客户端注册（无静态 Client ID 时由客户端自动调用）。"""
         if not self.config.oauth_enabled:
             raise OAuthError("invalid_request", "OAuth is not enabled on this server (MCP_OWNER_PASSWORD not set)", 403)
+        if not isinstance(payload, dict):
+            raise OAuthError("invalid_client_metadata", "Registration payload must be a JSON object")
         redirect_uris = payload.get("redirect_uris")
-        if not isinstance(redirect_uris, list) or not redirect_uris:
-            raise OAuthError("invalid_redirect_uri", "redirect_uris must be a non-empty list of URLs")
+        if not isinstance(redirect_uris, list) or not redirect_uris or len(redirect_uris) > MAX_REDIRECT_URIS_PER_CLIENT:
+            raise OAuthError(
+                "invalid_redirect_uri",
+                f"redirect_uris must contain 1..{MAX_REDIRECT_URIS_PER_CLIENT} valid URLs",
+            )
+        clean_uris: list[str] = []
         for u in redirect_uris:
             if not isinstance(u, str) or not _is_safe_redirect_uri(u):
                 raise OAuthError("invalid_redirect_uri", f"Unsupported redirect_uri: {u!r}")
+            clean_uris.append(u)
 
+        client_name_raw = str(payload.get("client_name") or "Remote MCP Client").strip() or "Remote MCP Client"
+        client_name = client_name_raw[:MAX_CLIENT_NAME_LEN]
         client_id = "dyn_" + secrets.token_urlsafe(16)
         auth_method = str(payload.get("token_endpoint_auth_method") or "client_secret_post")
+        if auth_method not in ("client_secret_post", "client_secret_basic", "none"):
+            raise OAuthError("invalid_client_metadata", f"Unsupported token_endpoint_auth_method: {auth_method!r}")
         client_secret: str | None = None
         secret_hash: str | None = None
         if auth_method != "none":
@@ -135,13 +195,19 @@ class OAuthManager:
         now = int(time.time())
         record = {
             "client_id": client_id,
-            "client_name": str(payload.get("client_name") or "Remote MCP Client"),
-            "redirect_uris": redirect_uris,
+            "client_name": client_name,
+            "redirect_uris": clean_uris,
             "token_endpoint_auth_method": auth_method,
             "client_secret_hash": secret_hash,
             "created_at": now,
         }
         with self._lock:
+            if len(self._store["clients"]) >= MAX_DYNAMIC_CLIENTS:
+                raise OAuthError(
+                    "invalid_request",
+                    f"Dynamic client registration limit ({MAX_DYNAMIC_CLIENTS}) reached",
+                    400,
+                )
             self._store["clients"][client_id] = record
             self._save_store_locked()
 
@@ -149,7 +215,7 @@ class OAuthManager:
             "client_id": client_id,
             "client_id_issued_at": now,
             "client_name": record["client_name"],
-            "redirect_uris": redirect_uris,
+            "redirect_uris": clean_uris,
             "grant_types": ["authorization_code", "refresh_token"],
             "response_types": ["code"],
             "token_endpoint_auth_method": auth_method,
@@ -176,6 +242,18 @@ class OAuthManager:
             c = self._store["clients"].get(client_id)
             return dict(c) if c else None
 
+    def _issue_csrf_token(self) -> str:
+        tok = secrets.token_urlsafe(24)
+        now = time.time()
+        with self._lock:
+            self._csrf_tokens = {k: exp for k, exp in self._csrf_tokens.items() if exp > now}
+            if len(self._csrf_tokens) >= 200:
+                oldest = sorted(self._csrf_tokens.items(), key=lambda kv: kv[1])[:50]
+                for k, _ in oldest:
+                    self._csrf_tokens.pop(k, None)
+            self._csrf_tokens[tok] = now + CSRF_TOKEN_TTL_SEC
+        return tok
+
     def render_authorize_page(
         self,
         params: dict[str, str],
@@ -194,10 +272,16 @@ class OAuthManager:
         if client.get("redirect_uris") is not None and redirect_uri not in client["redirect_uris"]:
             raise OAuthError("invalid_redirect_uri", "redirect_uri does not match registered client")
 
+        csrf_tok = self._issue_csrf_token()
         hidden_inputs = "\n".join(
-            f'<input type="hidden" name="{html.escape(k)}" value="{html.escape(v)}" />'
-            for k, v in params.items()
-            if k in ("client_id", "redirect_uri", "response_type", "state", "scope", "code_challenge", "code_challenge_method", "resource")
+            [
+                f'<input type="hidden" name="csrf_token" value="{html.escape(csrf_tok)}" />',
+                *(
+                    f'<input type="hidden" name="{html.escape(k)}" value="{html.escape(v)}" />'
+                    for k, v in params.items()
+                    if k in ("client_id", "redirect_uri", "response_type", "state", "scope", "code_challenge", "code_challenge_method", "resource")
+                ),
+            ]
         )
         err_html = (
             f'<div class="err">{html.escape(error_msg)}</div>' if error_msg else ""
@@ -240,7 +324,7 @@ class OAuthManager:
 </html>"""
 
     def handle_authorize_submit(self, form: dict[str, str]) -> str:
-        """验证 Owner 密码并签发一次性授权码，返回重定向 URL。"""
+        """验证 CSRF、失败限流、Owner 密码与 PKCE 后签发一次性授权码，返回重定向 URL。"""
         if not self.config.oauth_enabled or not self.config.owner_password:
             raise OAuthError("access_denied", "OAuth is not enabled", 403)
         client_id = form.get("client_id", "")
@@ -253,25 +337,56 @@ class OAuthManager:
         if client.get("redirect_uris") is not None and redirect_uri not in client["redirect_uris"]:
             raise OAuthError("invalid_redirect_uri", "redirect_uri does not match registered client")
 
+        now = time.time()
+        csrf_tok = form.get("csrf_token", "")
+        with self._lock:
+            csrf_exp = self._csrf_tokens.pop(csrf_tok, None)
+            self._pw_failures = [ts for ts in self._pw_failures if now - ts < PW_FAILURE_WINDOW_SEC]
+            locked_out = len(self._pw_failures) >= PW_FAILURE_MAX_ATTEMPTS
+
+        if csrf_exp is None or csrf_exp < now:
+            raise OAuthError(
+                "invalid_request",
+                "Missing or expired CSRF token; please reload the authorization page",
+                403,
+            )
+        if locked_out:
+            raise OAuthError(
+                "too_many_requests",
+                "Too many failed password attempts; please try again later",
+                429,
+            )
+
         submitted_pw = form.get("owner_password", "")
         if not hmac.compare_digest(submitted_pw, self.config.owner_password):
+            with self._lock:
+                self._pw_failures.append(time.time())
             time.sleep(0.4)  # 温和延迟，防止暴力猜解
             raise OAuthError("invalid_password", "Invalid owner password, please try again", 401)
 
+        with self._lock:
+            self._pw_failures.clear()
+
         code_challenge = form.get("code_challenge", "")
         code_method = form.get("code_challenge_method", "")
+        is_public_client = (not client.get("is_static")) and (not client.get("client_secret_hash"))
+        if is_public_client and (not code_challenge or code_method != "S256"):
+            raise OAuthError("invalid_request", "Public clients must use PKCE with S256")
         if code_challenge and code_method != "S256":
             raise OAuthError("invalid_request", "Only PKCE S256 is supported")
 
         code = "ac_" + secrets.token_urlsafe(24)
         with self._lock:
+            self._auth_codes = {
+                k: v for k, v in self._auth_codes.items() if v.get("expires_at", 0) > now
+            }
             self._auth_codes[code] = {
                 "client_id": client_id,
                 "redirect_uri": redirect_uri,
                 "code_challenge": code_challenge or None,
                 "scope": form.get("scope") or "mcp:read mcp:write",
                 "resource": form.get("resource"),
-                "expires_at": time.time() + AUTH_CODE_TTL_SEC,
+                "expires_at": now + AUTH_CODE_TTL_SEC,
             }
 
         sep = "&" if "?" in redirect_uri else "?"
@@ -306,25 +421,30 @@ class OAuthManager:
             code = form.get("code", "")
             redirect_uri = form.get("redirect_uri", "")
             code_verifier = form.get("code_verifier", "")
+            now = time.time()
             with self._lock:
                 rec = self._auth_codes.pop(code, None)
-            if rec is None or rec["expires_at"] < time.time():
+            if rec is None or rec["expires_at"] < now:
                 raise OAuthError("invalid_grant", "Authorization code is invalid or expired")
             if rec["client_id"] != client_id:
                 raise OAuthError("invalid_grant", "client_id does not match authorization code")
             if rec["redirect_uri"] != redirect_uri:
                 raise OAuthError("invalid_grant", "redirect_uri does not match authorization request")
             if rec.get("code_challenge"):
-                if not code_verifier or not hmac.compare_digest(_pkce_s256(code_verifier), rec["code_challenge"]):
+                if not _CODE_VERIFIER_RE.fullmatch(code_verifier) or not hmac.compare_digest(
+                    _pkce_s256(code_verifier), rec["code_challenge"]
+                ):
                     raise OAuthError("invalid_grant", "PKCE code_verifier verification failed")
             scope = rec["scope"]
         elif grant_type == "refresh_token":
             rt = form.get("refresh_token", "")
             rt_hash = _sha256_hex(rt)
+            now = time.time()
             with self._lock:
                 rt_rec = self._store["refresh_tokens"].get(rt_hash)
-                if rt_rec is None or rt_rec["expires_at"] < time.time() or rt_rec["client_id"] != client_id:
+                if rt_rec is None or rt_rec["expires_at"] < now or rt_rec["client_id"] != client_id:
                     raise OAuthError("invalid_grant", "refresh_token is invalid or expired")
+                del self._store["refresh_tokens"][rt_hash]
                 scope = rt_rec.get("scope") or "mcp:read mcp:write"
         else:
             raise OAuthError("unsupported_grant_type", f"Unsupported grant_type: {grant_type}")

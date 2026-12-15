@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import secrets
 import sys
 import threading
@@ -143,6 +144,11 @@ def _summarize_tool_result_for_log(tool_name: str, result: Any) -> str:
     return f"keys={len(result)}"
 
 
+_SESSION_TTL_SEC = 86400
+_MAX_SESSIONS = 200
+_SAFE_FORWARDED_HOST_RE = re.compile(r"^(?:\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(?::\d{1,5})?$")
+
+
 class McpProtocolHandler:
     """无状态/会话感知的 JSON-RPC 2.0 MCP 核心分发器（HTTP 与 stdio 共用）。"""
 
@@ -156,10 +162,21 @@ class McpProtocolHandler:
         self._lock = threading.Lock()
         self._sessions: dict[str, dict[str, Any]] = {}
 
+    def _prune_sessions_locked(self, now: float) -> None:
+        expired = [k for k, v in self._sessions.items() if now - float(v.get("created_at") or 0) > _SESSION_TTL_SEC]
+        for k in expired:
+            del self._sessions[k]
+        if len(self._sessions) >= _MAX_SESSIONS:
+            oldest = sorted(self._sessions.items(), key=lambda kv: float(kv[1].get("created_at") or 0))
+            for k, _ in oldest[: len(self._sessions) - _MAX_SESSIONS + 1]:
+                del self._sessions[k]
+
     def create_session(self) -> str:
         sid = f"mcp_{uuid.uuid4().hex}"
+        now = time.time()
         with self._lock:
-            self._sessions[sid] = {"created_at": time.time(), "initialized": True}
+            self._prune_sessions_locked(now)
+            self._sessions[sid] = {"created_at": now, "initialized": True}
         return sid
 
     def has_session(self, sid: str) -> bool:
@@ -356,18 +373,25 @@ def create_http_server(
     class McpHttpHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
+        def setup(self) -> None:
+            super().setup()
+            self.connection.settimeout(30.0)
+
         def log_message(self, format: str, *args: Any) -> None:
             logger.info("http %s - %s", self.address_string(), format % args)
 
         def _base_url(self) -> str:
             if config.public_base_url:
                 return config.public_base_url
-            scheme = self.headers.get("X-Forwarded-Proto") or "http"
-            host = (
+            raw_proto = (self.headers.get("X-Forwarded-Proto") or "http").split(",", 1)[0].strip().lower()
+            scheme = raw_proto if raw_proto in ("http", "https") else "http"
+            fallback_host = f"{config.host}:{config.port}"
+            raw_host = (
                 self.headers.get("X-Forwarded-Host")
                 or self.headers.get("Host")
-                or f"{config.host}:{config.port}"
-            )
+                or fallback_host
+            ).split(",", 1)[0].strip()
+            host = raw_host if _SAFE_FORWARDED_HOST_RE.fullmatch(raw_host) else fallback_host
             return f"{scheme}://{host}".rstrip("/")
 
         def _read_body(self, max_bytes: int = 2 * 1024 * 1024) -> bytes:
@@ -378,8 +402,20 @@ def create_http_server(
                 while True:
                     size_line = self.rfile.readline(64)
                     if not size_line:
-                        break
-                    chunk_size = int(size_line.strip().split(b";", 1)[0], 16)
+                        self.close_connection = True
+                        raise ValueError("Unexpected EOF in chunked request body")
+                    size_token = size_line.strip().split(b";", 1)[0]
+                    if not size_token:
+                        self.close_connection = True
+                        raise ValueError("Malformed empty chunk size")
+                    try:
+                        chunk_size = int(size_token, 16)
+                    except ValueError as exc:
+                        self.close_connection = True
+                        raise ValueError("Malformed hex chunk size") from exc
+                    if chunk_size < 0:
+                        self.close_connection = True
+                        raise ValueError(f"Negative chunk size: {chunk_size}")
                     if chunk_size == 0:
                         while True:
                             trailer = self.rfile.readline(1024)
@@ -390,14 +426,22 @@ def create_http_server(
                     if total > max_bytes:
                         self.close_connection = True
                         raise ValueError(f"Chunked request body exceeds limit: >{max_bytes}")
-                    chunks.append(self.rfile.read(chunk_size))
+                    data = self.rfile.read(chunk_size)
+                    if len(data) != chunk_size:
+                        self.close_connection = True
+                        raise ValueError("Truncated chunked request body")
+                    chunks.append(data)
                     self.rfile.readline(4)
                 return b"".join(chunks)
 
             raw_len = self.headers.get("Content-Length")
             if not raw_len:
                 return b""
-            length = int(raw_len)
+            try:
+                length = int(raw_len.strip())
+            except ValueError as exc:
+                self.close_connection = True
+                raise ValueError(f"Invalid Content-Length: {raw_len!r}") from exc
             if length > max_bytes or length < 0:
                 self.close_connection = True
                 raise ValueError(f"Request body size exceeds limit: {length}")
@@ -547,6 +591,8 @@ def create_http_server(
             if path == "/oauth/register":
                 try:
                     body = json.loads(self._read_body().decode("utf-8") or "{}")
+                    if not isinstance(body, dict):
+                        raise ValueError("Request body must be a JSON object")
                     res = oauth.register_client(body)
                     self._send_json(HTTPStatus.CREATED, res)
                 except OAuthError as exc:
@@ -559,7 +605,14 @@ def create_http_server(
                 return
 
             if path == "/oauth/authorize":
-                raw = self._read_body().decode("utf-8", errors="replace")
+                try:
+                    raw = self._read_body().decode("utf-8", errors="replace")
+                except ValueError as exc:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "invalid_request", "error_description": str(exc)},
+                    )
+                    return
                 form = {k: v[0] for k, v in parse_qs(raw, keep_blank_values=True).items()}
                 try:
                     redirect_target = oauth.handle_authorize_submit(form)
@@ -579,13 +632,22 @@ def create_http_server(
                 return
 
             if path == "/oauth/token":
-                raw = self._read_body().decode("utf-8", errors="replace")
-                ct = (self.headers.get("Content-Type") or "").lower()
-                if "application/json" in ct:
-                    parsed_json = json.loads(raw or "{}")
-                    form = {str(k): str(v) for k, v in parsed_json.items()}
-                else:
-                    form = {k: v[0] for k, v in parse_qs(raw, keep_blank_values=True).items()}
+                try:
+                    raw = self._read_body().decode("utf-8", errors="replace")
+                    ct = (self.headers.get("Content-Type") or "").lower()
+                    if "application/json" in ct:
+                        parsed_json = json.loads(raw or "{}")
+                        if not isinstance(parsed_json, dict):
+                            raise ValueError("Token request JSON body must be an object")
+                        form = {str(k): str(v) for k, v in parsed_json.items()}
+                    else:
+                        form = {k: v[0] for k, v in parse_qs(raw, keep_blank_values=True).items()}
+                except (ValueError, json.JSONDecodeError) as exc:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "invalid_request", "error_description": str(exc)},
+                    )
+                    return
                 basic = _parse_basic_auth(self.headers.get("Authorization"))
                 try:
                     tok = oauth.exchange_token(form, basic_auth=basic)
@@ -598,10 +660,9 @@ def create_http_server(
                 return
 
             if path == "/mcp":
-                self._drain_request_body_safely() if not oauth.verify_bearer_header(
-                    self.headers.get("Authorization")
-                ) else None
-                if not self._require_auth():
+                if not oauth.verify_bearer_header(self.headers.get("Authorization")):
+                    self.close_connection = True
+                    self._require_auth()
                     return
                 try:
                     payload = json.loads(self._read_body().decode("utf-8"))

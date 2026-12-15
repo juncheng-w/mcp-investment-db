@@ -5,10 +5,10 @@
   1. 严格遵守 SEC EDGAR 官方访问规范（必须配置 `SEC_USER_AGENT`，内置 `<= 5 req/s` 限流、30s 超时、Gzip 解压与指数退避重试）；
   2. 本地缓存官方 `company_tickers.json` 解析 10 位 CIK，同步公司名称/CIK/行业/交易所到 `companies` 表（不覆盖 Owner 已确认的 `archetype`）；
   3. 拉取 `submissions.json` 与全历史 XBRL `companyfacts.json`；
-  4. 增量下载最新 `10-K`、`10-Q`、`DEF 14A`、`8-K`（自动去除 Inline-XBRL 隐藏垃圾并保存为带审计头的干净 `.txt`）及 `Form 4`（自动剥离 `xsl*/` 前缀保存原始可机读 `.xml`）；
+  4. 增量下载最新 `10-K`、`20-F`、`40-F`（含 `EX-99.1~99.3`）、`10-Q`、`DEF 14A`、`8-K`、`6-K`（自动去除 Inline-XBRL 隐藏垃圾并保存为带审计头的干净 `.txt`；对 `6-K` 同步抓取 `EX-99` 附件与内联 XBRL XML）及 `Form 4`（自动剥离 `xsl*/` 前缀保存原始可机读 `.xml`）；
   5. 全部底稿经 `core_store.record_artifact` 写入 `manifest.json`（带 `sha256`），并在 `pipeline_runs` 留痕；已存在底稿默认跳过（幂等）。
 - **不负责**：财务比率计算、行情拉取或 AI 文本抽取。
-- **外部依赖**：无（100% Python 3.14 标准库）。
+- **外部依赖**：无（100% Python 3.12+ 标准库）。
 
 ## 2. 一键运行命令（在项目根目录执行）
 

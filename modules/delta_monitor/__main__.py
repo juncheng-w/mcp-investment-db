@@ -23,6 +23,7 @@ from modules.qualitative_curator.pricing import (
 from .events import ingest_manual_event
 from .monitor import run_delta_monitor
 from .policy import (
+    ALLOWED_TRACKING_TIERS,
     get_ticker_policy,
     load_tracking_policy,
     set_ticker_policy,
@@ -102,7 +103,7 @@ def build_parser() -> argparse.ArgumentParser:
     pol_sub.add_parser("sync", help="同步 Metrics DB 中全部公司至 tracking_policy.json（新标的默认 watchlist）")
     p_pset = pol_sub.add_parser("set", help="调整单家标的的跟踪优先级或击球区阈值")
     p_pset.add_argument("ticker", help="美股代码")
-    p_pset.add_argument("--tier", choices=["core", "strike_zone", "watchlist"], default=None)
+    p_pset.add_argument("--tier", choices=sorted(ALLOWED_TRACKING_TIERS), default=None)
     p_pset.add_argument("--auto-escalate", dest="auto_escalate", action="store_true", default=None)
     p_pset.add_argument("--no-auto-escalate", dest="auto_escalate", action="store_false")
     p_pset.add_argument("--rss-enabled", dest="rss_enabled", action="store_true", default=None)
@@ -256,7 +257,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.triage_now:
             policy_doc = load_tracking_policy(config)
             pol = get_ticker_policy(policy_doc, norm_t)
-            bundle = gather_ticker_dossier_inputs(config, norm_t)
+            bundle = gather_ticker_dossier_inputs(config, norm_t, include_owner_notes=False)
             out["triage"] = triage_pending_events_for_ticker(
                 config,
                 None,

@@ -7,6 +7,7 @@ import hashlib
 import http.client
 import json
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -230,7 +231,7 @@ class McpServerTests(unittest.TestCase):
         challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).rstrip(b"=").decode("ascii")
         redir = "https://gemini.google.com/oauth/callback"
 
-        # GET /oauth/authorize 页面可渲染
+        # GET /oauth/authorize 页面可渲染（含一次性 csrf_token）
         auth_qs = urllib.parse.urlencode(
             {
                 "client_id": "gemini_web_cid",
@@ -243,27 +244,36 @@ class McpServerTests(unittest.TestCase):
         )
         st_page, _, html_raw = _http_call(f"{self.base}/oauth/authorize?{auth_qs}")
         self.assertEqual(st_page, 200)
-        self.assertIn("MCP_OWNER_PASSWORD", html_raw.decode("utf-8"))
+        html_str = html_raw.decode("utf-8")
+        self.assertIn("MCP_OWNER_PASSWORD", html_str)
+        csrf_m = re.search(r'name="csrf_token"\s+value="([^"]+)"', html_str)
+        self.assertIsNotNone(csrf_m)
+        csrf1 = csrf_m.group(1)
 
-        # 错误密码拦截 401
+        # 错误密码拦截 401，且重新渲染的表单带有新 csrf_token
         bad_form = urllib.parse.urlencode(
             {
+                "csrf_token": csrf1,
                 "client_id": "gemini_web_cid",
                 "redirect_uri": redir,
+                "response_type": "code",
                 "state": "st_xyz",
                 "code_challenge": challenge,
                 "code_challenge_method": "S256",
                 "owner_password": "wrong_password",
             }
         ).encode("utf-8")
-        st_bad, _, _ = _http_call(f"{self.base}/oauth/authorize", method="POST", body=bad_form)
+        st_bad, _, bad_html_raw = _http_call(f"{self.base}/oauth/authorize", method="POST", body=bad_form)
         self.assertEqual(st_bad, 401)
+        csrf2 = re.search(r'name="csrf_token"\s+value="([^"]+)"', bad_html_raw.decode("utf-8")).group(1)
 
         # 正确密码 302 跳转并带出一次性 code
         ok_form = urllib.parse.urlencode(
             {
+                "csrf_token": csrf2,
                 "client_id": "gemini_web_cid",
                 "redirect_uri": redir,
+                "response_type": "code",
                 "state": "st_xyz",
                 "code_challenge": challenge,
                 "code_challenge_method": "S256",
@@ -291,8 +301,22 @@ class McpServerTests(unittest.TestCase):
         st_bt, _, _ = _http_call(f"{self.base}/oauth/token", method="POST", body=bad_tok_body)
         self.assertEqual(st_bt, 400)
 
-        # 注意：auth_code 是一次性的，重新签发再用正确 verifier 换取 token
-        st_ok2, ok_hdrs2, _ = _http_call(f"{self.base}/oauth/authorize", method="POST", body=ok_form)
+        # 注意：auth_code 与 csrf_token 均是一次性的，重新 GET /oauth/authorize 后换取新 code
+        _, _, html_raw2 = _http_call(f"{self.base}/oauth/authorize?{auth_qs}")
+        csrf3 = re.search(r'name="csrf_token"\s+value="([^"]+)"', html_raw2.decode("utf-8")).group(1)
+        ok_form2 = urllib.parse.urlencode(
+            {
+                "csrf_token": csrf3,
+                "client_id": "gemini_web_cid",
+                "redirect_uri": redir,
+                "response_type": "code",
+                "state": "st_xyz",
+                "code_challenge": challenge,
+                "code_challenge_method": "S256",
+                "owner_password": "owner_pin_999",
+            }
+        ).encode("utf-8")
+        st_ok2, ok_hdrs2, _ = _http_call(f"{self.base}/oauth/authorize", method="POST", body=ok_form2)
         self.assertEqual(st_ok2, 302)
         auth_code2 = urllib.parse.parse_qs(urllib.parse.urlparse(ok_hdrs2["location"]).query)["code"][0]
 
@@ -349,7 +373,7 @@ class McpServerTests(unittest.TestCase):
         )
         self.assertGreaterEqual(srch_resp["result"]["structuredContent"]["hits_count"], 1)
 
-        # 4. 测试 refresh_token 刷新 & 动态客户端注册 (DCR)
+        # 4. 测试 refresh_token 刷新（且旧 refresh_token 轮换作废）& 动态客户端注册 (DCR)
         ref_body = urllib.parse.urlencode(
             {
                 "grant_type": "refresh_token",
@@ -361,6 +385,8 @@ class McpServerTests(unittest.TestCase):
         st_ref, _, ref_raw = _http_call(f"{self.base}/oauth/token", method="POST", body=ref_body)
         self.assertEqual(st_ref, 200)
         self.assertTrue(json.loads(ref_raw.decode("utf-8"))["access_token"].startswith("mcp_at_"))
+        st_ref_reuse, _, _ = _http_call(f"{self.base}/oauth/token", method="POST", body=ref_body)
+        self.assertEqual(st_ref_reuse, 400)
 
         st_dcr, _, dcr_raw = _http_call(
             f"{self.base}/oauth/register",
@@ -1920,6 +1946,189 @@ class McpServerTests(unittest.TestCase):
             self.assertEqual(row["archetype_confirmed_by_owner"], 1)
         finally:
             conn.close()
+
+    def test_security_jobs_owner_notes_and_search_hardening(self) -> None:
+        import socket
+        from unittest import mock
+        from modules.core_store import get_db_connection, record_artifact, upsert_company
+        from modules.mcp_server.oauth import OAuthError, OAuthManager, _is_safe_redirect_uri
+        from modules.mcp_server.owner_notes import (
+            _extract_section_body,
+            commit_owner_note_update,
+            propose_owner_note_update,
+            rollback_owner_note,
+        )
+        from modules.mcp_server.tools import McpToolRegistry, _search_raw_filings
+
+        # 1. Redirect URI validation & public-client PKCE & password lockout & CSRF rejection
+        self.assertTrue(_is_safe_redirect_uri("https://claude.ai/api/mcp/auth_callback"))
+        self.assertTrue(_is_safe_redirect_uri("http://127.0.0.1:8765/callback"))
+        self.assertFalse(_is_safe_redirect_uri("https://user@evil.com/cb"))
+        self.assertFalse(_is_safe_redirect_uri("https://evil.com/cb#frag"))
+        self.assertFalse(_is_safe_redirect_uri("https://evil.com/\r\ncb"))
+        self.assertFalse(_is_safe_redirect_uri("http://evil.com/cb"))
+
+        oauth_mgr = OAuthManager(self.mcp_cfg)
+        pub_c = oauth_mgr.register_client(
+            {
+                "client_name": "PublicClient",
+                "redirect_uris": ["http://localhost:9999/cb"],
+                "token_endpoint_auth_method": "none",
+            }
+        )
+        page_html = oauth_mgr.render_authorize_page(
+            {"client_id": pub_c["client_id"], "redirect_uri": "http://localhost:9999/cb"}
+        )
+        csrf_pub = re.search(r'name="csrf_token"\s+value="([^"]+)"', page_html).group(1)
+
+        with self.assertRaises(OAuthError) as ctx_csrf:
+            oauth_mgr.handle_authorize_submit(
+                {
+                    "client_id": pub_c["client_id"],
+                    "redirect_uri": "http://localhost:9999/cb",
+                    "csrf_token": "bogus",
+                    "owner_password": "owner_pin_999",
+                }
+            )
+        self.assertEqual(ctx_csrf.exception.status_code, 403)
+
+        # Public client without PKCE S256 rejected even with valid password
+        with self.assertRaises(OAuthError) as ctx_pkce:
+            oauth_mgr.handle_authorize_submit(
+                {
+                    "client_id": pub_c["client_id"],
+                    "redirect_uri": "http://localhost:9999/cb",
+                    "csrf_token": csrf_pub,
+                    "owner_password": "owner_pin_999",
+                }
+            )
+        self.assertIn("PKCE", ctx_pkce.exception.description)
+
+        # Failed-password lockout after 5 attempts (429)
+        with mock.patch("modules.mcp_server.oauth.time.sleep"):
+            for _ in range(5):
+                tok = re.search(
+                    r'name="csrf_token"\s+value="([^"]+)"',
+                    oauth_mgr.render_authorize_page(
+                        {"client_id": pub_c["client_id"], "redirect_uri": "http://localhost:9999/cb"}
+                    ),
+                ).group(1)
+                with self.assertRaises(OAuthError) as ctx_pw:
+                    oauth_mgr.handle_authorize_submit(
+                        {
+                            "client_id": pub_c["client_id"],
+                            "redirect_uri": "http://localhost:9999/cb",
+                            "csrf_token": tok,
+                            "owner_password": "bad",
+                        }
+                    )
+                self.assertEqual(ctx_pw.exception.status_code, 401)
+            tok6 = re.search(
+                r'name="csrf_token"\s+value="([^"]+)"',
+                oauth_mgr.render_authorize_page(
+                    {"client_id": pub_c["client_id"], "redirect_uri": "http://localhost:9999/cb"}
+                ),
+            ).group(1)
+            with self.assertRaises(OAuthError) as ctx_lock:
+                oauth_mgr.handle_authorize_submit(
+                    {
+                        "client_id": pub_c["client_id"],
+                        "redirect_uri": "http://localhost:9999/cb",
+                        "csrf_token": tok6,
+                        "owner_password": "owner_pin_999",
+                    }
+                )
+            self.assertEqual(ctx_lock.exception.status_code, 429)
+
+        # 2. Malformed chunked request returns 400 instead of 500
+        host_p = urllib.parse.urlparse(self.base)
+        with socket.create_connection((host_p.hostname, host_p.port), timeout=5) as sock:
+            sock.sendall(
+                b"POST /oauth/token HTTP/1.1\r\n"
+                b"Host: localhost\r\n"
+                b"Transfer-Encoding: chunked\r\n"
+                b"Connection: close\r\n\r\n"
+                b"-5\r\nhello\r\n0\r\n\r\n"
+            )
+            raw_resp = sock.recv(4096).decode("utf-8", errors="replace")
+        self.assertTrue(raw_resp.startswith("HTTP/1.1 400"))
+
+        # 3. JobManager marks overall_status=="failed" as job["status"]=="failed"
+        jobs_dir = self.mcp_cfg.state_dir / "_sub_jobs"
+        jm = JobManager(jobs_dir, notifier=None)
+        snap = jm.submit("ingest_and_metrics", {"tickers": ["MU"]}, lambda cb: {"overall_status": "failed"})
+        jm.wait_idle()
+        finished = jm.get_job(snap["job_id"])
+        self.assertEqual(finished["status"], "failed")
+
+        # 4. Owner notes: plain text edit on unconfirmed note does NOT flip archetype_confirmed_by_owner=1;
+        # THEME_AI_ vs THEME_AI_CapEx_ snapshot collision prevented; ## subheading preserved
+        conn = get_db_connection(self.app_cfg)
+        try:
+            upsert_company(conn, self.app_cfg, "V", company_name="Visa Inc.", archetype="compounder")
+            conn.commit()
+        finally:
+            conn.close()
+        prop_txt = propose_owner_note_update(
+            self.app_cfg,
+            scope="ticker",
+            ticker="V",
+            action_type="add",
+            patch_mode="replace",
+            reason_summary="Text only note with nested ## subheading",
+            investment_thesis_and_horizon="Core thesis\n\n## Subheading Detail\nPreserved body.",
+        )
+        commit_owner_note_update(self.app_cfg, proposal_id=prop_txt["proposal_id"], confirmed=True)
+        conn = get_db_connection(self.app_cfg)
+        try:
+            conf_flag = conn.execute(
+                "SELECT archetype_confirmed_by_owner FROM companies WHERE ticker = 'V'"
+            ).fetchone()["archetype_confirmed_by_owner"]
+            self.assertEqual(conf_flag, 0)
+        finally:
+            conn.close()
+        v_note = (self.app_cfg.owner_notes_dir / "V.md").read_text(encoding="utf-8")
+        self.assertIn("`待确认`", v_note)
+        parsed_sec = _extract_section_body(v_note, "## 我的投资逻辑、持有期与宏观/行业敞口")
+        self.assertIn("Subheading Detail", parsed_sec)
+        self.assertIn("Preserved body.", parsed_sec)
+
+        # Theme snapshot isolation between Theme:AI and Theme:AI_CapEx
+        for tid in ("Theme:AI", "Theme:AI_CapEx"):
+            p1 = propose_owner_note_update(
+                self.app_cfg, scope="theme", theme_id=tid, action_type="add",
+                reason_summary="init", investment_thesis_and_horizon=f"body {tid} v1",
+            )
+            commit_owner_note_update(self.app_cfg, proposal_id=p1["proposal_id"], confirmed=True)
+            p2 = propose_owner_note_update(
+                self.app_cfg, scope="theme", theme_id=tid, action_type="revise",
+                reason_summary="v2", investment_thesis_and_horizon=f"body {tid} v2",
+            )
+            commit_owner_note_update(self.app_cfg, proposal_id=p2["proposal_id"], confirmed=True)
+        dry_ai = rollback_owner_note(self.app_cfg, scope="theme", theme_id="Theme:AI", confirmed=False)
+        self.assertTrue(all("THEME_AI_CapEx_" not in s["filename"] for s in dry_ai["available_snapshots"]))
+
+        # 5. _search_raw_filings enforces path confinement and exposes truncated flag
+        spacer = "\n" + ("filler text padding " * 30) + "\n"
+        many_path = self.app_cfg.raw_vault_dir / "MU" / "sec" / "10-K" / "many_hits.txt"
+        many_path.write_text(spacer.join(["CHIPS Act capacity line."] * 6), encoding="utf-8")
+        record_artifact(
+            self.app_cfg,
+            "MU",
+            {
+                "artifact_id": "sec_10k_many",
+                "source": "sec_edgar",
+                "doc_type": "sec_10k",
+                "period_end_date": "2026-09-01",
+                "filing_date": "2026-10-15",
+                "relative_path": "sec/10-K/many_hits.txt",
+                "status": "ok",
+            },
+        )
+        escape_res = _search_raw_filings(self.app_cfg, ticker="MU", keywords=["CHIPS"], max_hits_per_doc=2)
+        self.assertIn("truncated", escape_res)
+        self.assertTrue(escape_res["truncated"])
+        self.assertEqual(len(McpToolRegistry(self.app_cfg, jm).list_tools()) > 0, True)
 
 
 if __name__ == "__main__":

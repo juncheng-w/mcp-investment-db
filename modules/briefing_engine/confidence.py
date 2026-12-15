@@ -160,8 +160,13 @@ def load_layered_owner_notes(
     }
 
 
-def gather_ticker_dossier_inputs(config: AppConfig, ticker: str) -> dict[str, Any]:
-    """只读聚合 Layer 1–4 全部既有事实资产，绝不修改任何上游数据。"""
+def gather_ticker_dossier_inputs(
+    config: AppConfig,
+    ticker: str,
+    *,
+    include_owner_notes: bool = True,
+) -> dict[str, Any]:
+    """只读聚合 Layer 1–4 既有事实资产，绝不修改任何上游数据；L1 盲审可设 include_owner_notes=False。"""
     norm_ticker = validate_ticker(ticker)
     manifest = load_manifest(config, norm_ticker)
 
@@ -222,8 +227,10 @@ def gather_ticker_dossier_inputs(config: AppConfig, ticker: str) -> dict[str, An
         json.loads(kb_path.read_text(encoding="utf-8")) if kb_path.is_file() else None
     )
 
-    note_path = config.owner_notes_dir / f"{norm_ticker}.md"
-    owner_note = note_path.read_text(encoding="utf-8") if note_path.is_file() else None
+    owner_note: str | None = None
+    if include_owner_notes:
+        note_path = config.owner_notes_dir / f"{norm_ticker}.md"
+        owner_note = note_path.read_text(encoding="utf-8") if note_path.is_file() else None
 
     sub_path = config.raw_vault_dir / norm_ticker / "sec" / "submissions.json"
     submissions = (
@@ -258,19 +265,30 @@ def compute_period_alignment(bundle: dict[str, Any]) -> dict[str, Any]:
     latest_ann = annuals[0] if annuals else None
     latest_q = quarterlies[0] if quarterlies else None
 
+    last_4q = quarterlies[:4] if len(quarterlies) >= 4 else []
+    contiguous_4q = False
+    if len(last_4q) == 4:
+        try:
+            q_dates = [date.fromisoformat(str(q["period_end_date"])) for q in last_4q]
+            span_days = (q_dates[0] - q_dates[-1]).days
+            gaps_ok = all(65 <= (q_dates[i] - q_dates[i + 1]).days <= 120 for i in range(3))
+            contiguous_4q = gaps_ok and (240 <= span_days <= 305)
+        except (ValueError, KeyError, TypeError):
+            contiguous_4q = False
+
     use_q_ttm = (
-        len(quarterlies) >= 4
+        contiguous_4q
         and latest_ann is not None
         and latest_q is not None
         and latest_q["period_end_date"] > latest_ann["period_end_date"]
     )
-    last_4q = quarterlies[:4] if len(quarterlies) >= 4 else []
 
     def _ttm(field: str) -> float | None:
         if use_q_ttm:
             vals = [q.get(field) for q in last_4q]
             if all(v is not None for v in vals):
                 return float(sum(vals))  # type: ignore[arg-type]
+            return None
         return latest_ann.get(field) if latest_ann else None
 
     fy_end_month = (
@@ -284,9 +302,12 @@ def compute_period_alignment(bundle: dict[str, Any]) -> dict[str, Any]:
         else (f"FY{latest_ann['fiscal_year']} ({latest_ann['period_end_date']})" if latest_ann else "N/A")
     )
 
+    uses_10k_share_fallback = bool(
+        latest_ann and "10k_fallback" in str(latest_ann.get("source") or "")
+    )
     mcap_basis = (
         "全稀释等效 A 类股本（含 B/C 类转股，来自 10-K 利润表）"
-        if latest_ann and "10k_fallback" in str(latest_ann.get("source") or "")
+        if uses_10k_share_fallback
         else "稀释加权/流通股本（来自 SEC XBRL）"
     )
 
@@ -307,6 +328,7 @@ def compute_period_alignment(bundle: dict[str, Any]) -> dict[str, Any]:
     # TTM ROIC：未跨新财季时与最新年报严格一致；跨入新财季后使用 TTM Operating Income * (1-21%) / 最新投入资本
     ttm_roic: float | None = None
     neg_inv_cap = False
+    tiny_inv_cap = False
     if (
         bs_row is not None
         and bs_row.get("shareholders_equity") is not None
@@ -320,6 +342,8 @@ def compute_period_alignment(bundle: dict[str, Any]) -> dict[str, Any]:
         )
         if inv_cap_val <= 0:
             neg_inv_cap = True
+        elif ttm_oi is not None and inv_cap_val <= max(1e6, abs(float(ttm_oi)) * 0.05):
+            tiny_inv_cap = True
 
     if not use_q_ttm and latest_ann is not None:
         ttm_roic = latest_ann.get("roic")
@@ -327,18 +351,23 @@ def compute_period_alignment(bundle: dict[str, Any]) -> dict[str, Any]:
         ttm_oi is not None
         and bs_row is not None
         and bs_row.get("shareholders_equity") is not None
+        and bs_row.get("total_debt") is not None
+        and bs_row.get("cash_and_st_inv") is not None
         and not neg_inv_cap
+        and not tiny_inv_cap
     ):
         inv_cap = (
-            float(bs_row.get("total_debt") or 0.0)
+            float(bs_row["total_debt"])
             + float(bs_row["shareholders_equity"])
-            - float(bs_row.get("cash_and_st_inv") or 0.0)
+            - float(bs_row["cash_and_st_inv"])
         )
         if inv_cap > 0:
             ttm_roic = round((float(ttm_oi) * 0.79) / inv_cap, 4)
 
     if ttm_roic is None and neg_inv_cap:
         ttm_roic_basis = "负投入资本（净现金高于净资产 / 预收款驱动负营运资金，ROIC 数学上不适用）"
+    elif ttm_roic is None and tiny_inv_cap:
+        ttm_roic_basis = "投入资本过小（近似零奇点，ROIC 不具参考意义）"
     elif use_q_ttm:
         ttm_roic_basis = "TTM NOPAT / 最新期末投入资本（含期后增发权益，保守口径）"
     else:
@@ -350,6 +379,7 @@ def compute_period_alignment(bundle: dict[str, Any]) -> dict[str, Any]:
         "latest_q_label": f"FY{latest_q['fiscal_year']}{latest_q['fiscal_period']} ({latest_q['period_end_date']})" if latest_q else None,
         "ttm_uses_newer_quarters": use_q_ttm,
         "ttm_basis_label": ttm_label,
+        "uses_10k_share_fallback": uses_10k_share_fallback,
         "market_cap_basis": mcap_basis,
         "ttm_revenue": _ttm("revenue"),
         "ttm_operating_income": ttm_oi,
@@ -408,10 +438,7 @@ def estimate_upcoming_catalysts(
     events: list[dict[str, Any]] = []
     seen: set[str] = set()
     for form, fdate_s, fdate in parsed_rows:
-        # 仅用过去 1 年内（距今 320–385 天前）的同季报/年报日期做 +365 天年度节奏推算
-        age = (today - fdate).days
-        if not (320 <= age <= 385):
-            continue
+        # 基于去年同期披露日 +365 天做季度节奏推算（依赖 days_until 窗口过滤，兼容任意 window_days）
         est_date = fdate + timedelta(days=365)
         days_until = (est_date - today).days
         if not (-10 <= days_until <= window_days):
@@ -507,14 +534,30 @@ def evaluate_hard_exclusions(
 
     max_nd_ebitda = hard_exclusions.get("max_net_debt_to_ebitda")
     if max_nd_ebitda is not None:
-        nd_e = ann.get("net_debt_to_ebitda")
-        if nd_e is not None and nd_e > max_nd_ebitda:
+        nd_e = (
+            pa.get("ttm_net_debt_to_ebitda")
+            if pa.get("ttm_net_debt_to_ebitda") is not None
+            else ann.get("net_debt_to_ebitda")
+        )
+        if nd_e is None:
+            flags.append("Net Debt/EBITDA 缺失（无法校验 max_net_debt_to_ebitda）")
+        elif nd_e > max_nd_ebitda:
             flags.append(f"Net Debt/EBITDA {nd_e:.2f}x > 上限 {max_nd_ebitda:.2f}x")
 
     max_sbc = hard_exclusions.get("max_sbc_to_revenue")
     if max_sbc is not None:
-        sbc_r = ann.get("sbc_to_revenue")
-        if sbc_r is not None and sbc_r > max_sbc:
+        sbc_r: float | None = None
+        if (
+            pa.get("ttm_uses_newer_quarters")
+            and pa.get("ttm_sbc") is not None
+            and (pa.get("ttm_revenue") or 0) > 0
+        ):
+            sbc_r = float(pa["ttm_sbc"]) / float(pa["ttm_revenue"])
+        elif ann.get("sbc_to_revenue") is not None:
+            sbc_r = float(ann["sbc_to_revenue"])
+        if sbc_r is None:
+            flags.append("SBC/营收 缺失（无法校验 max_sbc_to_revenue）")
+        elif sbc_r > max_sbc:
             flags.append(f"SBC/营收 {sbc_r*100:.2f}% > 上限 {max_sbc*100:.2f}%")
 
     if hard_exclusions.get("require_positive_fcf_ex_sbc"):
@@ -611,8 +654,10 @@ def build_confidence_audit(
             it = str(items_list[i] or "") if i < len(items_list) else ""
             if not fd or fd <= latest_bs_end:
                 continue
-            is_cap_event = fm in ("424B2", "424B3", "424B5", "S-3", "S-3ASR") or (
-                fm == "8-K" and "3.02" in it
+            is_cap_event = fm in (
+                "424B2", "424B3", "424B5", "S-3", "S-3ASR", "F-3", "F-3ASR", "F-10"
+            ) or (
+                fm == "8-K" and ("3.02" in it or "2.03" in it)
             )
             if is_cap_event and (fd, fm) not in seen_cap:
                 seen_cap.add((fd, fm))

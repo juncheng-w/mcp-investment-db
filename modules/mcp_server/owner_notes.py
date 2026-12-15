@@ -25,8 +25,9 @@ from modules.briefing_engine import (
     load_evidence_links,
     normalize_theme_id,
 )
-from modules.core_store import AppConfig, get_db_connection, load_archetypes, validate_ticker
+from modules.core_store import AppConfig, get_db_connection, get_logger, load_archetypes, validate_ticker
 from modules.core_store.logging_utils import utc_now_iso
+from modules.core_store.manifest import atomic_write_text, file_lock
 from modules.qualitative_curator import ALLOWED_RISK_TRAITS
 
 ALLOWED_SCOPES = frozenset({"ticker", "macro", "theme"})
@@ -68,16 +69,29 @@ _SECTION_THEME_KILL = "## 核心先行观测指标与行业证伪红线"
 # 三层共用的 Append-Only 推翻与修正账本
 _SECTION_HISTORY = "## 判断演变与推翻记录（Append-Only）"
 
+_ALL_CANONICAL_SECTION_HEADINGS = (
+    _SECTION_TICKER_THESIS,
+    _SECTION_TICKER_THESIS_LEGACY,
+    _SECTION_TICKER_ANCHOR,
+    _SECTION_MACRO_JUDGMENT,
+    _SECTION_MACRO_KILL,
+    _SECTION_THEME_JUDGMENT,
+    _SECTION_THEME_KILL,
+    _SECTION_HISTORY,
+)
+_CANONICAL_SECTION_RE = re.compile(
+    r"(?m)^(?:"
+    + "|".join(re.escape(h) for h in _ALL_CANONICAL_SECTION_HEADINGS)
+    + r")\s*$"
+)
+
 
 class OwnerNotesError(ValueError):
     """驾驶舱两段式更新校验或并发冲突异常。"""
 
 
 def _atomic_write(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(content, encoding="utf-8")
-    os.replace(tmp, path)
+    atomic_write_text(path, content)
 
 
 def _sha256_text(text: str) -> str:
@@ -103,9 +117,10 @@ def _extract_section_body(md: str, *headings: str) -> str:
     for heading in headings:
         if heading in md:
             after = md.split(heading, 1)[1]
-            nxt = re.search(r"(?m)^##\s+", after.lstrip("\r\n"))
+            stripped_leading = after.lstrip("\r\n")
+            nxt = _CANONICAL_SECTION_RE.search(stripped_leading)
             if nxt:
-                offset = len(after) - len(after.lstrip("\r\n")) + nxt.start()
+                offset = len(after) - len(stripped_leading) + nxt.start()
                 body = after[:offset].strip()
             else:
                 body = after.strip()
@@ -417,8 +432,10 @@ def find_affected_tickers_for_scope(
                     affected.add(str(lnk["source_ticker"]))
                 if lnk.get("source_id") == theme_id and lnk.get("target_ticker") not in (None, "", "THEME"):
                     affected.add(str(lnk["target_ticker"]))
-        except Exception:
-            pass
+        except Exception as exc:
+            get_logger("mcp_server").warning(
+                "Failed to load evidence_links for theme %s: %s", theme_id, exc
+            )
         # 2. 从各标的 <TICKER>.md 挂载声明反查
         if config.owner_notes_dir.is_dir():
             for md_path in config.owner_notes_dir.glob("*.md"):
@@ -933,19 +950,24 @@ def propose_owner_note_update(
         conn = get_db_connection(config)
         try:
             row = conn.execute(
-                "SELECT company_name, archetype FROM companies WHERE ticker = ?", (norm_ticker,)
+                "SELECT company_name, archetype, archetype_confirmed_by_owner FROM companies WHERE ticker = ?",
+                (norm_ticker,),
             ).fetchone()
         finally:
             conn.close()
         company_name = row["company_name"] if row else None
         db_archetype = row["archetype"] if row else None
+        confirmed_db_arch = (
+            db_archetype if (row and row["archetype_confirmed_by_owner"] == 1) else None
+        )
         existing_arch_m = _CONFIRMED_ARCHETYPE_RE.search(existing_md or "")
         existing_arch = (
             existing_arch_m.group(1)
             if existing_arch_m and existing_arch_m.group(1) != "待确认"
             else None
         )
-        effective_archetype = norm_archetype or db_archetype or existing_arch
+        effective_archetype = norm_archetype or existing_arch or confirmed_db_arch
+        confirmed_archetype_to_sync = norm_archetype or existing_arch
         proposed_md = _render_ticker_note_markdown(
             ticker=norm_ticker,
             company_name=company_name,
@@ -959,6 +981,7 @@ def propose_owner_note_update(
             new_history_line=history_line,
         )
     elif target["scope"] == "macro":
+        confirmed_archetype_to_sync = None
         proposed_md = _render_macro_note_markdown(
             existing_md=existing_md,
             macro_judgment=final_judgment,
@@ -966,6 +989,7 @@ def propose_owner_note_update(
             new_history_line=history_line,
         )
     else:
+        confirmed_archetype_to_sync = None
         proposed_md = _render_theme_note_markdown(
             theme_id=target["theme_id"],
             existing_md=existing_md,
@@ -986,6 +1010,8 @@ def propose_owner_note_update(
         "ticker": target["ticker"],
         "theme_id": target["theme_id"],
         "target_id": target["target_id"],
+        "requested_archetype": norm_archetype,
+        "confirmed_archetype_to_sync": confirmed_archetype_to_sync,
         "action_type": act,
         "patch_mode": mode,
         "reason_summary": reason_summary.strip(),
@@ -1061,38 +1087,43 @@ def commit_owner_note_update(
         theme_id=proposal.get("theme_id"),
     )
     note_path: Path = target["note_path"]
-    current_md = note_path.read_text(encoding="utf-8") if note_path.is_file() else None
-    if _sha256_text(current_md or "") != proposal["base_sha256"]:
-        raise OwnerNotesError(
-            f"{note_path.name} 在提案生成后已被外部改动（SHA-256 冲突），请重新生成提案避免覆盖人工编辑"
-        )
+    with file_lock(config.owner_notes_dir / f".{target['history_prefix']}lock"):
+        proposal = json.loads(p_path.read_text(encoding="utf-8"))
+        if proposal.get("status") != "pending":
+            raise OwnerNotesError(f"提案 {proposal_id} 状态为 {proposal.get('status')!r}，不可重复提交")
 
-    backup_path_str: str | None = None
-    if current_md is not None:
-        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        backup_path = _history_dir(config) / f"{target['history_prefix']}{ts}_{pid_clean[-6:]}.md"
-        _atomic_write(backup_path, current_md)
-        backup_path_str = str(backup_path)
+        current_md = note_path.read_text(encoding="utf-8") if note_path.is_file() else None
+        if _sha256_text(current_md or "") != proposal["base_sha256"]:
+            raise OwnerNotesError(
+                f"{note_path.name} 在提案生成后已被外部改动（SHA-256 冲突），请重新生成提案避免覆盖人工编辑"
+            )
 
-    _atomic_write(note_path, proposal["proposed_content"])
-    if target["scope"] == "ticker" and target["ticker"]:
-        arch_match = _CONFIRMED_ARCHETYPE_RE.search(proposal["proposed_content"])
-        valid_archetypes = set(load_archetypes(config).keys()) | set(_VALID_ARCHETYPES)
-        if arch_match and arch_match.group(1) in valid_archetypes:
-            conn = get_db_connection(config)
-            try:
-                conn.execute(
-                    "UPDATE companies SET archetype = ?, archetype_confirmed_by_owner = 1, updated_at = ? "
-                    "WHERE ticker = ?",
-                    (arch_match.group(1), utc_now_iso(), target["ticker"]),
-                )
-                conn.commit()
-            finally:
-                conn.close()
-    proposal["status"] = "committed"
-    proposal["committed_at"] = utc_now_iso()
-    proposal["backup_snapshot"] = backup_path_str
-    _atomic_write(p_path, json.dumps(proposal, ensure_ascii=False, indent=2) + "\n")
+        backup_path_str: str | None = None
+        if current_md is not None:
+            ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+            backup_path = _history_dir(config) / f"{target['history_prefix']}{ts}_{pid_clean[-6:]}.md"
+            _atomic_write(backup_path, current_md)
+            backup_path_str = str(backup_path)
+
+        _atomic_write(note_path, proposal["proposed_content"])
+        arch_to_sync = proposal.get("confirmed_archetype_to_sync") or proposal.get("requested_archetype")
+        if target["scope"] == "ticker" and target["ticker"] and arch_to_sync:
+            valid_archetypes = set(load_archetypes(config).keys()) | set(_VALID_ARCHETYPES)
+            if arch_to_sync in valid_archetypes:
+                conn = get_db_connection(config)
+                try:
+                    conn.execute(
+                        "UPDATE companies SET archetype = ?, archetype_confirmed_by_owner = 1, updated_at = ? "
+                        "WHERE ticker = ?",
+                        (arch_to_sync, utc_now_iso(), target["ticker"]),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+        proposal["status"] = "committed"
+        proposal["committed_at"] = utc_now_iso()
+        proposal["backup_snapshot"] = backup_path_str
+        _atomic_write(p_path, json.dumps(proposal, ensure_ascii=False, indent=2) + "\n")
 
     resp: dict[str, Any] = {
         "status": "committed",
@@ -1128,8 +1159,14 @@ def rollback_owner_note(
     target = _resolve_note_target(config, scope=scope, ticker=ticker, theme_id=theme_id)
     prefix = target["history_prefix"]
     hist_dir = _history_dir(config)
+    snap_name_re = re.compile(
+        rf"^{re.escape(prefix)}\d{{8}}_\d{{6}}_(?:[a-f0-9]+|pre_rollback)\.md$"
+    )
     snapshots = (
-        sorted(hist_dir.glob(f"{prefix}*.md"), reverse=True)
+        sorted(
+            (p for p in hist_dir.iterdir() if p.is_file() and snap_name_re.fullmatch(p.name)),
+            reverse=True,
+        )
         if hist_dir.is_dir()
         else []
     )
@@ -1149,18 +1186,39 @@ def rollback_owner_note(
             "next_step_instruction": "如需回退，请指定 snapshot_filename（不传默认最近一版）并确认 confirmed=True。",
         }
 
-    target_snap = snapshots[0] if not snapshot_filename else (hist_dir / Path(snapshot_filename).name)
-    if not target_snap.is_file() or not target_snap.name.startswith(prefix):
+    if snapshot_filename:
+        cand_name = Path(snapshot_filename).name
+        if not snap_name_re.fullmatch(cand_name):
+            raise OwnerNotesError(f"找不到有效历史快照: {snapshot_filename}")
+        target_snap = hist_dir / cand_name
+    else:
+        target_snap = snapshots[0]
+    if not target_snap.is_file():
         raise OwnerNotesError(f"找不到有效历史快照: {snapshot_filename}")
 
     note_path: Path = target["note_path"]
-    if note_path.is_file():
-        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        pre_rollback_bak = hist_dir / f"{prefix}{ts}_pre_rollback.md"
-        _atomic_write(pre_rollback_bak, note_path.read_text(encoding="utf-8"))
+    with file_lock(config.owner_notes_dir / f".{prefix}lock"):
+        if note_path.is_file():
+            ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+            pre_rollback_bak = hist_dir / f"{prefix}{ts}_pre_rollback.md"
+            _atomic_write(pre_rollback_bak, note_path.read_text(encoding="utf-8"))
 
-    restored_content = target_snap.read_text(encoding="utf-8")
-    _atomic_write(note_path, restored_content)
+        restored_content = target_snap.read_text(encoding="utf-8")
+        _atomic_write(note_path, restored_content)
+        if target["scope"] == "ticker" and target["ticker"]:
+            arch_match = _CONFIRMED_ARCHETYPE_RE.search(restored_content)
+            valid_archetypes = set(load_archetypes(config).keys()) | set(_VALID_ARCHETYPES)
+            if arch_match and arch_match.group(1) in valid_archetypes:
+                conn = get_db_connection(config)
+                try:
+                    conn.execute(
+                        "UPDATE companies SET archetype = ?, archetype_confirmed_by_owner = 1, updated_at = ? "
+                        "WHERE ticker = ?",
+                        (arch_match.group(1), utc_now_iso(), target["ticker"]),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
     return {
         "status": "rolled_back",
         "scope": target["scope"],

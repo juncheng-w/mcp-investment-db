@@ -11,7 +11,7 @@ from typing import Any
 
 from .config import AppConfig
 from .logging_utils import utc_now_iso
-from .manifest import validate_ticker
+from .manifest import atomic_write_text, validate_ticker
 
 EXPECTED_TABLES = frozenset(
     {
@@ -95,6 +95,15 @@ def _ensure_companies_archetype_check(
         raise StorageError("contracts/metrics_tables.sql 中未找到 companies 建表定义")
     cols_body = ddl_match.group(1)
 
+    ddl_in = _ARCHETYPE_CHECK_IN_RE.search(cols_body)
+    if ddl_in is not None:
+        ddl_archetypes = set(re.findall(r"'([^']+)'", ddl_in.group(1)))
+        if not expected.issubset(ddl_archetypes):
+            missing = sorted(expected - ddl_archetypes)
+            raise StorageError(
+                f"contracts/metrics_tables.sql 的 companies CHECK 约束缺少 archetypes.json 中的原型: {missing}"
+            )
+
     existing_cols = [
         r["name"] for r in conn.execute("PRAGMA table_info(companies);").fetchall()
     ]
@@ -129,14 +138,15 @@ def _ensure_companies_archetype_check(
 
 
 def get_db_connection(config: AppConfig) -> sqlite3.Connection:
-    """获取启用外键约束与按列名读取的 SQLite 连接。"""
+    """获取启用外键约束、跨进程忙等待超时与按列名读取的 SQLite 连接。"""
     if not config.metrics_db_path.parent.exists():
         raise StorageError(
             f"Metrics DB 目录尚未初始化，请先运行 init_workspace: {config.metrics_db_path.parent}"
         )
-    conn = sqlite3.connect(config.metrics_db_path)
+    conn = sqlite3.connect(config.metrics_db_path, timeout=30.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA busy_timeout = 30000;")
     return conn
 
 
@@ -163,6 +173,11 @@ def init_workspace(config: AppConfig) -> dict[str, Any]:
     ddl = sql_path.read_text(encoding="utf-8")
     conn = get_db_connection(config)
     try:
+        try:
+            conn.execute("PRAGMA journal_mode = WAL;")
+        except sqlite3.OperationalError:
+            # 只读或特定文件系统环境跳过 WAL 切换，保留既有模式
+            pass
         conn.executescript(ddl)
         _ensure_companies_archetype_check(conn, config, ddl)
         rows = conn.execute(
@@ -210,59 +225,37 @@ def upsert_company(
         raise StorageError("archetype_confirmed_by_owner 只能为 0 或 1")
 
     now = utc_now_iso()
-    existing = conn.execute(
-        "SELECT * FROM companies WHERE ticker = ?", (norm_ticker,)
-    ).fetchone()
-
-    if existing is None:
-        conn.execute(
-            """
-            INSERT INTO companies (
-                ticker, company_name, cik, sector, industry, exchange,
-                archetype, archetype_confirmed_by_owner, notes_summary, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                norm_ticker,
-                company_name,
-                cik,
-                sector,
-                industry,
-                exchange,
-                archetype,
-                0 if archetype_confirmed_by_owner is None else archetype_confirmed_by_owner,
-                notes_summary,
-                now,
-            ),
-        )
-    else:
-        conn.execute(
-            """
-            UPDATE companies
-            SET company_name = COALESCE(?, company_name),
-                cik = COALESCE(?, cik),
-                sector = COALESCE(?, sector),
-                industry = COALESCE(?, industry),
-                exchange = COALESCE(?, exchange),
-                archetype = COALESCE(?, archetype),
-                archetype_confirmed_by_owner = COALESCE(?, archetype_confirmed_by_owner),
-                notes_summary = COALESCE(?, notes_summary),
-                updated_at = ?
-            WHERE ticker = ?
-            """,
-            (
-                company_name,
-                cik,
-                sector,
-                industry,
-                exchange,
-                archetype,
-                archetype_confirmed_by_owner,
-                notes_summary,
-                now,
-                norm_ticker,
-            ),
-        )
+    conn.execute(
+        """
+        INSERT INTO companies (
+            ticker, company_name, cik, sector, industry, exchange,
+            archetype, archetype_confirmed_by_owner, notes_summary, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(ticker) DO UPDATE SET
+            company_name = COALESCE(excluded.company_name, companies.company_name),
+            cik = COALESCE(excluded.cik, companies.cik),
+            sector = COALESCE(excluded.sector, companies.sector),
+            industry = COALESCE(excluded.industry, companies.industry),
+            exchange = COALESCE(excluded.exchange, companies.exchange),
+            archetype = COALESCE(excluded.archetype, companies.archetype),
+            archetype_confirmed_by_owner = COALESCE(?, companies.archetype_confirmed_by_owner),
+            notes_summary = COALESCE(excluded.notes_summary, companies.notes_summary),
+            updated_at = excluded.updated_at
+        """,
+        (
+            norm_ticker,
+            company_name,
+            cik,
+            sector,
+            industry,
+            exchange,
+            archetype,
+            0 if archetype_confirmed_by_owner is None else archetype_confirmed_by_owner,
+            notes_summary,
+            now,
+            archetype_confirmed_by_owner,
+        ),
+    )
     conn.commit()
 
 
@@ -284,7 +277,8 @@ def seed_golden_samples(config: AppConfig) -> list[str]:
             # 保护 Layer 4：仅在文件不存在时创建初始空白笔记，绝不覆盖 Owner 已有记录
             note_path = config.owner_notes_dir / f"{sample['ticker']}.md"
             if not note_path.exists():
-                note_path.write_text(
+                atomic_write_text(
+                    note_path,
                     (
                         f"# Owner Notes: {sample['ticker']} ({sample['company_name']})\n\n"
                         f"- **已确认原型（Archetype）**：`{sample['archetype']}`\n"
@@ -294,7 +288,6 @@ def seed_golden_samples(config: AppConfig) -> list[str]:
                         "## 我的估值心理锚与证伪红线\n"
                         "- （待补充）\n"
                     ),
-                    encoding="utf-8",
                 )
             seeded.append(sample["ticker"])
     finally:

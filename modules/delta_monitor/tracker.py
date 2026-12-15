@@ -22,6 +22,7 @@ from modules.core_store import (
     validate_ticker,
 )
 from modules.core_store.logging_utils import utc_now_iso
+from modules.core_store.manifest import atomic_write_text
 from modules.market_ingestor import ingest_market_ticker
 from modules.metrics_engine import compute_ticker_metrics
 from modules.qualitative_curator.llm_client import LlmClient
@@ -32,6 +33,7 @@ from .detector import (
     DeltaMonitorError,
     detect_ticker_deltas,
     load_baseline,
+    merge_llm_usage_dicts,
     propagate_theme_ripples,
     save_baseline,
 )
@@ -78,40 +80,11 @@ _IMPACT_BADGE_EN = {
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    atomic_write_text(path, text)
 
 
 def _merge_usage_dicts(usages: list[dict[str, Any]]) -> dict[str, Any]:
-    by_tier: dict[str, dict[str, Any]] = {}
-    total_calls = 0
-    total_prompt = 0
-    total_completion = 0
-    for u in usages:
-        if not u:
-            continue
-        total_calls += int(u.get("total_calls") or 0)
-        total_prompt += int(u.get("total_prompt_tokens") or 0)
-        total_completion += int(u.get("total_completion_tokens") or 0)
-        for tier_name, stats in (u.get("by_tier") or {}).items():
-            slot = by_tier.setdefault(
-                tier_name,
-                {"calls": 0, "models": [], "prompt_tokens": 0, "completion_tokens": 0},
-            )
-            slot["calls"] += int(stats.get("calls") or 0)
-            for m in stats.get("models") or []:
-                if m not in slot["models"]:
-                    slot["models"].append(m)
-            slot["prompt_tokens"] += int(stats.get("prompt_tokens") or 0)
-            slot["completion_tokens"] += int(stats.get("completion_tokens") or 0)
-    return {
-        "total_calls": total_calls,
-        "total_prompt_tokens": total_prompt,
-        "total_completion_tokens": total_completion,
-        "by_tier": by_tier,
-    }
+    return merge_llm_usage_dicts(usages)
 
 
 def render_tracking_report_markdown(
@@ -495,15 +468,16 @@ def run_tracking_cycle(
         emit("detect", f"对 {len(norm_tickers)} 家标的执行确定性财务与公告增量对比")
         delta_results: list[dict[str, Any]] = []
         bundles_by_ticker: dict[str, dict[str, Any]] = {}
+        pending_baselines: list[tuple[str, dict[str, Any]]] = []
         committed_baselines: list[str] = []
         for t in norm_tickers:
-            bundle = gather_ticker_dossier_inputs(config, t)
+            bundle = gather_ticker_dossier_inputs(config, t, include_owner_notes=False)
             bundles_by_ticker[t] = bundle
             prev_base = load_baseline(config, t)
             dr = detect_ticker_deltas(bundle, prev_base, as_of_date=as_of_date)
             delta_results.append(dr)
             if prev_base is None or commit_baseline:
-                save_baseline(config, t, dr["current_snapshot"])
+                pending_baselines.append((t, dr["current_snapshot"]))
                 committed_baselines.append(t)
 
         # --- Phase 3: 分级 AI 撞针与预算门控复核 ---
@@ -631,6 +605,10 @@ def run_tracking_cycle(
             llm_usage=llm_usage,
             output_lang=resolved_lang,
         )
+
+        # AI 撞针与报告生成全部完成后再正式提交基线
+        for t, snap_to_save in pending_baselines:
+            save_baseline(config, t, snap_to_save)
 
         run_dir = create_run_dir(config, "dynamic_tracker")
         report_md_path = run_dir / "tracking_report.md"

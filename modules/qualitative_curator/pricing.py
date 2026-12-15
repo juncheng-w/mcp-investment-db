@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 from datetime import datetime, timedelta, timezone
@@ -16,6 +17,9 @@ from pathlib import Path
 from typing import Any
 
 from modules.core_store.logging_utils import utc_now_iso
+from modules.core_store.manifest import atomic_write_text
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_USD_TO_CNY = 7.25
 _CST_TZ = timezone(timedelta(hours=8))
@@ -86,9 +90,7 @@ def ensure_pricing_file(state_dir: Path) -> Path:
         "usd_to_cny": DEFAULT_USD_TO_CNY,
         "models": DEFAULT_MODEL_PRICING,
     }
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     return path
 
 
@@ -115,8 +117,8 @@ def load_pricing_config(
                         if isinstance(v, dict):
                             models[str(k)] = dict(v)
                     source = str(cfg_path)
-        except (OSError, json.JSONDecodeError):
-            pass
+        except (OSError, json.JSONDecodeError) as exc:
+            logger.warning("Failed to load custom pricing config %s; using builtin defaults: %s", cfg_path, exc)
 
     env_rate = os.environ.get("LLM_USD_TO_CNY")
     if env_rate:
@@ -464,7 +466,8 @@ def summarize_cost_ledger(
                 continue
             try:
                 row = json.loads(s)
-            except json.JSONDecodeError:
+            except json.JSONDecodeError as exc:
+                logger.warning("Skipping corrupt JSONL line in %s: %s", path, exc)
                 continue
             if not isinstance(row, dict):
                 continue
@@ -499,6 +502,7 @@ def summarize_cost_ledger(
                     slot["prompt_tokens"] += int(ms.get("prompt_tokens") or 0)
                     slot["cached_tokens"] += int(ms.get("cached_tokens") or 0)
                     slot["completion_tokens"] += int(ms.get("completion_tokens") or 0)
+                    slot["priced"] = bool(slot["priced"] and ms.get("priced", False))
                     if ms.get("cost_usd") is not None:
                         slot["cost_usd"] = round(slot["cost_usd"] + float(ms["cost_usd"]), 6)
                     if ms.get("cost_cny") is not None:

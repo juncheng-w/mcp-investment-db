@@ -43,7 +43,14 @@ class FakeKillCheckLlmClient:
         temperature: float = 0.0,
         max_tokens: int = 8192,
     ) -> tuple[dict[str, Any], LlmResponse]:
-        self.calls.append({"tier": tier, "system_prompt": system_prompt, "user_prompt": user_prompt})
+        self.calls.append(
+            {
+                "tier": tier,
+                "system_prompt": system_prompt,
+                "user_prompt": user_prompt,
+                "max_tokens": max_tokens,
+            }
+        )
         payload_in = json.loads(user_prompt)
         checks = []
         for kc in payload_in.get("kill_criteria") or []:
@@ -386,6 +393,8 @@ class DeltaMonitorTests(unittest.TestCase):
             as_of_date=date(2026, 12, 18),
         )
         self.assertEqual(res["ai_checked_tickers"], ["MU"])
+        self.assertEqual([c["tier"] for c in fake_llm.calls], ["triage", "auditor"])
+        self.assertTrue(all(c["max_tokens"] >= 16384 for c in fake_llm.calls))
         self.assertGreaterEqual(res["material_signals_total"], 4)
         self.assertEqual(res["committed_baselines"], [])
 

@@ -468,6 +468,90 @@ class SecIngestorTestCase(unittest.TestCase):
         self.assertEqual(res2["downloaded"], 2)
         self.assertEqual(res2["skipped"], 8)
 
+    def test_exhibit_matcher_rejects_sgml_bundle_and_6k_no_duplicate(self) -> None:
+        items = [
+            {"name": "0000849399-26-000081.txt", "size": "5000000"},
+            {"name": "gen-8k.htm", "size": "15000"},
+        ]
+        self.assertIsNone(SecClient._match_exhibit_99_1(items, "gen-8k.htm"))
+
+        items_6k = [
+            {"name": "abc-20260115xex99d2.htm", "size": "30000"},
+            {"name": "abc-6k.htm", "size": "5000"},
+        ]
+        self.assertIsNone(SecClient._match_exhibit_99_1(items_6k, "abc-6k.htm"))
+        items_fnv = [
+            {"name": "fnv-20261208xex99d1.htm", "size": "50000"},
+            {"name": "fnv-20261208x6k.htm", "size": "5000"},
+        ]
+        self.assertEqual(
+            SecClient._match_exhibit_99_1(items_fnv, "fnv-20261208x6k.htm"),
+            "fnv-20261208xex99d1.htm",
+        )
+
+    def test_dot_ticker_fallback_corrupt_cache_and_unclosed_head_parser(self) -> None:
+        # 1. Corrupt company_tickers.json auto-recovers + BRK.B resolves to BRK-B
+        cache_path = self.config.raw_vault_dir / "_sec_cache" / "company_tickers.json"
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text("{corrupt", encoding="utf-8")
+
+        class _BrkClient(_FakeSecClient):
+            def fetch_bytes(self, url: str) -> bytes:
+                if url.endswith("company_tickers.json"):
+                    return json.dumps(
+                        {"0": {"cik_str": 1067983, "ticker": "BRK-B", "title": "BERKSHIRE HATHAWAY INC"}}
+                    ).encode("utf-8")
+                if "submissions/CIK0001067983.json" in url:
+                    return json.dumps(
+                        {
+                            "name": "BERKSHIRE HATHAWAY INC",
+                            "sicDescription": "FIRE, MARINE & CASUALTY INSURANCE",
+                            "exchanges": ["", "NYSE"],
+                            "filings": {"recent": {"form": [], "accessionNumber": [], "filingDate": [], "reportDate": [], "primaryDocument": []}},
+                        }
+                    ).encode("utf-8")
+                if "companyfacts/CIK0001067983.json" in url:
+                    return json.dumps({"cik": 1067983, "facts": {}}).encode("utf-8")
+                return super().fetch_bytes(url)
+
+        res = ingest_ticker(self.config, "BRK.B", client=_BrkClient())
+        self.assertEqual(res["cik"], "0001067983")
+        conn = get_db_connection(self.config)
+        try:
+            row = conn.execute("SELECT exchange FROM companies WHERE ticker='BRK.B'").fetchone()
+            self.assertEqual(row["exchange"], "NYSE")
+        finally:
+            conn.close()
+
+        # 2. index.json 500 error triggers partial status instead of silent drop
+        class _FailIdxClient(_FakeSecClient):
+            def fetch_bytes(self, url: str) -> bytes:
+                if "index.json" in url:
+                    raise SecHttpError(url, 500, "Server Error")
+                return super().fetch_bytes(url)
+
+        res_p = ingest_ticker(
+            self.config,
+            "MU",
+            form_limits={"10-K": 0, "10-Q": 0, "DEF 14A": 0, "8-K": 1, "4": 0},
+            client=_FailIdxClient(),
+        )
+        self.assertEqual(res_p["status"], "partial")
+        self.assertEqual(res_p["error_count"], 1)
+
+        # 3. Unclosed <head> and no double-unescape
+        cleaned = extract_clean_text(
+            b"<html><head><title>Ignored</title><body><p>Body &amp;lt;tag&amp;gt;</p></body></html>",
+            ticker="V",
+            form="10-K",
+            filing_date="2026-01-01",
+            report_date="2025-12-31",
+            accession_number="0001-26-0001",
+            source_url="https://sec.gov/test",
+        )
+        self.assertIn("Body &lt;tag&gt;", cleaned)
+        self.assertNotIn("Ignored", cleaned)
+
 
 if __name__ == "__main__":
     unittest.main()

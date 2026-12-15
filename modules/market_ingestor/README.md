@@ -6,7 +6,7 @@
   2. 提供 `register-transcript` 命令，允许 Owner 将外部获取的电话会纪要（`.txt` / `.md`）规范导入 `data/01_raw_vault/<TICKER>/manual/` 并纳入统一 `manifest.json` 审计管理；
   3. 记录 `pipeline_runs` 审计流水，返回结构化字典（便于未来接轻量图形界面）。
 - **不负责**：估值倍数/分位数计算（由 Stage 3 `metrics_engine` 完成）或 AI 摘要抽取。
-- **外部依赖**：无（100% Python 3.14 标准库）。
+- **外部依赖**：无（100% Python 3.12+ 标准库）。
 
 ## 2. 一键运行命令（在项目根目录执行）
 

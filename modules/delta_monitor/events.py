@@ -11,13 +11,17 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from datetime import timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
 from modules.core_store import AppConfig, validate_ticker
-from modules.qualitative_curator.llm_client import urlopen_with_proxy_fallback
 from modules.core_store.logging_utils import utc_now_iso
+from modules.core_store.manifest import atomic_write_text, file_lock
+from modules.qualitative_curator.llm_client import urlopen_with_proxy_fallback
+
+RSS_MAX_BYTES = 2 * 1024 * 1024
 
 YAHOO_RSS_URL_TEMPLATE = (
     "https://feeds.finance.yahoo.com/rss/2.0/headline?s={ticker}&region=US&lang=en-US"
@@ -85,6 +89,10 @@ def inbox_path_for(config: AppConfig, ticker: str) -> Path:
     return config.curated_kb_dir / validate_ticker(ticker) / "event_inbox.jsonl"
 
 
+def inbox_lock_path(config: AppConfig, ticker: str) -> Path:
+    return config.curated_kb_dir / validate_ticker(ticker) / ".event_inbox.lock"
+
+
 def _clean_text(raw: str | None) -> str:
     if not raw:
         return ""
@@ -136,7 +144,7 @@ def _parse_rss_date(raw_date: str | None) -> str:
     try:
         dt = parsedate_to_datetime(raw_date.strip())
         if dt.tzinfo is not None:
-            return dt.astimezone().strftime("%Y-%m-%dT%H:%M:%SZ")
+            return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
     except Exception:
         return raw_date.strip()[:32]
@@ -190,9 +198,11 @@ def fetch_yahoo_rss_events(
         with urlopen_with_proxy_fallback(
             req, timeout=timeout_sec, logger_name="delta_monitor"
         ) as resp:
-            raw = resp.read()
+            raw = resp.read(RSS_MAX_BYTES + 1)
     except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
         raise EventInboxError(f"抓取 {norm_t} Yahoo RSS 失败: {type(exc).__name__}: {exc}") from exc
+    if len(raw) > RSS_MAX_BYTES:
+        raise EventInboxError(f"{norm_t} Yahoo RSS 响应超过上限 ({RSS_MAX_BYTES} bytes)")
     return parse_yahoo_rss_xml(norm_t, raw, max_items=max_items)
 
 
@@ -215,15 +225,19 @@ def load_event_inbox(config: AppConfig, ticker: str) -> list[dict[str, Any]]:
     return records
 
 
-def save_event_inbox(config: AppConfig, ticker: str, records: list[dict[str, Any]]) -> Path:
-    """原子写回单家标的的事件收件箱（保持时间顺序，每行一条可读 JSON）。"""
+def save_event_inbox_unlocked(config: AppConfig, ticker: str, records: list[dict[str, Any]]) -> Path:
+    """内部无锁写回单家标的的事件收件箱（调用方须已持有 inbox_lock_path）。"""
     path = inbox_path_for(config, ticker)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".jsonl.tmp")
     content = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in records)
-    tmp.write_text(content, encoding="utf-8")
-    os.replace(tmp, path)
+    atomic_write_text(path, content)
     return path
+
+
+def save_event_inbox(config: AppConfig, ticker: str, records: list[dict[str, Any]]) -> Path:
+    """原子写回单家标的的事件收件箱（持文件锁保护并发写）。"""
+    norm_t = validate_ticker(ticker)
+    with file_lock(inbox_lock_path(config, norm_t)):
+        return save_event_inbox_unlocked(config, norm_t, records)
 
 
 def ingest_events(
@@ -238,55 +252,56 @@ def ingest_events(
       - 有效新事件标记为 status='pending'，等待批量撞针。
     """
     norm_t = validate_ticker(ticker)
-    existing = load_event_inbox(config, norm_t)
-    seen_hashes = {str(r.get("sha256") or "") for r in existing}
-
     added_pending: list[dict[str, Any]] = []
     filtered_noise: list[dict[str, Any]] = []
     duplicates_skipped = 0
     now_iso = utc_now_iso()
 
-    for raw in raw_events:
-        title = _clean_text(str(raw.get("title") or ""))
-        if not title:
-            continue
-        summary = _clean_text(str(raw.get("summary") or ""))
-        source = str(raw.get("source") or "manual").strip() or "manual"
-        pub_at = str(raw.get("published_at") or now_iso).strip()
-        url = raw.get("url")
-        url_str = str(url).strip() if url else None
+    with file_lock(inbox_lock_path(config, norm_t)):
+        existing = load_event_inbox(config, norm_t)
+        seen_hashes = {str(r.get("sha256") or "") for r in existing}
 
-        sha = compute_event_sha256(norm_t, title, pub_at[:10])
-        if sha in seen_hashes:
-            duplicates_skipped += 1
-            continue
-        seen_hashes.add(sha)
+        for raw in raw_events:
+            title = _clean_text(str(raw.get("title") or ""))
+            if not title:
+                continue
+            summary = _clean_text(str(raw.get("summary") or ""))
+            source = str(raw.get("source") or "manual").strip() or "manual"
+            pub_at = str(raw.get("published_at") or now_iso).strip()
+            url = raw.get("url")
+            url_str = str(url).strip() if url else None
 
-        noise_reason = classify_event_noise(title, summary, source)
-        status = "filtered_noise" if noise_reason else "pending"
-        rec: dict[str, Any] = {
-            "event_id": f"evt_{norm_t.lower()}_{sha[:12]}",
-            "ticker": norm_t,
-            "sha256": sha,
-            "source": source,
-            "title": title,
-            "summary": summary,
-            "url": url_str,
-            "published_at": pub_at,
-            "ingested_at": now_iso,
-            "high_signal": is_high_signal_event(title, summary),
-            "status": status,
-            "noise_reason": noise_reason,
-            "triage_result": None,
-        }
-        existing.append(rec)
-        if status == "pending":
-            added_pending.append(rec)
-        else:
-            filtered_noise.append(rec)
+            sha = compute_event_sha256(norm_t, title, pub_at[:10])
+            if sha in seen_hashes:
+                duplicates_skipped += 1
+                continue
+            seen_hashes.add(sha)
 
-    path = save_event_inbox(config, norm_t, existing)
-    pending_total = sum(1 for r in existing if r.get("status") == "pending")
+            noise_reason = classify_event_noise(title, summary, source)
+            status = "filtered_noise" if noise_reason else "pending"
+            rec: dict[str, Any] = {
+                "event_id": f"evt_{norm_t.lower()}_{sha[:12]}",
+                "ticker": norm_t,
+                "sha256": sha,
+                "source": source,
+                "title": title,
+                "summary": summary,
+                "url": url_str,
+                "published_at": pub_at,
+                "ingested_at": now_iso,
+                "high_signal": is_high_signal_event(title, summary),
+                "status": status,
+                "noise_reason": noise_reason,
+                "triage_result": None,
+            }
+            existing.append(rec)
+            if status == "pending":
+                added_pending.append(rec)
+            else:
+                filtered_noise.append(rec)
+
+        path = save_event_inbox_unlocked(config, norm_t, existing)
+        pending_total = sum(1 for r in existing if r.get("status") == "pending")
     return {
         "ticker": norm_t,
         "inbox_path": str(path),

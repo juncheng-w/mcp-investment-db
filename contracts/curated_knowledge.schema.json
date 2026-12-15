@@ -26,8 +26,8 @@
       "required": ["business_model", "revenue_drivers", "moat_sources", "capital_allocation_incentives", "citations"],
       "properties": {
         "business_model": { "type": "string" },
-        "revenue_drivers": { "type": "array", "items": { "type": "string" } },
-        "moat_sources": { "type": "array", "items": { "type": "string" } },
+        "revenue_drivers": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+        "moat_sources": { "type": "array", "minItems": 1, "items": { "type": "string" } },
         "moat_erosion_signs": { "type": "array", "items": { "type": "string" } },
         "capital_allocation_incentives": { "type": "string", "description": "来自 DEF 14A 的高管考核与激励挂钩指标" },
         "citations": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/citation" } }
@@ -35,6 +35,7 @@
     },
     "cycle_timeline": {
       "type": "array",
+      "minItems": 1,
       "description": "Append-Only 按季追加的周期口径时间线，禁止覆盖历史记录",
       "items": {
         "type": "object",
@@ -100,6 +101,10 @@
         },
         "citations": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/citation" } }
       }
+    },
+    "curation_meta": {
+      "type": "object",
+      "description": "L1 抽取元数据（模型标签、版本、引文核验数及 LLM Token 消耗统计）"
     }
   }
 }

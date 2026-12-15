@@ -144,25 +144,54 @@ def _find_body_match(text: str, pattern: re.Pattern[str]) -> int | None:
     return matches[-1]
 
 
+def _detect_10k_subformat(header: str, body: str) -> str | None:
+    head_l = header.lower()
+    if "form: 40-f" in head_l:
+        return "40f"
+    if "form: 20-f" in head_l:
+        return "20f"
+    if "form: 10-k" in head_l:
+        return "10k"
+    return None
+
+
+def _spec_matches_subformat(label: str, subfmt: str | None) -> bool:
+    if subfmt is None:
+        return True
+    if subfmt == "40f":
+        return label.startswith("40-F")
+    if subfmt == "20f":
+        return label.startswith("20-F")
+    if subfmt == "10k":
+        return label.startswith("Item ")
+    return True
+
+
 def slice_filing_text(doc_type: str, full_text: str, *, max_total_chars: int = 46000) -> str:
     """
     按文档类型抽取高信噪比原文切片（100% 保留原文字符，绝不改写，确保后续引文门禁可查证）。
     ADR-010：对 10-K / 10-Q 额外执行全篇关键词锚点扫描，确保回购禁令、地缘资产与债务到期不被截断。
     """
-    meta_end = full_text.find("===========================")
-    body_start = full_text.find("\n", meta_end) + 1 if meta_end != -1 else 0
+    if full_text[:200].lstrip().startswith("==="):
+        meta_end = full_text.find("===========================", 0, 2000)
+        if meta_end == -1:
+            meta_end = full_text.find("==================================", 0, 2000)
+        body_start = full_text.find("\n", meta_end) + 1 if meta_end != -1 else 0
+    else:
+        body_start = 0
     header = full_text[:body_start].strip()
     body = full_text[body_start:]
 
     if doc_type == "manual_transcript":
         clipped = body[: min(max_total_chars, 22000)]
-        return f"{header}\n\n[SECTION: Transcript Verbatim]\n{clipped}"
+        return f"{header}\n\n[SECTION: Transcript Verbatim]\n{clipped}" if header else f"[SECTION: Transcript Verbatim]\n{clipped}"
 
-    specs = _SECTION_PATTERNS.get(doc_type, [])
+    subfmt = _detect_10k_subformat(header, body) if doc_type == "sec_10k" else None
+    specs = [s for s in _SECTION_PATTERNS.get(doc_type, []) if _spec_matches_subformat(s[0], subfmt)]
     chunks: list[str] = [header] if header else []
     covered_spans: list[tuple[int, int]] = []
     used = len(header)
-    # 为 10-K / 10-Q 预留 9000 字符给全篇关键词锚点，防止主章节吃满预算
+    # 为 10-K / 10-Q 预留 9500 字符给全篇关键词锚点，防止主章节吃满预算
     primary_budget_cap = max_total_chars - (9500 if doc_type in ("sec_10k", "sec_10q") else 0)
 
     for label, pat, budget in specs:
@@ -170,6 +199,8 @@ def slice_filing_text(doc_type: str, full_text: str, *, max_total_chars: int = 4
             break
         pos = _find_body_match(body, pat)
         if pos is None:
+            continue
+        if any(s <= pos < e for s, e in covered_spans):
             continue
         take = min(budget, primary_budget_cap - used)
         end_pos = min(len(body), pos + take)
@@ -208,6 +239,10 @@ def slice_filing_text(doc_type: str, full_text: str, *, max_total_chars: int = 4
     return "\n".join(chunks)
 
 
+_ACCESSION_RE = re.compile(r"(\d{10}-\d{2}-\d{6})")
+_EX99_SLOT_RE = re.compile(r"_ex99_(\d+)")
+
+
 def build_source_packet(
     ticker_vault: Path,
     manifest: dict[str, Any],
@@ -220,30 +255,67 @@ def build_source_packet(
 ) -> list[dict[str, Any]]:
     """
     从 Raw Vault manifest 中挑选最新关键文本底稿并切出高信噪比原文包。
-    8-K 中优先纳入 Exhibit 99.1 新闻稿/融资公告附件。
+    对 40-F 自动纳入全部 EX-99.1~99.3（AIF/MD&A/财报）并跳过封面页；8-K/6-K 优先纳入 EX-99 附件并跳过冗余封面页。
     """
     ok_arts = [a for a in manifest.get("artifacts", []) if a.get("status") == "ok"]
+
+    def _acc_of(art: dict[str, Any]) -> str:
+        raw = f"{art.get('relative_path') or ''} {art.get('artifact_id') or ''}"
+        m = _ACCESSION_RE.search(raw)
+        return m.group(1) if m else str(art.get("artifact_id") or "")
+
+    def _ex_slot(art: dict[str, Any]) -> int:
+        m = _EX99_SLOT_RE.search(str(art.get("relative_path") or ""))
+        return int(m.group(1)) if m else 0
+
+    def pick_10k_groups(limit: int) -> list[dict[str, Any]]:
+        matched = [a for a in ok_arts if a.get("doc_type") == "sec_10k"]
+        groups: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+        for a in matched:
+            gk = (
+                str(a.get("period_end_date") or ""),
+                str(a.get("filing_date") or ""),
+                _acc_of(a),
+            )
+            groups.setdefault(gk, []).append(a)
+        ordered_keys = sorted(groups.keys(), key=lambda k: (k[0], k[1]), reverse=True)[:limit]
+        chosen: list[dict[str, Any]] = []
+        for gk in ordered_keys:
+            items = groups[gk]
+            exhibits = sorted(
+                [a for a in items if _ex_slot(a) > 0],
+                key=_ex_slot,
+            )
+            if exhibits:
+                chosen.extend(exhibits)
+            else:
+                chosen.extend(items[:1])
+        return chosen
 
     def pick(doc_type: str, limit: int) -> list[dict[str, Any]]:
         matched = [a for a in ok_arts if a.get("doc_type") == doc_type]
         if doc_type == "sec_8k":
-            # 按日期降序，同日优先 Exhibit 99.1（含更丰富财务/融资细节）
-            matched.sort(
+            accs_with_ex = {_acc_of(a) for a in matched if _ex_slot(a) > 0}
+            filtered = [
+                a for a in matched if _ex_slot(a) > 0 or _acc_of(a) not in accs_with_ex
+            ]
+            # 按日期降序，同日优先 EX-99.1 -> EX-99.2/3 -> 主文档
+            filtered.sort(
                 key=lambda a: (
                     a.get("filing_date") or "",
-                    1 if "_ex99_1" in str(a.get("relative_path") or "") else 0,
+                    10 - _ex_slot(a) if _ex_slot(a) > 0 else 0,
                 ),
                 reverse=True,
             )
-        else:
-            matched.sort(
-                key=lambda a: (a.get("period_end_date") or "", a.get("filing_date") or ""),
-                reverse=True,
-            )
+            return filtered[:limit]
+        matched.sort(
+            key=lambda a: (a.get("period_end_date") or "", a.get("filing_date") or ""),
+            reverse=True,
+        )
         return matched[:limit]
 
     selected = (
-        pick("sec_10k", max_10k)
+        pick_10k_groups(max_10k)
         + pick("sec_10q", max_10q)
         + pick("sec_def14a", max_def14a)
         + pick("sec_8k", max_8k)

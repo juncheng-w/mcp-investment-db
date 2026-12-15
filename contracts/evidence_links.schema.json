@@ -29,6 +29,7 @@
           "source_id": { "type": "string", "description": "确定性 Anchor ID，如 MU:timeline:FY2026 或 Theme:Hyperscaler_AI_CapEx" },
           "source_ticker": { "type": "string", "description": "股票代码或 'THEME'" },
           "source_grade": { "type": "string", "enum": ["A", "B", "C"] },
+          "source_label": { "type": ["string", "null"] },
           "relation": {
             "type": "string",
             "enum": ["supports", "contradicts", "depends_on", "falsifies"]
@@ -36,6 +37,7 @@
           "target_id": { "type": "string", "description": "确定性 Anchor ID，如 ORCL:metric:FY2026:capex_to_dep 或 Theme:Hyperscaler_AI_CapEx" },
           "target_ticker": { "type": "string", "description": "股票代码或 'THEME'" },
           "target_grade": { "type": "string", "enum": ["A", "B", "C"] },
+          "target_label": { "type": ["string", "null"] },
           "rationale": { "type": "string", "minLength": 5 },
           "mandate_id": { "type": "string" },
           "created_at": { "type": "string", "format": "date-time" }

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -11,6 +10,7 @@ from typing import Any
 
 from modules.core_store import (
     AppConfig,
+    atomic_write_text,
     finish_pipeline_run,
     get_logger,
     init_workspace,
@@ -25,23 +25,15 @@ from .client import MarketIngestError, YahooChartClient
 ProgressCallback = Callable[[str, str], None]
 _FISCAL_PERIOD_RE = re.compile(r"^FY\d{4}Q[1-4]$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+ALLOWED_RANGES = frozenset({"1d", "5d", "1mo", "3mo", "6mo", "1y", "2y", "5y", "10y", "ytd", "max"})
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(".json.tmp")
-    tmp_path.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    os.replace(tmp_path, path)
+    atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(path.suffix + ".tmp")
-    tmp_path.write_text(content, encoding="utf-8")
-    os.replace(tmp_path, path)
+    atomic_write_text(path, content)
 
 
 def ingest_market_ticker(
@@ -55,6 +47,12 @@ def ingest_market_ticker(
     """拉取单家公司 10 年历史日线行情与最新快照写入 Layer 1 Raw Vault。"""
     logger = get_logger("market_ingestor")
     norm_ticker = validate_ticker(ticker)
+    range_clean = str(range_str or "").strip()
+    if range_clean not in ALLOWED_RANGES:
+        raise MarketIngestError(
+            f"不支持的行情区间 range_str={range_str!r}，允许值为: {', '.join(sorted(ALLOWED_RANGES))}"
+        )
+    range_str = range_clean
     init_workspace(config)
 
     if client is None:
@@ -137,13 +135,16 @@ def ingest_market_ticker(
             "snapshot_path": str(ticker_vault / snap_rel),
         }
     except Exception as exc:
-        finish_pipeline_run(
-            config,
-            run_id,
-            "failed",
-            records_written=0,
-            message=f"{type(exc).__name__}: {exc}",
-        )
+        try:
+            finish_pipeline_run(
+                config,
+                run_id,
+                "failed",
+                records_written=0,
+                message=f"{type(exc).__name__}: {exc}",
+            )
+        except Exception as fin_exc:
+            logger.warning("[%s] 写入 failed pipeline_run 失败: %s", norm_ticker, fin_exc)
         raise
 
 
@@ -217,54 +218,78 @@ def register_manual_transcript(
     if not src.is_file():
         raise MarketIngestError(f"电话会源文件不存在: {src}")
 
-    raw_text = src.read_text(encoding="utf-8").strip()
-    if len(raw_text) < 20:
-        raise MarketIngestError(f"电话会源文件内容过短（<20 字符），拒绝入库: {src}")
+    run_id = start_pipeline_run(config, "market_ingestor_manual", ticker=norm_ticker)
+    try:
+        try:
+            raw_text = src.read_text(encoding="utf-8-sig").strip()
+        except UnicodeDecodeError as exc:
+            raise MarketIngestError(f"电话会源文件不是有效 UTF-8 编码 ({src}): {exc}") from exc
+        if len(raw_text) < 20:
+            raise MarketIngestError(f"电话会源文件内容过短（<20 字符），拒绝入库: {src}")
 
-    ticker_vault = config.raw_vault_dir / norm_ticker
-    rel_path = f"manual/{fp}_transcript.txt"
-    target = ticker_vault / rel_path
+        ticker_vault = config.raw_vault_dir / norm_ticker
+        rel_path = f"manual/{fp}_transcript.txt"
+        target = ticker_vault / rel_path
 
-    # 若源文件还没有审计头，自动补齐元数据头，方便 AI 引文溯源
-    if not raw_text.startswith("=== MANUAL TRANSCRIPT METADATA ==="):
-        header = "\n".join(
-            [
-                "=== MANUAL TRANSCRIPT METADATA ===",
-                f"Ticker: {norm_ticker}",
-                f"FiscalPeriod: {fp}",
-                f"PeriodEndDate: {period_end_date or 'N/A'}",
-                f"CallDate: {call_date or 'N/A'}",
-                f"SourceNote: {source_note or src.name}",
-                "==================================",
-                "",
-            ]
+        # 若源文件还没有审计头，自动补齐元数据头，方便 AI 引文溯源
+        if not raw_text.startswith("=== MANUAL TRANSCRIPT METADATA ==="):
+            header = "\n".join(
+                [
+                    "=== MANUAL TRANSCRIPT METADATA ===",
+                    f"Ticker: {norm_ticker}",
+                    f"FiscalPeriod: {fp}",
+                    f"PeriodEndDate: {period_end_date or 'N/A'}",
+                    f"CallDate: {call_date or 'N/A'}",
+                    f"SourceNote: {source_note or src.name}",
+                    "==================================",
+                    "",
+                ]
+            )
+            final_text = header + raw_text + "\n"
+        else:
+            final_text = raw_text + "\n"
+
+        _atomic_write_text(target, final_text)
+        artifact_id = f"manual_transcript_{fp}"
+        record_artifact(
+            config,
+            norm_ticker,
+            {
+                "artifact_id": artifact_id,
+                "source": "manual",
+                "doc_type": "manual_transcript",
+                "fiscal_period": fp,
+                "period_end_date": period_end_date,
+                "filing_date": call_date,
+                "source_url": source_note or str(src.name),
+                "relative_path": rel_path,
+                "status": "ok",
+            },
         )
-        final_text = header + raw_text + "\n"
-    else:
-        final_text = raw_text + "\n"
-
-    _atomic_write_text(target, final_text)
-    artifact_id = f"manual_transcript_{fp}"
-    record_artifact(
-        config,
-        norm_ticker,
-        {
+        finish_pipeline_run(
+            config,
+            run_id,
+            "success",
+            records_written=1,
+            message=f"manual_transcript={fp} ({len(final_text)} chars)",
+        )
+        return {
+            "ticker": norm_ticker,
             "artifact_id": artifact_id,
-            "source": "manual",
-            "doc_type": "manual_transcript",
             "fiscal_period": fp,
-            "period_end_date": period_end_date,
-            "filing_date": call_date,
-            "source_url": source_note or str(src.name),
-            "relative_path": rel_path,
+            "target_path": str(target),
+            "char_count": len(final_text),
             "status": "ok",
-        },
-    )
-    return {
-        "ticker": norm_ticker,
-        "artifact_id": artifact_id,
-        "fiscal_period": fp,
-        "target_path": str(target),
-        "char_count": len(final_text),
-        "status": "ok",
-    }
+        }
+    except Exception as exc:
+        try:
+            finish_pipeline_run(
+                config,
+                run_id,
+                "failed",
+                records_written=0,
+                message=f"{type(exc).__name__}: {exc}",
+            )
+        except Exception:
+            pass
+        raise

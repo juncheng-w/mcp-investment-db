@@ -29,18 +29,24 @@ def _compute_roic(
     equity: float | None,
     cash: float | None,
     *,
+    revenue: float | None = None,
     annualize_factor: float = 1.0,
 ) -> float | None:
     """
     ROIC = NOPAT / Invested Capital
     - Invested Capital = Total Debt + Shareholders' Equity - Cash & ST Investments
     - Effective Tax Rate 从当期 tax/pretax 计算并钳位在 [0%, 40%]；若无法算出则按美国法定 21% 税率估算。
-    - 投入资本 <= 0 时返回 None（不做无意义除法）。
+    - 缺失 total_debt/cash 或投入资本 <= 0 或极微投入资本奇异点时返回 None（绝不静默填 0）。
     """
-    if operating_income is None or equity is None:
+    if operating_income is None or equity is None or total_debt is None or cash is None:
         return None
-    invested_capital = (total_debt or 0.0) + equity - (cash or 0.0)
+    invested_capital = total_debt + equity - cash
     if invested_capital <= 0:
+        return None
+    # 防止净现金几乎抵消净资产时的微末分母奇异点（如 CHKP FY2024 IC=0.2% 营收得出 13,609% ROIC）
+    if equity > 0 and invested_capital < 0.05 * equity and (
+        revenue is None or (revenue > 0 and invested_capital < 0.02 * revenue)
+    ):
         return None
 
     if tax_expense is not None and pretax_income is not None and pretax_income > 0:
@@ -118,6 +124,7 @@ def enrich_financial_period(row: dict[str, Any]) -> dict[str, Any]:
             debt,
             eq,
             cash,
+            revenue=rev,
             annualize_factor=ann_factor,
         )
     )
@@ -226,6 +233,9 @@ def _adjust_shares_for_splits(
         for m in set(cands):
             if abs(m - 1.0) <= 1e-4:
                 continue
+            # 若财报披露日已晚于全部未来拆股日且当期股数已连续（无需复权），禁止因并购增发巧合导致二次乘除
+            if fdate and all(sd <= fdate for sd, _ in future_splits) and abs(math.log(sh / prev_adj)) < math.log(1.35):
+                continue
             err = abs(math.log((sh * m) / prev_adj))
             if err < best_err and err < math.log(1.45):
                 best_err = err
@@ -293,9 +303,7 @@ def compute_valuation_snapshot(
 
     def ttm_val(field: str) -> float | None:
         if use_quarterly_ttm:
-            q_sum = _sum_ttm(last_4q, field)
-            if q_sum is not None:
-                return q_sum
+            return _sum_ttm(last_4q, field)
         return latest_annual.get(field) if latest_annual else None
 
     rev_ttm = ttm_val("revenue")
@@ -316,12 +324,14 @@ def compute_valuation_snapshot(
         shares_latest = adj_annual_shares.get(latest_bs["period_end_date"])
     else:
         shares_latest = None
+    if shares_latest is None and latest_annual is not None:
+        shares_latest = adj_annual_shares.get(latest_annual["period_end_date"])
     if shares_latest is None:
         shares_latest = _pick_shares(latest_bs) or _pick_shares(latest_annual)
 
     market_cap = (
         price * shares_latest
-        if (price is not None and shares_latest is not None and shares_latest > 0)
+        if (price is not None and price > 0 and shares_latest is not None and shares_latest > 0)
         else None
     )
     net_debt_latest = latest_bs.get("net_debt") if latest_bs else None
@@ -341,24 +351,28 @@ def compute_valuation_snapshot(
     fcf_yield_ex_sbc = _round_opt(_safe_div(fcf_ex_sbc_ttm, market_cap), 6)
 
     # 过去 12 个月净股本缩减率（正值=净回购缩股，负值=净增发/SBC 稀释）
-    # 优先对比最新单季与去年同期单季（真 TTM YoY），无季报时（如外企 20-F）回退最近两份年报
+    # 优先对比最新单季与去年同期单季（真 TTM YoY，且季报不落后于最新年报），无季报时回退最近两份年报
     net_buyback_yield: float | None = None
-    if sorted_quarterly:
+    if sorted_quarterly and (
+        latest_annual is None
+        or sorted_quarterly[-1]["period_end_date"] >= latest_annual["period_end_date"]
+    ):
         q_curr = sorted_quarterly[-1]
         s_curr_q = adj_quarterly_shares.get(q_curr["period_end_date"])
         if s_curr_q is not None and s_curr_q > 0:
+            curr_d = date.fromisoformat(q_curr["period_end_date"])
             q_prev = next(
                 (
                     q
                     for q in reversed(sorted_quarterly[:-1])
                     if q.get("fiscal_period") == q_curr.get("fiscal_period")
                     and q.get("fiscal_year") == (q_curr.get("fiscal_year") or 0) - 1
+                    and 330 <= (curr_d - date.fromisoformat(q["period_end_date"])).days <= 400
                     and adj_quarterly_shares.get(q["period_end_date"])
                 ),
                 None,
             )
             if q_prev is None:
-                curr_d = date.fromisoformat(q_curr["period_end_date"])
                 best_gap = 999
                 for q in sorted_quarterly[:-1]:
                     if not adj_quarterly_shares.get(q["period_end_date"]):
@@ -381,12 +395,13 @@ def compute_valuation_snapshot(
     # 过去 365 天真实现金股息率
     dividend_yield: float | None = None
     if price is not None and price > 0 and snapshot_date:
-        snap_d = date.fromisoformat(snapshot_date)
+        snap_date_only = str(snapshot_date)[:10]
+        snap_d = date.fromisoformat(snap_date_only)
         cutoff = (snap_d - timedelta(days=365)).isoformat()
         div_ttm = sum(
             float(d["amount"])
             for d in (market_history.get("dividends") or [])
-            if d.get("date") and d.get("amount") is not None and cutoff < d["date"] <= snapshot_date
+            if d.get("date") and d.get("amount") is not None and cutoff < d["date"] <= snap_date_only
         )
         dividend_yield = round(div_ttm / price, 6)
 
@@ -400,7 +415,7 @@ def compute_valuation_snapshot(
     for ann in sorted_annual:
         p_hist = _find_closest_price(bars_by_date, ann["period_end_date"])
         sh_hist = adj_annual_shares.get(ann["period_end_date"])
-        if p_hist is None or sh_hist is None or sh_hist <= 0:
+        if p_hist is None or p_hist <= 0 or sh_hist is None or sh_hist <= 0:
             continue
         mcap_h = p_hist * sh_hist
         nd_h = ann.get("net_debt")

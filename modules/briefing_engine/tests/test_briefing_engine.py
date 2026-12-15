@@ -885,6 +885,129 @@ class BriefingEngineTestCase(unittest.TestCase):
         self.assertEqual(len(created_clients), 1)
         self.assertEqual(created_clients[0].get("timeout_sec"), 240.0)
 
+    def test_period_alignment_ttm_guards_owner_note_isolation_catalysts_and_mandate_nan(self) -> None:
+        from datetime import date, timedelta
+        from modules.briefing_engine.briefing import (
+            _validate_reasoner_payload,
+            sync_obsidian_views,
+        )
+        from modules.briefing_engine.confidence import (
+            build_confidence_audit,
+            compute_period_alignment,
+            estimate_upcoming_catalysts,
+            gather_ticker_dossier_inputs,
+        )
+        from modules.briefing_engine.mandate import MandateValidationError
+
+        # 1. include_owner_notes=False must not read 04_owner_notes/MU.md
+        (self.config.owner_notes_dir / "MU.md").write_text("SECRET_OWNER_NOTE", encoding="utf-8")
+        blind_bundle = gather_ticker_dossier_inputs(self.config, "MU", include_owner_notes=False)
+        self.assertIsNone(blind_bundle["owner_note"])
+        full_bundle = gather_ticker_dossier_inputs(self.config, "MU", include_owner_notes=True)
+        self.assertEqual(full_bundle["owner_note"], "SECRET_OWNER_NOTE")
+
+        # 2. Non-contiguous 4Q disables quarter TTM; missing debt/cash disables TTM ROIC
+        non_contig_bundle = {
+            "annuals": [{"fiscal_year": 2025, "period_end_date": "2025-12-31", "revenue": 100.0, "roic": 0.25, "source": "sec_edgar+10k_fallback"}],
+            "quarterlies": [
+                {"fiscal_year": 2026, "fiscal_period": "Q3", "period_end_date": "2026-09-30", "revenue": 30.0},
+                {"fiscal_year": 2026, "fiscal_period": "Q2", "period_end_date": "2026-06-30", "revenue": 30.0},
+                {"fiscal_year": 2025, "fiscal_period": "Q4", "period_end_date": "2025-12-31", "revenue": 25.0},
+                {"fiscal_year": 2025, "fiscal_period": "Q3", "period_end_date": "2025-09-30", "revenue": 25.0},
+            ],
+        }
+        pa_nc = compute_period_alignment(non_contig_bundle)
+        self.assertFalse(pa_nc["ttm_uses_newer_quarters"])
+        self.assertTrue(pa_nc["uses_10k_share_fallback"])
+
+        contig_missing_debt = {
+            "annuals": [{"fiscal_year": 2025, "period_end_date": "2025-12-31", "revenue": 100.0, "roic": 0.25}],
+            "quarterlies": [
+                {"fiscal_year": 2026, "fiscal_period": "Q2", "period_end_date": "2026-06-30", "operating_income": 12.0, "shareholders_equity": 100e6, "total_debt": None, "cash_and_st_inv": 20e6},
+                {"fiscal_year": 2026, "fiscal_period": "Q1", "period_end_date": "2026-03-31", "operating_income": 12.0},
+                {"fiscal_year": 2025, "fiscal_period": "Q4", "period_end_date": "2025-12-31", "operating_income": 12.0},
+                {"fiscal_year": 2025, "fiscal_period": "Q3", "period_end_date": "2025-09-30", "operating_income": 12.0},
+            ],
+        }
+        pa_c = compute_period_alignment(contig_missing_debt)
+        self.assertTrue(pa_c["ttm_uses_newer_quarters"])
+        self.assertIsNone(pa_c["ttm_roic"])
+        self.assertIsNone(pa_c["ttm_revenue"])
+
+        # 3. estimate_upcoming_catalysts with window_days=90 (age ~ 290 days) & post-period F-3/Item 2.03
+        today = date(2026, 6, 1)
+        last_yr = (today + timedelta(days=75) - timedelta(days=365)).isoformat()
+        cat_bundle = {
+            "ticker": "MU",
+            "annuals": [{"period_end_date": "2025-12-31"}],
+            "quarterlies": [],
+            "manifest": {"artifacts": []},
+            "valuation_snapshot": {},
+            "company": {},
+            "submissions": {
+                "filings": {
+                    "recent": {
+                        "form": ["10-Q", "F-3", "8-K"],
+                        "filingDate": [last_yr, "2026-02-01", "2026-03-01"],
+                        "items": ["", "", "2.03"],
+                        "primaryDocument": ["q.htm", "f3.htm", "8k.htm"],
+                    }
+                }
+            },
+        }
+        cats = estimate_upcoming_catalysts(cat_bundle, as_of_date=today, window_days=90)
+        self.assertEqual(len(cats), 1)
+        self.assertEqual(cats[0]["days_until"], 75)
+        conf = build_confidence_audit(cat_bundle, as_of_date=today)
+        self.assertEqual({e["form"] for e in conf["post_period_capital_events"]}, {"F-3", "8-K"})
+
+        # 4. evaluate_hard_exclusions prefers ttm_net_debt_to_ebitda and flags missing metric
+        ex_res = evaluate_hard_exclusions(
+            {
+                "valuation_snapshot": {"market_cap": 20e9},
+                "annuals": [{"net_debt_to_ebitda": 1.0}],
+                "period_alignment": {"ttm_net_debt_to_ebitda": 4.2},
+            },
+            {"max_net_debt_to_ebitda": 3.0, "max_sbc_to_revenue": 0.1},
+        )
+        self.assertFalse(ex_res["passed"])
+        self.assertTrue(any("4.20x" in f for f in ex_res["flags"]))
+        self.assertTrue(any("SBC/营收 缺失" in f for f in ex_res["flags"]))
+
+        # 5. validate_mandate rejects NaN & _validate_reasoner_payload checks field types
+        with self.assertRaises(MandateValidationError):
+            validate_mandate(
+                {
+                    "mandate_id": "nan_test",
+                    "domain": "Tech",
+                    "tickers": ["MU"],
+                    "holding_horizon": "medium",
+                    "cycle_thesis": "Valid thesis",
+                    "hard_exclusions": {"min_market_cap_usd": float("nan")},
+                }
+            )
+        payload_errs = _validate_reasoner_payload(
+            {
+                "executive_summary": "Summary",
+                "horizon_consistency_check": "bad_not_list",
+                "words_vs_numbers_audit": [{}],
+                "cross_company_synthesis": [{}],
+                "evidence_links": [{}],
+                "per_ticker_briefs": [{"ticker": "MU", "zone_a_hard_facts": ""}],
+            },
+            ["MU"],
+        )
+        self.assertTrue(any("horizon_consistency_check" in e for e in payload_errs))
+        self.assertTrue(any("zone_a_hard_facts" in e for e in payload_errs))
+
+        # 6. sync_obsidian_views skips corrupt briefing_data.json gracefully
+        bad_run = self.config.runs_dir / "20261215_000000_briefing_corrupt"
+        bad_run.mkdir(parents=True, exist_ok=True)
+        (bad_run / "briefing_data.json").write_text("{corrupt", encoding="utf-8")
+        (bad_run / "briefing_report.md").write_text("# broken", encoding="utf-8")
+        sync_res = sync_obsidian_views(self.config)
+        self.assertEqual(sync_res["status"], "success")
+
 
 if __name__ == "__main__":
     unittest.main()

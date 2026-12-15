@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -36,7 +36,7 @@ def _parse_dotenv(dotenv_path: Path) -> dict[str, str]:
         if not line or line.startswith("#"):
             continue
         if "=" not in line:
-            raise ConfigError(f".env 第 {line_no} 行格式无效（缺少 '='）: {raw_line}")
+            raise ConfigError(f".env 第 {line_no} 行格式无效（缺少 '='）")
         key, val = line.split("=", 1)
         key = key.strip()
         val = val.strip()
@@ -79,7 +79,7 @@ class LlmEndpoint:
     tier: str
     provider: str
     model: str
-    api_key: str
+    api_key: str = field(repr=False)
     base_url: str
 
 
@@ -99,15 +99,15 @@ class AppConfig:
     mandates_dir: Path
     runs_dir: Path
 
-    fmp_api_key: str | None
+    fmp_api_key: str | None = field(repr=False)
     sec_user_agent: str | None
 
     # 多提供商密钥与地址
-    deepseek_api_key: str | None
+    deepseek_api_key: str | None = field(repr=False)
     deepseek_base_url: str | None
-    google_api_key: str | None
+    google_api_key: str | None = field(repr=False)
     google_base_url: str | None
-    llm_api_key: str | None
+    llm_api_key: str | None = field(repr=False)
     llm_base_url: str | None
 
     # 运行时 3 级基础模型路由（支持 '<provider>:<model>' 或纯 '<model>'）
@@ -357,3 +357,6 @@ def load_config(
         llm_model_repair=model_repair,
         llm_model_auditor=model_auditor,
     )
+
+
+parse_dotenv = _parse_dotenv

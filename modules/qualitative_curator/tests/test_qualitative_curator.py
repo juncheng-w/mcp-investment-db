@@ -585,6 +585,270 @@ class QualitativeCuratorTestCase(unittest.TestCase):
         self.assertEqual(res["status"], "success")
         self.assertEqual(fake.calls, ["triage", "extractor", "auditor"])
 
+    def test_40f_ex99_selected_and_8k_cover_deprioritized(self) -> None:
+        from modules.core_store import load_manifest, upsert_company
+        from modules.qualitative_curator.slicer import build_source_packet
+
+        conn = get_db_connection(self.config)
+        try:
+            upsert_company(conn, self.config, ticker="FNV", company_name="Franco-Nevada", archetype="real_asset_royalty")
+            conn.commit()
+        finally:
+            conn.close()
+        files = [
+            ("sec_40f_cover", "sec_10k", "2025-12-31", "2026-03-19", "sec/40-F/2026-03-19_0001558370-26-001234.txt",
+             "Form 40-F cover wrapper text for foreign private issuer."),
+            ("sec_40f_ex99_1", "sec_10k", "2025-12-31", "2026-03-19", "sec/40-F/2026-03-19_0001558370-26-001234_ex99_1.txt",
+             "=== SEC FILING METADATA ===\nTicker: FNV\n===========================\n"
+             "Annual Information Form\nRoyalty portfolio details across gold mines."),
+            ("sec_8k_cover", "sec_8k", "2026-05-01", "2026-05-01", "sec/8-K/2026-05-01_0001558370-26-005678.txt",
+             "Item 2.02 Results of Operations and Financial Condition. Exhibit 99.1 furnished."),
+            ("sec_8k_ex99_1", "sec_8k", "2026-05-01", "2026-05-01", "sec/8-K/2026-05-01_0001558370-26-005678_ex99_1.txt",
+             "Earnings release headline: quarterly revenue beat consensus expectations."),
+        ]
+        for aid, dtype, pend, fdate, rel, body in files:
+            p = self.config.raw_vault_dir / "FNV" / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(body, encoding="utf-8")
+            record_artifact(
+                self.config,
+                "FNV",
+                {
+                    "artifact_id": aid,
+                    "source": "sec_edgar",
+                    "doc_type": dtype,
+                    "period_end_date": pend,
+                    "filing_date": fdate,
+                    "relative_path": rel,
+                    "status": "ok",
+                },
+            )
+
+        manifest = load_manifest(self.config, "FNV")
+        packet = build_source_packet(self.config.raw_vault_dir / "FNV", manifest)
+        docs = [d["source_doc"] for d in packet]
+        self.assertIn("sec/40-F/2026-03-19_0001558370-26-001234_ex99_1.txt", docs)
+        self.assertNotIn("sec/40-F/2026-03-19_0001558370-26-001234.txt", docs)
+        self.assertIn("sec/8-K/2026-05-01_0001558370-26-005678_ex99_1.txt", docs)
+        self.assertNotIn("sec/8-K/2026-05-01_0001558370-26-005678.txt", docs)
+
+    def test_gate_non_dict_entries_and_timeline_overwrite_and_unwrapped_red_team_repair(self) -> None:
+        from modules.core_store import load_manifest
+        from modules.qualitative_curator.gate import (
+            merge_append_only_knowledge,
+            validate_knowledge_schema,
+            verify_citations_against_vault,
+        )
+
+        malformed = {
+            "schema_version": "1.0.0",
+            "ticker": "MU",
+            "archetype": "cyclical",
+            "updated_at": "2026-12-11T00:00:00Z",
+            "profile": {
+                "business_model": "DRAM",
+                "revenue_drivers": ["HBM"],
+                "moat_sources": ["Yield"],
+                "moat_erosion_signs": [],
+                "capital_allocation_incentives": "FCF",
+                "citations": ["bad_not_dict"],
+            },
+            "cycle_timeline": ["not_a_dict"],
+            "promise_tracker": ["not_a_dict"],
+            "red_team": "not_a_dict",
+        }
+        schema_errs = validate_knowledge_schema(
+            malformed,
+            expected_ticker="MU",
+            expected_archetype="cyclical",
+        )
+        self.assertTrue(schema_errs)
+        cit_errs, verified_cnt = verify_citations_against_vault(
+            malformed, self.config.raw_vault_dir / "MU", load_manifest(self.config, "MU")
+        )
+        self.assertEqual(cit_errs, [])
+        self.assertEqual(verified_cnt, 0)
+
+        existing = _make_valid_knowledge("MU", "cyclical", self.doc_rel, "FY2025Q4", "2025-09-01", self.real_quote)
+        incoming = _make_valid_knowledge("MU", "cyclical", self.doc_rel, "FY2026Q4", "2026-09-03", self.real_quote)
+        incoming["promise_tracker"] = []
+        merged = merge_append_only_knowledge(existing, incoming, force_overwrite_timeline=True)
+        self.assertEqual(len(merged["promise_tracker"]), 1)
+        self.assertEqual(merged["promise_tracker"][0]["made_in_period"], "FY2025")
+
+        # 测试 Repair 返回未包裹 "red_team" 键时 curator.py 能自动规范化并过门
+        facts_payload = _make_facts_payload(
+            "MU", "cyclical", self.doc_rel, "FY2026Q4", "2026-09-03", self.real_quote
+        )
+        bad_rt = _make_red_team_payload(self.doc_rel, "FY2026Q4", "Fabricated quote not in filing.")
+        unwrapped_good_rt = _make_red_team_payload(self.doc_rel, "FY2026Q4", self.real_quote)["red_team"]
+        fake = _FakeLlmClient(self.config, [facts_payload, bad_rt, unwrapped_good_rt])
+        res = curate_ticker(self.config, "MU", llm_client=fake, force_overwrite_timeline=True)
+        self.assertEqual(res["status"], "success")
+        self.assertTrue(res["repair_attempted"])
+
+    def test_curator_blind_excludes_notes_summary_and_triggers_prepayment_fcf(self) -> None:
+        secret_note = "OWNER_SECRET_CONVICTION_NOTE_DO_NOT_LEAK"
+        conn = get_db_connection(self.config)
+        try:
+            conn.execute(
+                "UPDATE companies SET notes_summary = ? WHERE ticker = 'MU'",
+                (secret_note,),
+            )
+            conn.execute(
+                """
+                INSERT INTO financial_periods (
+                    ticker, period_type, fiscal_year, fiscal_period, period_end_date, source,
+                    revenue, net_income, ocf, capex, depreciation_amortization,
+                    fcf_standard, total_debt, cash_and_st_inv, roic, capex_to_dep, net_debt_to_ebitda,
+                    updated_at
+                ) VALUES (
+                    'MU', 'annual', 2026, 'FY', '2026-09-03', 'sec_edgar',
+                    1000.0, 100.0, 400.0, 150.0, 50.0, 250.0, 500.0, 100.0, 20.0, 3.0, 1.2,
+                    '2026-10-09T00:00:00Z'
+                )
+                """
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        facts_payload = _make_facts_payload(
+            "MU", "cyclical", self.doc_rel, "FY2026Q4", "2026-09-03", self.real_quote
+        )
+        rt_payload = _make_red_team_payload(self.doc_rel, "FY2026Q4", self.real_quote)
+        fake = _FakeLlmClient(self.config, [facts_payload, rt_payload])
+        res = curate_ticker(self.config, "MU", llm_client=fake, force_overwrite_timeline=True)
+        self.assertEqual(res["status"], "success")
+        combined_prompts = "\n".join(fake.prompts + fake.system_prompts)
+        self.assertNotIn(secret_note, combined_prompts)
+        self.assertIn("prepayment_fcf", combined_prompts)
+
+    def test_llm_client_records_billed_usage_on_length_and_retries_sse_eof(self) -> None:
+        from modules.core_store.config import AppConfig, LlmEndpoint
+        from modules.qualitative_curator import LlmClientError, observe_llm_responses
+
+        import io
+
+        class _FakeHttpResp:
+            def __init__(self, body: bytes, content_type: str = "application/json") -> None:
+                self._buf = io.BytesIO(body)
+                self.headers = {"Content-Type": content_type}
+
+            def read(self) -> bytes:
+                return self._buf.read()
+
+            def readline(self) -> bytes:
+                return self._buf.readline()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        ep = LlmEndpoint(tier="extractor", provider="deepseek", model="deepseek-flash", api_key="k", base_url="https://example.com/v1")
+        client = LlmClient(self.config, max_retries=0)
+
+        truncated_body = json.dumps(
+            {
+                "choices": [{"finish_reason": "length", "message": {"content": "{\"partial\":"}}],
+                "usage": {"prompt_tokens": 222, "completion_tokens": 88},
+            }
+        ).encode("utf-8")
+
+        observed: list[LlmResponse] = []
+        with mock.patch.object(AppConfig, "resolve_llm_tier", return_value=ep), mock.patch(
+            "modules.qualitative_curator.llm_client.urlopen_with_proxy_fallback",
+            return_value=_FakeHttpResp(truncated_body),
+        ):
+            with observe_llm_responses(observed.append):
+                with self.assertRaises(LlmClientError):
+                    client.chat("extractor", "sys", "usr", stream=False)
+        self.assertEqual(len(observed), 1)
+        self.assertEqual(observed[0].prompt_tokens, 222)
+        self.assertEqual(observed[0].completion_tokens, 88)
+
+        # SSE premature EOF (no [DONE], no finish_reason) retries and succeeds on 2nd try
+        retry_client = LlmClient(self.config, max_retries=1)
+        sse_eof = (
+            b'data: {"choices":[{"delta":{"content":"{\\"ok\\": "}}]}\n\n'
+        )
+        sse_ok = (
+            b'data: {"choices":[{"delta":{"content":"{\\"ok\\": true}"},"finish_reason":"stop"}],'
+            b'"usage":{"prompt_tokens":10,"completion_tokens":5}}\n\n'
+            b"data: [DONE]\n\n"
+        )
+        with mock.patch.object(AppConfig, "resolve_llm_tier", return_value=ep), mock.patch(
+            "modules.qualitative_curator.llm_client.urlopen_with_proxy_fallback",
+            side_effect=[
+                _FakeHttpResp(sse_eof, "text/event-stream"),
+                _FakeHttpResp(sse_ok, "text/event-stream"),
+            ],
+        ), mock.patch("modules.qualitative_curator.llm_client.time.sleep"):
+            resp = retry_client.chat("extractor", "sys", "usr", stream=True)
+        self.assertEqual(json.loads(resp.content), {"ok": True})
+        self.assertEqual(resp.prompt_tokens, 10)
+
+    def test_pricing_slot_priced_requires_all_entries_priced(self) -> None:
+        from modules.core_store.logging_utils import utc_now_iso
+        from modules.qualitative_curator.pricing import (
+            _to_cst_date_str,
+            ledger_file_path,
+            summarize_cost_ledger,
+        )
+
+        state_dir = self.config.data_dir / "_mcp_state"
+        lpath = ledger_file_path(state_dir)
+        lpath.parent.mkdir(parents=True, exist_ok=True)
+        now_iso = utc_now_iso()
+        c_date, c_month = _to_cst_date_str(now_iso)
+        rows = [
+            {
+                "recorded_at": now_iso,
+                "cst_date": c_date,
+                "cst_month": c_month,
+                "calls": 1,
+                "prompt_tokens": 100,
+                "cached_tokens": 0,
+                "completion_tokens": 50,
+                "total_cost_cny_est": 0.01,
+                "by_model": {
+                    "custom:model-x": {
+                        "calls": 1,
+                        "prompt_tokens": 100,
+                        "cached_tokens": 0,
+                        "completion_tokens": 50,
+                        "cost_usd": 0.001,
+                        "cost_cny": 0.01,
+                        "priced": True,
+                    }
+                },
+            },
+            {
+                "recorded_at": now_iso,
+                "cst_date": c_date,
+                "cst_month": c_month,
+                "calls": 1,
+                "prompt_tokens": 100,
+                "cached_tokens": 0,
+                "completion_tokens": 50,
+                "total_cost_cny_est": 0.0,
+                "by_model": {
+                    "custom:model-x": {
+                        "calls": 1,
+                        "prompt_tokens": 100,
+                        "cached_tokens": 0,
+                        "completion_tokens": 50,
+                        "priced": False,
+                    }
+                },
+            },
+        ]
+        lpath.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+        summary = summarize_cost_ledger(state_dir)
+        self.assertFalse(summary["by_model_this_month"]["custom:model-x"]["priced"])
+
 
 if __name__ == "__main__":
     unittest.main()

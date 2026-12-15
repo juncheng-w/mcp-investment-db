@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger("metrics_engine")
 
 _CODE_LABELS: dict[str, str] = {
     "P": "P-Purchase",
@@ -16,7 +19,11 @@ _CODE_LABELS: dict[str, str] = {
     "D": "D-DispositionToIssuer",
     "C": "C-Conversion",
     "J": "J-Other",
+    "V": "V-Voluntary",
+    "W": "W-Inheritance",
+    "I": "I-Discretionary",
 }
+_DIRECTION_CODES = frozenset({"G", "J", "C", "A", "D", "M", "F", "W"})
 
 
 def _text(parent: ET.Element | None, path: str) -> str | None:
@@ -59,7 +66,8 @@ def parse_form4_xml(
     """解析单份 Form 4 XML 中的全部非衍生品普通股交易。"""
     try:
         tree = ET.parse(xml_path)
-    except ET.ParseError:
+    except ET.ParseError as exc:
+        logger.warning("[%s] Form 4 XML 解析失败 (%s): %s", ticker, xml_path.name, exc)
         return []
 
     root = tree.getroot()
@@ -89,7 +97,10 @@ def parse_form4_xml(
     for idx, tx in enumerate(tx_nodes, start=1):
         tx_date = _text(tx, "./transactionDate/value")
         code = (_text(tx, "./transactionCoding/transactionCode") or "").upper()
+        ad_code = (_text(tx, "./transactionAmounts/transactionAcquiredDisposedCode/value") or "").upper()
         tx_type = _CODE_LABELS.get(code, code or None)
+        if tx_type and code in _DIRECTION_CODES and ad_code in ("A", "D"):
+            tx_type = f"{tx_type} ({ad_code})"
         shares = _to_float(_text(tx, "./transactionAmounts/transactionShares/value"))
         price = _to_float(_text(tx, "./transactionAmounts/transactionPricePerShare/value"))
         total_value = (

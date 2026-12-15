@@ -6,7 +6,7 @@
   "required": ["schema_version", "ticker", "updated_at", "artifacts"],
   "properties": {
     "schema_version": { "type": "string", "const": "1.0.0" },
-    "ticker": { "type": "string", "pattern": "^[A-Z0-9.-]+$" },
+    "ticker": { "type": "string", "pattern": "^[A-Z0-9](?:[A-Z0-9.-]{0,18}[A-Z0-9])?$" },
     "cik": { "type": ["string", "null"] },
     "updated_at": { "type": "string", "format": "date-time" },
     "artifacts": {
@@ -45,7 +45,8 @@
               "market_quote_history",
               "market_snapshot",
               "manual_transcript"
-            ]
+            ],
+            "description": "注：外企 20-F/40-F（含 EX-99.1~99.3）归类于 sec_10k；6-K（含 EX-99.1~99.3）与 8-K EX-99.1 归类于 sec_8k；6-K 内联 XBRL XML 归类于 sec_company_facts"
           },
           "fiscal_period": { "type": ["string", "null"], "description": "如 FY2026Q2 / FY2026 / null" },
           "period_end_date": { "type": ["string", "null"], "description": "YYYY-MM-DD 或 null" },
@@ -53,7 +54,7 @@
           "source_url": { "type": ["string", "null"] },
           "relative_path": { "type": "string", "description": "相对于 data/01_raw_vault/<TICKER>/ 的路径" },
           "fetched_at": { "type": "string", "format": "date-time" },
-          "sha256": { "type": "string" },
+          "sha256": { "type": ["string", "null"] },
           "status": { "type": "string", "enum": ["ok", "empty", "error"] },
           "error_message": { "type": ["string", "null"] }
         }

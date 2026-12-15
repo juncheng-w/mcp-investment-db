@@ -6,12 +6,12 @@
   "required": ["schema_version", "mandate_id", "domain", "tickers", "holding_horizon", "cycle_thesis"],
   "properties": {
     "schema_version": { "type": "string", "const": "1.0.0" },
-    "mandate_id": { "type": "string", "description": "如 2026_memory_cycle_01" },
+    "mandate_id": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$", "description": "如 2026_memory_cycle_01" },
     "domain": { "type": "string", "description": "投资领域/赛道名称" },
     "tickers": {
       "type": "array",
       "minItems": 1,
-      "items": { "type": "string", "pattern": "^[A-Z0-9.-]+$" }
+      "items": { "type": "string", "pattern": "^[A-Z0-9](?:[A-Z0-9.-]{0,18}[A-Z0-9])?$" }
     },
     "holding_horizon": {
       "type": "string",

@@ -8,7 +8,7 @@
   4. **ADR-009 双链证据网**：仅接受精确匹配确定性 Anchor ID 的双向边（`supports` / `contradicts` / `depends_on` / `falsifies`），持久化至 `data/03_curated_kb/evidence_links.json` 并生成 Obsidian 兼容的 `evidence_links_readable.md`，支持一键反查 Backlinks；
   5. 所有运行产物按时间戳隔离写入 `runs/<YYYYMMDD_HHMMSS>_briefing_<mandate_id>/`。
 - **不负责**：给出任何买卖推荐、仓位建议或目标价；不修改 Layer 1/2 原始与硬指标数据。
-- **外部依赖**：无（100% Python 3.14 标准库）。
+- **外部依赖**：无（100% Python 3.12+ 标准库）。
 
 ## 2. 一键运行命令（在项目根目录执行）
 

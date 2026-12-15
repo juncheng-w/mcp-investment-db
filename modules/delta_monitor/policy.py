@@ -9,6 +9,7 @@ from typing import Any
 
 from modules.core_store import AppConfig, get_db_connection, validate_ticker
 from modules.core_store.logging_utils import utc_now_iso
+from modules.core_store.manifest import atomic_write_text, file_lock
 
 ALLOWED_TRACKING_TIERS = frozenset({"core", "strike_zone", "watchlist", "excluded"})
 
@@ -54,10 +55,7 @@ def policy_path_for(config: AppConfig) -> Path:
 
 
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
 
 
 def _normalize_entry(raw: dict[str, Any] | None) -> dict[str, Any]:
@@ -116,7 +114,7 @@ def load_tracking_policy(config: AppConfig) -> dict[str, Any]:
     }
 
 
-def save_tracking_policy(config: AppConfig, policy_doc: dict[str, Any]) -> Path:
+def _save_tracking_policy_unlocked(config: AppConfig, policy_doc: dict[str, Any]) -> Path:
     path = policy_path_for(config)
     out = {
         "schema_version": "1.0.0",
@@ -129,6 +127,11 @@ def save_tracking_policy(config: AppConfig, policy_doc: dict[str, Any]) -> Path:
     }
     _atomic_write_json(path, out)
     return path
+
+
+def save_tracking_policy(config: AppConfig, policy_doc: dict[str, Any]) -> Path:
+    with file_lock(config.curated_kb_dir / ".tracking_policy.lock"):
+        return _save_tracking_policy_unlocked(config, policy_doc)
 
 
 def get_ticker_policy(policy_doc: dict[str, Any], ticker: str) -> dict[str, Any]:
@@ -153,45 +156,46 @@ def set_ticker_policy(
 ) -> dict[str, Any]:
     """更新单家标的的动态跟踪策略并原子落盘。"""
     norm_t = validate_ticker(ticker)
-    doc = load_tracking_policy(config)
-    curr = get_ticker_policy(doc, norm_t)
+    with file_lock(config.curated_kb_dir / ".tracking_policy.lock"):
+        doc = load_tracking_policy(config)
+        curr = get_ticker_policy(doc, norm_t)
 
-    if tier is not None:
-        t_low = tier.strip().lower()
-        if t_low not in ALLOWED_TRACKING_TIERS:
-            raise TrackingPolicyError(
-                f"未知跟踪级别 {tier!r}（仅支持 core / strike_zone / watchlist / excluded）"
-            )
-        curr["tier"] = t_low
-        # 若调用方未显式指定 auto_escalate / rss_enabled，切换级别时自动同步该级别的默认门控
-        if auto_escalate is None:
-            curr["auto_escalate"] = bool(_DEFAULT_ENTRY_BY_TIER[t_low]["auto_escalate"])
-        if rss_enabled is None:
-            curr["rss_enabled"] = bool(_DEFAULT_ENTRY_BY_TIER[t_low]["rss_enabled"])
-        if t_low == "excluded" and strike_zone_val_pctile is None:
+        if tier is not None:
+            t_low = tier.strip().lower()
+            if t_low not in ALLOWED_TRACKING_TIERS:
+                raise TrackingPolicyError(
+                    f"未知跟踪级别 {tier!r}（仅支持 core / strike_zone / watchlist / excluded）"
+                )
+            curr["tier"] = t_low
+            # 若调用方未显式指定 auto_escalate / rss_enabled，切换级别时自动同步该级别的默认门控
+            if auto_escalate is None:
+                curr["auto_escalate"] = bool(_DEFAULT_ENTRY_BY_TIER[t_low]["auto_escalate"])
+            if rss_enabled is None:
+                curr["rss_enabled"] = bool(_DEFAULT_ENTRY_BY_TIER[t_low]["rss_enabled"])
+            if t_low != "strike_zone" and strike_zone_val_pctile is None:
+                curr["strike_zone_val_pctile"] = None
+            elif (
+                t_low == "strike_zone"
+                and curr.get("strike_zone_val_pctile") is None
+                and strike_zone_val_pctile is None
+                and not clear_strike_zone_pctile
+            ):
+                curr["strike_zone_val_pctile"] = _DEFAULT_ENTRY_BY_TIER["strike_zone"]["strike_zone_val_pctile"]
+
+        if auto_escalate is not None:
+            curr["auto_escalate"] = bool(auto_escalate)
+        if rss_enabled is not None:
+            curr["rss_enabled"] = bool(rss_enabled)
+        if clear_strike_zone_pctile:
             curr["strike_zone_val_pctile"] = None
-        elif (
-            t_low == "strike_zone"
-            and curr.get("strike_zone_val_pctile") is None
-            and strike_zone_val_pctile is None
-            and not clear_strike_zone_pctile
-        ):
-            curr["strike_zone_val_pctile"] = _DEFAULT_ENTRY_BY_TIER["strike_zone"]["strike_zone_val_pctile"]
+        elif strike_zone_val_pctile is not None:
+            curr["strike_zone_val_pctile"] = strike_zone_val_pctile
+        if notes is not None:
+            curr["notes"] = notes.strip()
 
-    if auto_escalate is not None:
-        curr["auto_escalate"] = bool(auto_escalate)
-    if rss_enabled is not None:
-        curr["rss_enabled"] = bool(rss_enabled)
-    if clear_strike_zone_pctile:
-        curr["strike_zone_val_pctile"] = None
-    elif strike_zone_val_pctile is not None:
-        curr["strike_zone_val_pctile"] = strike_zone_val_pctile
-    if notes is not None:
-        curr["notes"] = notes.strip()
-
-    normalized = _normalize_entry(curr)
-    doc["tickers"][norm_t] = normalized
-    path = save_tracking_policy(config, doc)
+        normalized = _normalize_entry(curr)
+        doc["tickers"][norm_t] = normalized
+        path = _save_tracking_policy_unlocked(config, doc)
     return {
         "ticker": norm_t,
         "policy": normalized,
@@ -201,20 +205,21 @@ def set_ticker_policy(
 
 def sync_policy_with_db_companies(config: AppConfig) -> dict[str, Any]:
     """确保 Metrics DB 中所有已建档标的都在 tracking_policy.json 中登记（默认 watchlist，不覆盖已有设置）。"""
-    doc = load_tracking_policy(config)
     added: list[str] = []
-    if config.metrics_db_path.is_file():
-        conn = get_db_connection(config)
-        try:
-            rows = conn.execute("SELECT ticker FROM companies ORDER BY ticker").fetchall()
-        finally:
-            conn.close()
-        for r in rows:
-            t = validate_ticker(str(r["ticker"]))
-            if t not in doc["tickers"]:
-                doc["tickers"][t] = dict(_DEFAULT_ENTRY_BY_TIER["watchlist"])
-                added.append(t)
-    path = save_tracking_policy(config, doc)
+    with file_lock(config.curated_kb_dir / ".tracking_policy.lock"):
+        doc = load_tracking_policy(config)
+        if config.metrics_db_path.is_file():
+            conn = get_db_connection(config)
+            try:
+                rows = conn.execute("SELECT ticker FROM companies ORDER BY ticker").fetchall()
+            finally:
+                conn.close()
+            for r in rows:
+                t = validate_ticker(str(r["ticker"]))
+                if t not in doc["tickers"]:
+                    doc["tickers"][t] = dict(_DEFAULT_ENTRY_BY_TIER["watchlist"])
+                    added.append(t)
+        path = _save_tracking_policy_unlocked(config, doc)
     return {
         "policy_path": str(path),
         "added_tickers": added,

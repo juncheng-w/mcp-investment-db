@@ -5,18 +5,21 @@
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
 import re
+import tempfile
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from .config import AppConfig
 from .logging_utils import utc_now_iso
 
 MANIFEST_SCHEMA_VERSION = "1.0.0"
-TICKER_RE = re.compile(r"^[A-Z0-9.-]+$")
+TICKER_RE = re.compile(r"^[A-Z0-9](?:[A-Z0-9.-]{0,18}[A-Z0-9])?$")
 
 ALLOWED_SOURCES = frozenset({"fmp", "sec_edgar", "yahoo_finance", "manual"})
 ALLOWED_STATUSES = frozenset({"ok", "empty", "error"})
@@ -94,7 +97,14 @@ def _validate_artifact(artifact: Any) -> None:
         raise ManifestValidationError(f"非法 status: {artifact['status']!r}")
 
     rel_path = artifact["relative_path"]
-    if not isinstance(rel_path, str) or Path(rel_path).is_absolute() or ".." in Path(rel_path).parts:
+    if (
+        not isinstance(rel_path, str)
+        or not rel_path.strip()
+        or "\\" in rel_path
+        or rel_path.strip() in (".", "./")
+        or Path(rel_path).is_absolute()
+        or ".." in Path(rel_path).parts
+    ):
         raise ManifestValidationError(f"非法 relative_path（禁止绝对路径或目录穿越）: {rel_path!r}")
 
 
@@ -157,14 +167,52 @@ def load_manifest(config: AppConfig, ticker: str) -> dict[str, Any]:
     return data
 
 
-def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+@contextmanager
+def file_lock(lock_path: Path) -> Iterator[None]:
+    """跨进程/跨线程独占文件锁（基于 fcntl.flock，适用于 Linux 低并发场景）。"""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+", encoding="utf-8") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def atomic_write_bytes(path: Path, data: bytes, *, mode: int | None = None) -> None:
+    """使用同目录唯一临时文件 + fsync + os.replace 原子写盘，杜绝并发临时文件踩踏。"""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_suffix(".json.tmp")
-    tmp_path.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
+    fd, tmp_name = tempfile.mkstemp(
+        dir=str(path.parent),
+        prefix=f".{path.name}.",
+        suffix=".tmp",
     )
-    os.replace(tmp_path, path)
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        if mode is not None:
+            os.chmod(tmp_path, mode)
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def atomic_write_text(
+    path: Path, content: str, *, encoding: str = "utf-8", mode: int | None = None
+) -> None:
+    """使用唯一临时文件原子写入 UTF-8 文本。"""
+    atomic_write_bytes(path, content.encode(encoding), mode=mode)
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
 
 
 def record_artifact(
@@ -201,6 +249,10 @@ def record_artifact(
         raise ManifestValidationError(
             f"relative_path 越界，必须位于 {ticker_dir} 内: {entry['relative_path']}"
         ) from exc
+    if target_file == ticker_dir:
+        raise ManifestValidationError(
+            f"relative_path 不可指向股票根目录自身: {entry['relative_path']}"
+        )
 
     if verify_file_exists and entry.get("status") == "ok":
         if not target_file.is_file():
@@ -216,18 +268,19 @@ def record_artifact(
 
     _validate_artifact(entry)
 
-    manifest = load_manifest(config, norm_ticker)
-    if cik is not None:
-        manifest["cik"] = cik
+    with file_lock(ticker_dir / ".manifest.lock"):
+        manifest = load_manifest(config, norm_ticker)
+        if cik is not None:
+            manifest["cik"] = cik
 
-    # 按 artifact_id 幂等替换，保留其他所有历史记录
-    updated_artifacts = [
-        item for item in manifest["artifacts"] if item["artifact_id"] != entry["artifact_id"]
-    ]
-    updated_artifacts.append(entry)
-    manifest["artifacts"] = updated_artifacts
-    manifest["updated_at"] = utc_now_iso()
+        # 按 artifact_id 幂等替换，保留其他所有历史记录
+        updated_artifacts = [
+            item for item in manifest["artifacts"] if item["artifact_id"] != entry["artifact_id"]
+        ]
+        updated_artifacts.append(entry)
+        manifest["artifacts"] = updated_artifacts
+        manifest["updated_at"] = utc_now_iso()
 
-    validate_manifest(manifest)
-    _atomic_write_json(manifest_path_for(config, norm_ticker), manifest)
+        validate_manifest(manifest)
+        _atomic_write_json(manifest_path_for(config, norm_ticker), manifest)
     return manifest

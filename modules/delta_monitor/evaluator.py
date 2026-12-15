@@ -116,7 +116,7 @@ def evaluate_kill_criteria_with_llm(
 
     responses: list[LlmResponse] = []
     triage_parsed, triage_resp = llm_client.chat_json(
-        "triage", triage_sys_prompt, triage_user_prompt, max_tokens=4096
+        "triage", triage_sys_prompt, triage_user_prompt, max_tokens=16384
     )
     responses.append(triage_resp)
     cleaned_checks = _clean_kill_checks(triage_parsed.get("kill_criteria_checks"))
@@ -165,7 +165,7 @@ def evaluate_kill_criteria_with_llm(
         indent=2,
     )
     aud_parsed, aud_resp = llm_client.chat_json(
-        "auditor", auditor_sys_prompt, auditor_user_prompt, max_tokens=4096
+        "auditor", auditor_sys_prompt, auditor_user_prompt, max_tokens=16384
     )
     responses.append(aud_resp)
     aud_checks = _clean_kill_checks(aud_parsed.get("kill_criteria_checks")) or cleaned_checks

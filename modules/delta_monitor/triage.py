@@ -5,8 +5,9 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from modules.core_store import AppConfig, validate_ticker
+from modules.core_store import AppConfig, get_logger, validate_ticker
 from modules.core_store.logging_utils import utc_now_iso
+from modules.core_store.manifest import file_lock
 from modules.qualitative_curator.llm_client import (
     LlmClient,
     LlmResponse,
@@ -17,7 +18,7 @@ from modules.qualitative_curator.locale import (
     resolve_output_lang,
 )
 
-from .events import load_event_inbox, save_event_inbox
+from .events import inbox_lock_path, load_event_inbox, save_event_inbox_unlocked
 from .policy import should_escalate_ticker
 
 ALLOWED_EVENT_VERDICTS = frozenset({"NO_IMPACT", "REINFORCES", "CHALLENGES"})
@@ -191,7 +192,7 @@ def triage_pending_events_for_ticker(
     )
 
     responses: list[LlmResponse] = []
-    parsed, triage_resp = llm_client.chat_json("triage", triage_sys, triage_user, max_tokens=4096)
+    parsed, triage_resp = llm_client.chat_json("triage", triage_sys, triage_user, max_tokens=16384)
     responses.append(triage_resp)
 
     by_id: dict[str, dict[str, Any]] = {}
@@ -246,12 +247,19 @@ def triage_pending_events_for_ticker(
         elif v == "REINFORCES":
             reinforces.append(rec)
 
-    save_event_inbox(config, norm_t, all_records)
-    remaining_pending = sum(1 for r in all_records if r.get("status") == "pending")
+    updated_by_id = {
+        str(r.get("event_id")): r for r in all_records if r.get("event_id") in batch_ids
+    }
+    with file_lock(inbox_lock_path(config, norm_t)):
+        fresh_records = load_event_inbox(config, norm_t)
+        merged_records = [updated_by_id.get(str(r.get("event_id")), r) for r in fresh_records]
+        save_event_inbox_unlocked(config, norm_t, merged_records)
+        remaining_pending = sum(1 for r in merged_records if r.get("status") == "pending")
 
     # Stage B：严格按预算门控决定是否升级高阶 Auditor（只审被挑战的假设，绝不重读历史全文）
     escalated = False
     auditor_verdict: dict[str, Any] | None = None
+    auditor_error: str | None = None
     if not challenges:
         gate_reason = "No CHALLENGES verdicts in batch (0 escalation calls)"
     elif force_no_escalate:
@@ -261,64 +269,73 @@ def triage_pending_events_for_ticker(
             policy_entry, bundle.get("valuation_snapshot")
         )
         if allowed:
-            # 确认高阶凭据有效（注入 mock client 时跳过真实密钥检查）
-            if type(llm_client) is LlmClient:
-                config.require_credentials(["LLM_AUDITOR"])
-            aud_sys = (
-                "You are a senior fundamental thesis review analyst.\n"
-                "The triage tier flagged the events below as potential challenges to the company's "
-                "investment thesis or falsification criteria. Using the active thesis context and the "
-                "flagged events, render a calm, measured incremental assessment that avoids overreacting "
-                "to short-term market noise.\n\n"
-                "Constraints:\n"
-                "1. Never provide buy/sell recommendations, position sizing, or price targets. Never invent figures.\n"
-                "2. `thesis_impact_level` must be one of: `FALSE_ALARM`, `MONITOR`, `THESIS_IMPAIRED`, `KILL_TRIGGERED`.\n"
-                "3. " + lang_directive + "\n"
-                "4. Output strictly one valid JSON object."
-            )
-            aud_user = json.dumps(
-                {
-                    "active_thesis_context": thesis_packet,
-                    "challenged_events": [
-                        {
-                            "event_id": c["event_id"],
-                            "source": c.get("source"),
-                            "published_at": c.get("published_at"),
-                            "title": c.get("title"),
-                            "summary": c.get("summary"),
-                            "triage_result": c.get("triage_result"),
-                        }
-                        for c in challenges
-                    ],
-                    "output_template": {
-                        "thesis_impact_level": "FALSE_ALARM | MONITOR | THESIS_IMPAIRED | KILL_TRIGGERED",
-                        "summary": "2-3 objective sentences explaining whether the events materially impair the thesis",
-                        "affected_criteria": ["Names of impacted falsification criteria or downside pathways"],
-                        "suggested_next_check": "One concrete primary-source filing or financial metric to verify next (no trading advice)",
+            try:
+                # 确认高阶凭据有效（注入 mock client 时跳过真实密钥检查）
+                if type(llm_client) is LlmClient:
+                    config.require_credentials(["LLM_AUDITOR"])
+                aud_sys = (
+                    "You are a senior fundamental thesis review analyst.\n"
+                    "The triage tier flagged the events below as potential challenges to the company's "
+                    "investment thesis or falsification criteria. Using the active thesis context and the "
+                    "flagged events, render a calm, measured incremental assessment that avoids overreacting "
+                    "to short-term market noise.\n\n"
+                    "Constraints:\n"
+                    "1. Never provide buy/sell recommendations, position sizing, or price targets. Never invent figures.\n"
+                    "2. `thesis_impact_level` must be one of: `FALSE_ALARM`, `MONITOR`, `THESIS_IMPAIRED`, `KILL_TRIGGERED`.\n"
+                    "3. " + lang_directive + "\n"
+                    "4. Output strictly one valid JSON object."
+                )
+                aud_user = json.dumps(
+                    {
+                        "active_thesis_context": thesis_packet,
+                        "challenged_events": [
+                            {
+                                "event_id": c["event_id"],
+                                "source": c.get("source"),
+                                "published_at": c.get("published_at"),
+                                "title": c.get("title"),
+                                "summary": c.get("summary"),
+                                "triage_result": c.get("triage_result"),
+                            }
+                            for c in challenges
+                        ],
+                        "output_template": {
+                            "thesis_impact_level": "FALSE_ALARM | MONITOR | THESIS_IMPAIRED | KILL_TRIGGERED",
+                            "summary": "2-3 objective sentences explaining whether the events materially impair the thesis",
+                            "affected_criteria": ["Names of impacted falsification criteria or downside pathways"],
+                            "suggested_next_check": "One concrete primary-source filing or financial metric to verify next (no trading advice)",
+                        },
                     },
-                },
-                ensure_ascii=False,
-                indent=2,
-            )
-            aud_parsed, aud_resp = llm_client.chat_json(
-                "auditor", aud_sys, aud_user, max_tokens=4096
-            )
-            responses.append(aud_resp)
-            escalated = True
-            lvl = str(aud_parsed.get("thesis_impact_level") or "MONITOR").strip().upper()
-            if lvl not in ALLOWED_IMPACT_LEVELS:
-                lvl = "MONITOR"
-            auditor_verdict = {
-                "model": aud_resp.model_tag,
-                "thesis_impact_level": lvl,
-                "summary": str(aud_parsed.get("summary") or "").strip(),
-                "affected_criteria": [
-                    str(x).strip()
-                    for x in (aud_parsed.get("affected_criteria") or [])
-                    if str(x).strip()
-                ],
-                "suggested_next_check": str(aud_parsed.get("suggested_next_check") or "").strip(),
-            }
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                aud_parsed, aud_resp = llm_client.chat_json(
+                    "auditor", aud_sys, aud_user, max_tokens=16384
+                )
+                responses.append(aud_resp)
+                escalated = True
+                lvl = str(aud_parsed.get("thesis_impact_level") or "MONITOR").strip().upper()
+                if lvl not in ALLOWED_IMPACT_LEVELS:
+                    lvl = "MONITOR"
+                auditor_verdict = {
+                    "model": aud_resp.model_tag,
+                    "thesis_impact_level": lvl,
+                    "summary": str(aud_parsed.get("summary") or "").strip(),
+                    "affected_criteria": [
+                        str(x).strip()
+                        for x in (aud_parsed.get("affected_criteria") or [])
+                        if str(x).strip()
+                    ],
+                    "suggested_next_check": str(aud_parsed.get("suggested_next_check") or "").strip(),
+                }
+            except Exception as exc:
+                auditor_error = f"{type(exc).__name__}: {exc}"
+                gate_reason = f"Auditor failed (Stage A preserved): {auditor_error}"
+                get_logger("delta_monitor").warning(
+                    "[%s] Stage B auditor failed (preserving Stage A triage results): %s",
+                    norm_t,
+                    auditor_error,
+                )
 
     return {
         "ticker": norm_t,
@@ -332,5 +349,6 @@ def triage_pending_events_for_ticker(
         "escalated": escalated,
         "escalation_gate_reason": gate_reason,
         "auditor_verdict": auditor_verdict,
+        "auditor_error": auditor_error,
         "llm_usage": summarize_llm_responses(responses),
     }

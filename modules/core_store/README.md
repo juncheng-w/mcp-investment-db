@@ -8,7 +8,7 @@
   4. 提供符合 [contracts/raw_vault_manifest.schema.json](../../contracts/raw_vault_manifest.schema.json) 的 `manifest.json` 校验与原子写入工具；
   5. 提供 `companies` 主表幂等更新、`pipeline_runs` 审计登记与 [contracts/archetypes.json](../../contracts/archetypes.json) 读取。
 - **不负责**：任何网络请求、API 调用、财务指标计算或 AI 文本抽取。
-- **外部依赖**：无（100% Python 3.14 标准库）。
+- **外部依赖**：无（100% Python 3.12+ 标准库）。
 
 ## 2. 一键运行命令（在项目根目录执行）
 

@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import gzip
 import json
+import math
 import shutil
 import subprocess
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from datetime import datetime, timezone
 from typing import Any
+
+from modules.core_store import get_logger
 
 YAHOO_CHART_HOSTS = ("query2.finance.yahoo.com", "query1.finance.yahoo.com")
 YAHOO_CHART_URL = "https://{host}/v8/finance/chart/{symbol}"
@@ -48,9 +52,12 @@ def _clean_float(val: Any) -> float | None:
     if val is None:
         return None
     try:
-        return round(float(val), 6)
+        f = float(val)
     except (TypeError, ValueError):
         return None
+    if not math.isfinite(f):
+        return None
+    return round(f, 6)
 
 
 def _clean_int(val: Any) -> int | None:
@@ -85,7 +92,10 @@ class YahooChartClient:
     def _parse_chart_json(raw: bytes, url: str, ticker: str) -> dict[str, Any]:
         if raw[:2] == b"\x1f\x8b":
             raw = gzip.decompress(raw)
-        data = json.loads(raw.decode("utf-8"))
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise MarketIngestError(f"Yahoo 返回非合法 JSON [{url}]: {exc}") from exc
         if not isinstance(data, dict) or "chart" not in data:
             raise MarketIngestError(f"Yahoo 返回结构异常（缺少 chart）[{url}]")
         chart = data["chart"]
@@ -106,8 +116,9 @@ class YahooChartClient:
         curl_bin = shutil.which("curl")
         if not curl_bin:
             return None
+        logger = get_logger("market_ingestor")
         for host in YAHOO_CHART_HOSTS:
-            url = f"{YAHOO_CHART_URL.format(host=host, symbol=urllib.parse.quote(yahoo_sym))}?{params}"
+            url = f"{YAHOO_CHART_URL.format(host=host, symbol=urllib.parse.quote(yahoo_sym, safe=''))}?{params}"
             self._throttle()
             cmd = [
                 curl_bin,
@@ -133,16 +144,18 @@ class YahooChartClient:
                     capture_output=True,
                     timeout=self.timeout_sec + 5.0,
                 )
-            except (OSError, subprocess.SubprocessError):
+            except (OSError, subprocess.SubprocessError) as exc:
+                logger.warning("[%s] curl --http2 兜底执行失败 (%s): %s", ticker, host, exc)
                 continue
             if proc.returncode != 0 or not proc.stdout:
+                logger.warning("[%s] curl --http2 兜底返回异常码 %s (%s)", ticker, proc.returncode, host)
                 continue
             body, _, code_bytes = proc.stdout.rpartition(b"\n")
-            if code_bytes.strip() == b"200" and body:
-                try:
-                    return url, self._parse_chart_json(body, url, ticker)
-                except Exception:
-                    continue
+            http_code = code_bytes.decode("ascii", errors="replace").strip()
+            if http_code == "200" and body:
+                # 若 Yahoo 已明确返回结构化业务错误（如摘牌/代码不存在），直接透传而非伪装成 429
+                return url, self._parse_chart_json(body, url, ticker)
+            logger.warning("[%s] curl --http2 兜底 HTTP=%s (%s)", ticker, http_code, host)
         return None
 
     def _throttle(self) -> None:
@@ -164,13 +177,13 @@ class YahooChartClient:
             "User-Agent": _CHROME_UA,
             "Accept": "application/json,text/plain,*/*",
             "Accept-Language": "en-US,en;q=0.9",
-            "Accept-Encoding": "gzip, deflate",
+            "Accept-Encoding": "gzip",
         }
         last_error: Exception | None = None
 
         for attempt in range(self.max_retries + 1):
             host = YAHOO_CHART_HOSTS[attempt % len(YAHOO_CHART_HOSTS)]
-            url = f"{YAHOO_CHART_URL.format(host=host, symbol=urllib.parse.quote(yahoo_sym))}?{params}"
+            url = f"{YAHOO_CHART_URL.format(host=host, symbol=urllib.parse.quote(yahoo_sym, safe=''))}?{params}"
             self._throttle()
             req = urllib.request.Request(url, headers=headers)
             retry_after_sec: float | None = None
@@ -180,23 +193,31 @@ class YahooChartClient:
                     encoding = (resp.headers.get("Content-Encoding") or "").lower()
                     if "gzip" in encoding or raw[:2] == b"\x1f\x8b":
                         raw = gzip.decompress(raw)
+                    elif "deflate" in encoding:
+                        try:
+                            raw = zlib.decompress(raw)
+                        except zlib.error:
+                            raw = zlib.decompress(raw, -zlib.MAX_WBITS)
                     return url, self._parse_chart_json(raw, url, ticker)
             except urllib.error.HTTPError as exc:
-                preview = exc.read().decode("utf-8", errors="replace")[:200]
+                try:
+                    preview = exc.read().decode("utf-8", errors="replace")[:200]
+                    ra = exc.headers.get("Retry-After") if exc.headers else None
+                    if ra:
+                        try:
+                            retry_after_sec = min(max(float(ra), 0.5), 15.0)
+                        except ValueError:
+                            retry_after_sec = None
+                finally:
+                    exc.close()
                 last_error = MarketHttpError(url, exc.code, preview)
-                ra = exc.headers.get("Retry-After") if exc.headers else None
-                if ra:
-                    try:
-                        retry_after_sec = min(max(float(ra), 0.5), 15.0)
-                    except ValueError:
-                        retry_after_sec = None
                 if exc.code not in _RETRYABLE_STATUS or attempt >= self.max_retries:
                     if exc.code == 429 and self.allow_curl_fallback:
                         curl_res = self._fetch_via_curl_http2(ticker, yahoo_sym, params)
                         if curl_res is not None:
                             return curl_res
                     raise last_error from exc
-            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            except (urllib.error.URLError, TimeoutError, OSError, EOFError, zlib.error) as exc:
                 last_error = MarketHttpError(url, None, f"{type(exc).__name__}: {exc}")
                 if attempt >= self.max_retries:
                     raise last_error from exc
@@ -220,7 +241,7 @@ class YahooChartClient:
         timestamps = result.get("timestamp") or []
         indicators = result.get("indicators") or {}
         quote_list = indicators.get("quote") or [{}]
-        quote = quote_list[0] if quote_list else {}
+        quote = (quote_list[0] or {}) if quote_list else {}
         adj_list = indicators.get("adjclose") or [{}]
         adjclose = (adj_list[0] or {}).get("adjclose") or []
 
@@ -284,7 +305,8 @@ class YahooChartClient:
         )
 
         latest_bar = daily_bars[-1]
-        reg_price = _clean_float(meta.get("regularMarketPrice")) or latest_bar["close"]
+        reg_raw = _clean_float(meta.get("regularMarketPrice"))
+        reg_price = reg_raw if (reg_raw is not None and reg_raw > 0) else latest_bar["close"]
         reg_time = (
             _epoch_to_date(meta["regularMarketTime"])
             if meta.get("regularMarketTime") is not None

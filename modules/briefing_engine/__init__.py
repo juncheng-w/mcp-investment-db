@@ -1,6 +1,6 @@
 """briefing_engine: 按《研究委托单》+ 持有周期生成决策简报、信源置信度体检与双链证据网。
 
-本模块仅使用 Python 3.14 标准库，复用 core_store 与 qualitative_curator.LlmClient。
+本模块仅使用 Python 3.12+ 标准库，复用 core_store 与 qualitative_curator.LlmClient。
 绝不给出买卖建议或目标价，所有数据严格分为 Grade A 确定性事实、Grade B/C 管理层口径与红队反证三区。
 """
 

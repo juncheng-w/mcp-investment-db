@@ -38,8 +38,10 @@ def create_run_dir(config: AppConfig, task_name: str) -> Path:
     ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     candidate = config.runs_dir / f"{ts}_{cleaned}"
     suffix = 1
-    while candidate.exists():
-        candidate = config.runs_dir / f"{ts}_{cleaned}_{suffix}"
-        suffix += 1
-    candidate.mkdir(parents=True, exist_ok=False)
-    return candidate
+    while True:
+        try:
+            candidate.mkdir(parents=True, exist_ok=False)
+            return candidate
+        except FileExistsError:
+            candidate = config.runs_dir / f"{ts}_{cleaned}_{suffix}"
+            suffix += 1

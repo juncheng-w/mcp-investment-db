@@ -22,6 +22,7 @@ from modules.core_store import (
     start_pipeline_run,
 )
 from modules.core_store.logging_utils import utc_now_iso
+from modules.core_store.manifest import atomic_write_text
 from modules.qualitative_curator.llm_client import LlmClient, LlmResponse, summarize_llm_responses
 from modules.qualitative_curator.locale import (
     ALLOWED_RISK_TRAITS,
@@ -42,6 +43,7 @@ from .confidence import (
 )
 from .links import (
     load_evidence_links,
+    merge_and_save_evidence_links,
     query_links_for_ticker,
     save_evidence_links,
     validate_and_merge_links,
@@ -472,9 +474,14 @@ def _load_briefing_checkpoint(path: Path) -> dict[str, Any]:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(raw, dict) and isinstance(raw.get("tickers"), dict):
-            return raw
-    except (OSError, json.JSONDecodeError):
-        pass
+            valid_tickers = {
+                str(t).upper(): v
+                for t, v in raw["tickers"].items()
+                if isinstance(v, dict) and isinstance(v.get("per_ticker_brief"), dict)
+            }
+            return {**raw, "tickers": valid_tickers}
+    except (OSError, json.JSONDecodeError) as exc:
+        get_logger("briefing_engine").warning("损坏或不可读的简报断点文件已忽略 (%s): %s", path, exc)
     return {"tickers": {}}
 
 
@@ -694,11 +701,34 @@ def _validate_reasoner_payload(payload: Any, tickers: list[str]) -> list[str]:
         if k not in payload or not payload[k]:
             errs.append(f"缺少必填非空字段: {k}")
 
-    brief_tickers = {
-        str(b.get("ticker") or "").upper()
-        for b in (payload.get("per_ticker_briefs") or [])
-        if isinstance(b, dict)
-    }
+    if payload.get("executive_summary") is not None and not (
+        isinstance(payload["executive_summary"], str) and payload["executive_summary"].strip()
+    ):
+        errs.append("executive_summary 必须为非空字符串")
+    for list_k in ("horizon_consistency_check", "words_vs_numbers_audit", "cross_company_synthesis", "evidence_links"):
+        if list_k in payload and payload[list_k] is not None and not isinstance(payload[list_k], list):
+            errs.append(f"{list_k} 必须为列表")
+
+    raw_briefs = payload.get("per_ticker_briefs")
+    if raw_briefs is not None and not isinstance(raw_briefs, list):
+        errs.append("per_ticker_briefs 必须为列表")
+        raw_briefs = []
+
+    brief_tickers: set[str] = set()
+    for idx, b in enumerate(raw_briefs or []):
+        if not isinstance(b, dict):
+            errs.append(f"per_ticker_briefs[{idx}] 必须为对象")
+            continue
+        bt = str(b.get("ticker") or "").strip().upper()
+        if not bt:
+            errs.append(f"per_ticker_briefs[{idx}] 缺少 ticker")
+            continue
+        brief_tickers.add(bt)
+        for z in ("zone_a_hard_facts", "zone_b_management_narrative", "zone_c_red_team_and_kill_switch"):
+            zv = b.get(z)
+            if not isinstance(zv, str) or not zv.strip():
+                errs.append(f"per_ticker_briefs[{bt}] 缺少非空文本字段 {z}")
+
     missing_t = [t for t in tickers if t not in brief_tickers]
     if missing_t:
         errs.append(f"per_ticker_briefs 遗漏了标的: {', '.join(missing_t)}")
@@ -754,7 +784,12 @@ def render_briefing_markdown(
             lines.append("- 基于 SEC 历史同季报节奏推算，未来 30 天内暂无预期财报窗口（仍建议留意 8-K 突发公告与回购解禁日）。")
         else:
             for ev in all_catalysts:
-                tag = "🚨 极近窗口" if ev["urgency"] == "IMMINENT" else "📅 近期关注"
+                if ev["urgency"] == "AWAITING_FILING":
+                    tag = "⏳ 待交表"
+                elif ev["urgency"] == "IMMINENT":
+                    tag = "🚨 极近窗口"
+                else:
+                    tag = "📅 近期关注"
                 day_desc = (
                     f"{ev['days_until']} 天后"
                     if ev["days_until"] > 0
@@ -812,7 +847,13 @@ def render_briefing_markdown(
                 else "-"
             )
             q_dio_s = f"{pa['latest_q_dio']:.1f}天" if pa.get("latest_q_dio") is not None else "-"
-            mcap_note = " *" if "多类别" in str(pa.get("market_cap_basis") or "") else ""
+            mcap_note = (
+                " *"
+                if pa.get("uses_10k_share_fallback")
+                or "多类别" in str(pa.get("market_cap_basis") or "")
+                or "10-K" in str(pa.get("market_cap_basis") or "")
+                else ""
+            )
             lines.append(
                 f"| **{b['ticker']}** | `{b['company'].get('archetype')}` | {pa.get('fy_end_month') or '-'} | "
                 f"{(_fmt_b(s.get('market_cap')) or '-') + mcap_note} | "
@@ -905,7 +946,12 @@ def render_briefing_markdown(
         lines.append("- No upcoming earnings window projected in the next 30 days based on historical SEC cadence (continue monitoring 8-K/6-K filings).")
     else:
         for ev in all_catalysts:
-            tag = "IMMINENT" if ev["urgency"] == "IMMINENT" else "UPCOMING"
+            if ev["urgency"] == "AWAITING_FILING":
+                tag = "AWAITING_FILING"
+            elif ev["urgency"] == "IMMINENT":
+                tag = "IMMINENT"
+            else:
+                tag = "UPCOMING"
             day_desc = (
                 f"in {ev['days_until']}d"
                 if ev["days_until"] > 0
@@ -965,7 +1011,14 @@ def render_briefing_markdown(
             else "-"
         )
         q_dio_s = f"{pa['latest_q_dio']:.1f}d" if pa.get("latest_q_dio") is not None else "-"
-        mcap_note = " *" if "多类别" in str(pa.get("market_cap_basis") or "") or "multi" in str(pa.get("market_cap_basis") or "").lower() else ""
+        mcap_note = (
+            " *"
+            if pa.get("uses_10k_share_fallback")
+            or "多类别" in str(pa.get("market_cap_basis") or "")
+            or "10-K" in str(pa.get("market_cap_basis") or "")
+            or "multi" in str(pa.get("market_cap_basis") or "").lower()
+            else ""
+        )
         lines.append(
             f"| **{b['ticker']}** | `{b['company'].get('archetype')}` | {pa.get('fy_end_month') or '-'} | "
             f"{(_fmt_b(s.get('market_cap')) or '-') + mcap_note} | "
@@ -1036,10 +1089,7 @@ def render_briefing_markdown(
 
 
 def _atomic_write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    os.replace(tmp, path)
+    atomic_write_text(path, text)
 
 
 def _upgrade_briefing_wikilinks(text: str, tickers: list[str]) -> str:
@@ -1069,9 +1119,9 @@ def _collect_briefing_ids_by_ticker(briefings_dir: Path) -> dict[str, list[str]]
         for line in text.splitlines():
             if line.startswith(("- **Covered Tickers**:", "- **覆盖标的**：")):
                 for token in line.split("`"):
-                    tok = token.strip()
-                    if tok and (tok.isalpha() or ("." in tok and tok.replace(".", "").isalnum())):
-                        mapping.setdefault(tok.upper(), []).append(bid)
+                    tok = token.strip().upper()
+                    if tok and re.fullmatch(r"[A-Z0-9](?:[A-Z0-9.-]*[A-Z0-9])?", tok):
+                        mapping.setdefault(tok, []).append(bid)
                 break
     return mapping
 
@@ -1190,7 +1240,13 @@ def sync_obsidian_views(
             report_md = run_dir / "briefing_report.md"
             if not (data_json.is_file() and report_md.is_file()):
                 continue
-            bdata = json.loads(data_json.read_text(encoding="utf-8"))
+            try:
+                bdata = json.loads(data_json.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                get_logger("briefing_engine").warning(
+                    "跳过损坏的历史简报数据 %s: %s", data_json, exc
+                )
+                continue
             mandate = bdata.get("mandate") or {}
             mandate_id = str(mandate.get("mandate_id") or run_dir.name)
             tickers = [str(t).upper() for t in (mandate.get("tickers") or [])]
@@ -1294,6 +1350,8 @@ def generate_briefing(
                 config, mandate, ticker_packets, output_lang=resolved_lang
             )
             ckpt_doc = _load_briefing_checkpoint(ckpt_path)
+            if isinstance(ckpt_doc.get("auditor_model"), str) and ckpt_doc.get("auditor_model"):
+                auditor_model_tag = ckpt_doc["auditor_model"]
             cached_map: dict[str, dict[str, Any]] = dict(ckpt_doc.get("tickers") or {})
             checkpoint_reused_tickers = [
                 p["ticker"] for p in ticker_packets if p["ticker"] in cached_map
@@ -1521,10 +1579,12 @@ def generate_briefing(
                 "repair",
                 f"Repairing {len(all_errs)} schema/link validation issues",
             )
+            repair_lang_dir = narrative_language_instruction(resolved_lang)
             repair_sys = (
                 "You are a briefing JSON structure repair specialist.\n"
                 "Preserve all valid analytical prose from the draft below, fixing only the missing "
-                "schema fields and invalid Anchor IDs listed in the error report. "
+                "schema fields and invalid Anchor IDs listed in the error report.\n"
+                f"{repair_lang_dir}\n"
                 "Output strictly one complete, valid JSON object."
             )
             repair_prompt = (
@@ -1539,7 +1599,7 @@ def generate_briefing(
                 + json.dumps(reasoner_out, ensure_ascii=False)
             )
             reasoner_out, rep_resp = llm_client.chat_json(
-                "repair", repair_sys, repair_prompt, max_tokens=16384
+                "repair", repair_sys, repair_prompt, max_tokens=32768
             )
             responses.append(rep_resp)
             repaired_by_model = rep_resp.model_tag
@@ -1600,17 +1660,24 @@ def generate_briefing(
             encoding="utf-8",
         )
 
-        # 简报最终落盘成功后清理临时断点文件
-        if ckpt_path is not None and ckpt_path.is_file():
+        # 简报最终落盘成功后清理该委托单的全部临时断点文件（含旧指纹残留）
+        if ckpt_path is not None and ckpt_path.parent.is_dir():
+            safe_mid = re.sub(r"[^A-Za-z0-9_-]+", "_", str(mandate["mandate_id"])).strip("_") or "mandate"
+            for stale in ckpt_path.parent.glob(f"{safe_mid}_*.json"):
+                stale.unlink(missing_ok=True)
             ckpt_path.unlink(missing_ok=True)
 
-        # 同步 Obsidian 视图：写入 data/05_briefings/<mandate_id>.md、各公司 backlinks.md 与 Vault 首页
+        # 同步 Obsidian 视图：写入 data/05_briefings/<mandate_id>.md、在锁内重载合并 evidence_links.json 与 Vault 首页
         briefings_dir = config.data_dir / "05_briefings"
         obsidian_briefing_path = briefings_dir / f"{mandate['mandate_id']}.md"
         _atomic_write_text(obsidian_briefing_path, report_md)
         b_map = _collect_briefing_ids_by_ticker(briefings_dir)
-        links_json, links_md = save_evidence_links(
-            config, merged_links_doc, briefing_ids_by_ticker=b_map
+        merged_links_doc, links_json, links_md = merge_and_save_evidence_links(
+            config,
+            accepted_links,
+            combined_catalog,
+            mandate_id=mandate["mandate_id"],
+            briefing_ids_by_ticker=b_map,
         )
         vault_home_path = _update_obsidian_vault_home(config, output_lang=resolved_lang)
 
