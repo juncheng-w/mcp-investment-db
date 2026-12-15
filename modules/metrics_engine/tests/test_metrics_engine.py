@@ -851,6 +851,141 @@ class MetricsEngineTestCase(unittest.TestCase):
         ann2, _ = parse_company_facts(cf_path2)
         self.assertEqual(ann2[0]["operating_income"], 250.0)
 
+    def test_canadian_40f_ifrs_tags_and_zero_debt(self) -> None:
+        """验证加拿大 MJDS 40-F 与 IFRS 标签解析（如 FNV）及安全零负债判定。"""
+        cf_path = self.tmp_dir / "fnv_ifrs_cf.json"
+        cf_path.write_text(
+            json.dumps(
+                {
+                    "facts": {
+                        "ifrs-full": {
+                            "RevenueFromContractsWithCustomers": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 1_822_800_000, "form": "40-F", "filed": "2026-03-19"}
+                                    ]
+                                }
+                            },
+                            "GrossProfit": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 1_347_300_000, "form": "40-F", "filed": "2026-03-19"}
+                                    ]
+                                }
+                            },
+                            "ProfitLossFromOperatingActivities": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 1_354_200_000, "form": "40-F", "filed": "2026-03-19"}
+                                    ]
+                                }
+                            },
+                            "ProfitLoss": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 1_112_100_000, "form": "40-F", "filed": "2026-03-19"}
+                                    ]
+                                }
+                            },
+                            "FinanceCosts": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 3_100_000, "form": "40-F", "filed": "2026-03-19"}
+                                    ]
+                                }
+                            },
+                            "CashFlowsFromUsedInOperatingActivities": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 1_493_700_000, "form": "40-F", "filed": "2026-03-19"}
+                                    ]
+                                }
+                            },
+                            "PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 2_400_000, "form": "40-F", "filed": "2026-03-19"}
+                                    ]
+                                }
+                            },
+                            "AdjustmentsForSharebasedPayments": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 6_300_000, "form": "40-F", "filed": "2026-03-19"}
+                                    ]
+                                }
+                            },
+                            "DepreciationAndAmortisationExpense": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 306_700_000, "form": "40-F", "filed": "2026-03-19"}
+                                    ]
+                                }
+                            },
+                            "Assets": {
+                                "units": {
+                                    "USD": [
+                                        {"end": "2025-12-31", "val": 8_241_400_000, "form": "40-F", "filed": "2026-03-19"}
+                                    ]
+                                }
+                            },
+                            "Liabilities": {
+                                "units": {
+                                    "USD": [
+                                        {"end": "2025-12-31", "val": 606_100_000, "form": "40-F", "filed": "2026-03-19"}
+                                    ]
+                                }
+                            },
+                            "Equity": {
+                                "units": {
+                                    "USD": [
+                                        {"end": "2025-12-31", "val": 7_635_300_000, "form": "40-F", "filed": "2026-03-19"}
+                                    ]
+                                }
+                            },
+                            "CashAndCashEquivalents": {
+                                "units": {
+                                    "USD": [
+                                        {"end": "2025-12-31", "val": 670_900_000, "form": "40-F", "filed": "2026-03-19"}
+                                    ]
+                                }
+                            },
+                            "NumberOfSharesOutstanding": {
+                                "units": {
+                                    "shares": [
+                                        {"end": "2025-12-31", "val": 192_798_692, "form": "40-F", "filed": "2026-03-19"}
+                                    ]
+                                }
+                            },
+                            "AdjustedWeightedAverageShares": {
+                                "units": {
+                                    "shares": [
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 193_000_000, "form": "40-F", "filed": "2026-03-19"}
+                                    ]
+                                }
+                            },
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        ann, qtr = parse_company_facts(cf_path)
+        self.assertEqual(len(ann), 1)
+        self.assertEqual(qtr, [])
+        row = enrich_financial_period(ann[0])
+        self.assertEqual(row["fiscal_year"], 2025)
+        self.assertEqual(row["revenue"], 1_822_800_000.0)
+        self.assertEqual(row["gross_profit"], 1_347_300_000.0)
+        self.assertEqual(row["operating_income"], 1_354_200_000.0)
+        self.assertEqual(row["net_income"], 1_112_100_000.0)
+        self.assertEqual(row["interest_expense"], 3_100_000.0)
+        self.assertEqual(row["depreciation_amortization"], 306_700_000.0)
+        self.assertEqual(row["ebitda"], 1_660_900_000.0)
+        self.assertEqual(row["total_debt"], 0.0)
+        self.assertAlmostEqual(row["net_debt"], -670_900_000.0)
+        self.assertEqual(row["common_shares_out"], 192_798_692.0)
+
 
 if __name__ == "__main__":
     unittest.main()

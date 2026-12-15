@@ -40,12 +40,18 @@ from modules.delta_monitor import (
 )
 from modules.market_ingestor import ingest_market_ticker
 from modules.metrics_engine import compute_ticker_metrics
-from modules.qualitative_curator import curate_ticker, summarize_cost_ledger
+from modules.qualitative_curator import (
+    ALLOWED_RISK_TRAITS,
+    curate_ticker,
+    infer_deterministic_risk_traits,
+    summarize_cost_ledger,
+)
 from modules.sec_ingestor import ingest_ticker
 
 from .jobs import JobManager
 from .notifier import format_duration
 from .owner_notes import (
+    _extract_existing_risk_traits,
     commit_owner_note_update,
     find_affected_tickers_for_scope,
     propose_owner_note_update,
@@ -267,6 +273,7 @@ def _read_decision_dossier(
                         "in_database": False,
                         "note_only": True,
                         "linked_themes": t_themes,
+                        "risk_traits": _extract_existing_risk_traits(note_txt),
                         "owner_notes_L2": note_txt,
                         "note": (
                             "Owner research note only (not yet ingested into SQLite); "
@@ -280,6 +287,10 @@ def _read_decision_dossier(
         links = query_links_for_ticker(links_doc, t)
         trades = bundle.get("insider_trades") or []
         t_themes = layered_notes["linked_themes_by_ticker"].get(t, [])
+        t_traits = sorted(
+            set(infer_deterministic_risk_traits(bundle))
+            | set(_extract_existing_risk_traits(bundle.get("owner_note") or ""))
+        )
 
         if level in ("compact", "standard"):
             latest_ann = _compact_period_row((bundle.get("annuals") or [None])[0], _COMPACT_ANNUAL_FIELDS)
@@ -298,6 +309,7 @@ def _read_decision_dossier(
                 "confidence_audit": conf,
                 "curated_knowledge_L1": _compact_knowledge(bundle.get("knowledge")),
                 "linked_themes": t_themes,
+                "risk_traits": t_traits,
                 "owner_notes_L2": bundle.get("owner_note"),
                 "evidence_links": _deduplicate_ticker_links(links, t),
             }
@@ -319,6 +331,7 @@ def _read_decision_dossier(
                     "recent_insider_trades_raw": trades[:12],
                     "curated_knowledge_L1": bundle.get("knowledge"),
                     "linked_themes": t_themes,
+                    "risk_traits": t_traits,
                     "owner_notes_L2": bundle.get("owner_note"),
                     "evidence_links": _deduplicate_ticker_links(links, t),
                 }
@@ -350,6 +363,8 @@ def _list_companies(config: AppConfig) -> dict[str, Any]:
     finally:
         conn.close()
 
+    policy_doc = load_tracking_policy(config)
+    tier_counts: dict[str, int] = {"core": 0, "strike_zone": 0, "watchlist": 0, "excluded": 0}
     items: list[dict[str, Any]] = []
     for r in rows:
         t = r["ticker"]
@@ -357,12 +372,19 @@ def _list_companies(config: AppConfig) -> dict[str, Any]:
         conf = build_confidence_audit(bundle)
         snap = bundle.get("valuation_snapshot") or {}
         pa = bundle.get("period_alignment") or {}
+        pol = get_ticker_policy(policy_doc, t)
+        tier_val = str(pol.get("tier") or "watchlist")
+        tier_counts[tier_val] = tier_counts.get(tier_val, 0) + 1
         items.append(
             {
                 "ticker": t,
                 "company_name": r["company_name"],
                 "archetype": r["archetype"],
                 "archetype_confirmed_by_owner": bool(r["archetype_confirmed_by_owner"]),
+                "tracking_tier": tier_val,
+                "strike_zone_val_pctile": pol.get("strike_zone_val_pctile"),
+                "auto_escalate": bool(pol.get("auto_escalate", False)),
+                "tracking_notes": pol.get("notes") or "",
                 "price": snap.get("price"),
                 "snapshot_date": snap.get("snapshot_date"),
                 "market_cap_usd": snap.get("market_cap"),
@@ -395,6 +417,7 @@ def _list_companies(config: AppConfig) -> dict[str, Any]:
                 note_only_tickers.append(t_sym)
     return {
         "count": len(items),
+        "tracking_tier_counts": tier_counts,
         "owner_context_summary": {
             "has_market_macro": layered_notes["has_market_macro"],
             "theme_notes_available": layered_notes["all_theme_ids_with_notes"],
@@ -523,6 +546,7 @@ _DOC_TYPE_ALIASES: dict[str, str] = {
     "sec10k": "sec_10k",
     "10k": "sec_10k",
     "20f": "sec_10k",
+    "40f": "sec_10k",
     "annual": "sec_10k",
     "sec10q": "sec_10q",
     "10q": "sec_10q",
@@ -850,7 +874,7 @@ class McpToolRegistry:
             {
                 "name": "search_raw_filings",
                 "description": (
-                    "Synchronous full-text search across local raw filings (10-K/20-F/10-Q/8-K/6-K/DEF 14A/"
+                    "Synchronous full-text search across local raw filings (10-K/20-F/40-F/10-Q/8-K/6-K/DEF 14A/"
                     "transcripts). Supports word boundaries, automatic case-sensitivity for uppercase acronyms, "
                     "front-matter glossary skipping, co-occurrence filtering (match_mode='all' e.g. ['covenant', 'repurchase']), "
                     "relevance ranking, section filtering, and pagination."
@@ -864,7 +888,7 @@ class McpToolRegistry:
                         "doc_types": {
                             "type": "array",
                             "items": {"type": "string"},
-                            "description": "Optional filing filter; accepts canonical IDs or aliases (10-K/20-F/sec_10k, 10-Q/sec_10q, 8-K/6-K/sec_8k, DEF 14A/sec_def14a, transcript/manual_transcript).",
+                            "description": "Optional filing filter; accepts canonical IDs or aliases (10-K/20-F/40-F/sec_10k, 10-Q/sec_10q, 8-K/6-K/sec_8k, DEF 14A/sec_def14a, transcript/manual_transcript).",
                         },
                         "max_hits_per_doc": {"type": "integer", "default": 3},
                         "window_chars": {
@@ -1040,6 +1064,14 @@ class McpToolRegistry:
                             "items": {"type": "string"},
                             "description": "Optional (scope='ticker' only): list of Theme IDs linked to this company.",
                         },
+                        "risk_traits": {
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "enum": sorted(ALLOWED_RISK_TRAITS),
+                            },
+                            "description": "Optional (scope='ticker' only): secondary risk-trait tags augmenting archetype audit focus.",
+                        },
                     },
                     "required": ["action_type", "reason_summary"],
                 },
@@ -1170,8 +1202,9 @@ class McpToolRegistry:
                 "name": "manage_tracking_policy",
                 "description": (
                     "Synchronous, 0-token management of per-ticker dynamic tracking priority and escalation "
-                    "budget gates (core=auto-escalate allowed; strike_zone=valuation threshold escalation; "
-                    "watchlist=triage tier only with zero automatic high-tier calls)."
+                    "budget gates (core=always auto-escalate; strike_zone=strictly unlocks escalation only when "
+                    "valuation percentile falls below strike_zone_val_pctile; watchlist=triage tier only by default; "
+                    "excluded=archived or ruled-out tickers with RSS and automated tracking disabled)."
                 ),
                 "annotations": dict(_ANNOT_LOCAL_IDEMPOTENT),
                 "inputSchema": {
@@ -1185,7 +1218,7 @@ class McpToolRegistry:
                         "ticker": {"type": "string", "description": "Required when action='set'."},
                         "tier": {
                             "type": "string",
-                            "enum": ["core", "strike_zone", "watchlist"],
+                            "enum": ["core", "strike_zone", "watchlist", "excluded"],
                         },
                         "auto_escalate": {"type": "boolean"},
                         "rss_enabled": {"type": "boolean"},
@@ -1361,6 +1394,8 @@ class McpToolRegistry:
         if name == "propose_owner_note_update":
             lt_raw = args.get("linked_themes")
             lt_val = list(lt_raw) if isinstance(lt_raw, list) else None
+            rt_raw = args.get("risk_traits")
+            rt_val = list(rt_raw) if isinstance(rt_raw, list) else None
             se_raw = args.get("section_edits")
             se_val = list(se_raw) if isinstance(se_raw, list) else None
             return propose_owner_note_update(
@@ -1375,6 +1410,7 @@ class McpToolRegistry:
                 valuation_anchor_and_kill_criteria=args.get("valuation_anchor_and_kill_criteria"),
                 core_positioning=args.get("core_positioning"),
                 linked_themes=lt_val,
+                risk_traits=rt_val,
                 patch_mode=str(args.get("patch_mode") or "replace"),
                 section_edits=se_val,
             )

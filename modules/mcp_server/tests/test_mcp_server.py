@@ -1814,6 +1814,63 @@ class McpServerTests(unittest.TestCase):
         with self.assertRaises(ToolExecutionError):
             reg.call_tool("get_decision_dossier", {"tickers": ["ZZZ"]})
 
+    def test_tracking_tier_in_list_companies_excluded_tier_risk_traits_and_40f_alias(self) -> None:
+        from modules.mcp_server.jobs import JobManager
+        from modules.mcp_server.owner_notes import OwnerNotesError
+        from modules.mcp_server.tools import McpToolRegistry
+
+        jm = JobManager(self.app_cfg.data_dir / "_mcp_state" / "jobs_tiers_traits_test.json")
+        reg = McpToolRegistry(self.app_cfg, jm)
+
+        # 1. manage_tracking_policy(tier='excluded') + list_companies surfaces tracking_tier & counts
+        set_ex = reg.call_tool(
+            "manage_tracking_policy",
+            {"action": "set", "ticker": "MU", "tier": "excluded", "notes": "Ruled out for cycle peak"},
+        )
+        self.assertEqual(set_ex["policy"]["tier"], "excluded")
+        self.assertFalse(set_ex["policy"]["rss_enabled"])
+        listed = reg.call_tool("list_companies", {})
+        self.assertEqual(listed["companies"][0]["tracking_tier"], "excluded")
+        self.assertEqual(listed["tracking_tier_counts"]["excluded"], 1)
+
+        # 2. propose_owner_note_update(risk_traits=...) + get_owner_notes + get_decision_dossier
+        prop_rt = reg.call_tool(
+            "propose_owner_note_update",
+            {
+                "scope": "ticker",
+                "ticker": "MU",
+                "action_type": "revise",
+                "patch_mode": "append",
+                "reason_summary": "Attach secondary cyclical_demand and capex_surge risk traits",
+                "risk_traits": ["cyclical_demand", "capex_surge"],
+            },
+        )
+        reg.call_tool("commit_owner_note_update", {"proposal_id": prop_rt["proposal_id"], "confirmed": True})
+        note_read = reg.call_tool("get_owner_notes", {"scope": "ticker", "ticker": "MU"})
+        self.assertEqual(note_read["risk_traits"], ["capex_surge", "cyclical_demand"])
+        dos = reg.call_tool("get_decision_dossier", {"tickers": ["MU"], "detail_level": "compact"})
+        self.assertEqual(dos["dossiers"][0]["risk_traits"], ["capex_surge", "cyclical_demand"])
+
+        with self.assertRaises(OwnerNotesError):
+            reg.call_tool(
+                "propose_owner_note_update",
+                {
+                    "scope": "ticker",
+                    "ticker": "MU",
+                    "action_type": "revise",
+                    "reason_summary": "Invalid trait",
+                    "risk_traits": ["invalid_trait"],
+                },
+            )
+
+        # 3. search_raw_filings accepts '40-F' alias mapping to sec_10k
+        f40_hits = reg.call_tool(
+            "search_raw_filings",
+            {"ticker": "MU", "keywords": ["CHIPS"], "doc_types": ["40-F"]},
+        )
+        self.assertGreaterEqual(f40_hits["hits_count"], 1)
+        self.assertEqual(f40_hits["hits"][0]["doc_type"], "sec_10k")
+
 
 if __name__ == "__main__":
     unittest.main()

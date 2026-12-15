@@ -29,7 +29,8 @@ from .gate import (
 )
 from .llm_client import LlmClient, LlmClientError, LlmResponse, summarize_llm_responses
 from .locale import (
-    get_archetype_prompt_guidance,
+    infer_deterministic_risk_traits,
+    merge_archetype_and_trait_guidance,
     narrative_language_instruction,
     normalize_output_lang,
     resolve_output_lang,
@@ -131,7 +132,7 @@ def _fast_triage_optional(
         + "\n\n".join(blocks)
     )
     try:
-        parsed, resp = llm.chat_json("triage", sys_prompt, user_prompt, max_tokens=4096)
+        parsed, resp = llm.chat_json("triage", sys_prompt, user_prompt, max_tokens=16384)
         return json.dumps(parsed, ensure_ascii=False, indent=2), resp
     except Exception:
         # 初筛为可选增强，失败不阻断后续抽取直接读原始切片
@@ -150,7 +151,8 @@ def _build_extractor_prompts(
     output_lang: str = "en",
 ) -> tuple[str, str]:
     """第 1 步（extractor -> 默认回落 fast）：忠实摘录 profile / cycle_timeline / promise_tracker。"""
-    guidance = get_archetype_prompt_guidance(archetype, archetype_cfg)
+    inferred_traits = infer_deterministic_risk_traits(metrics_ctx)
+    guidance = merge_archetype_and_trait_guidance(archetype, archetype_cfg, inferred_traits)
     lang_directive = narrative_language_instruction(output_lang)
 
     system_prompt = (
@@ -246,6 +248,11 @@ def _build_extractor_prompts(
     parts = [
         f"Target company: {ticker} ({metrics_ctx['company'].get('company_name')})",
         f"Assigned archetype: {archetype} ({guidance['label']})",
+        *(
+            [f"Active L0 risk traits (metric-triggered): {', '.join(inferred_traits)}"]
+            if inferred_traits
+            else []
+        ),
         f"Archetype qualitative focus: {json.dumps(guidance['qualitative_focus'], ensure_ascii=False)}",
         "\nRead-only deterministic financial context (from Metrics DB; do not alter or extrapolate):\n"
         + json.dumps(
@@ -326,7 +333,8 @@ def _build_auditor_prompts(
     output_lang: str = "en",
 ) -> tuple[str, str]:
     """第 2 步（auditor -> 默认回落 curator）：基于精简事实与风险片段专注设计红队与证伪阈值。"""
-    guidance = get_archetype_prompt_guidance(archetype, archetype_cfg)
+    inferred_traits = infer_deterministic_risk_traits(metrics_ctx)
+    guidance = merge_archetype_and_trait_guidance(archetype, archetype_cfg, inferred_traits)
     lang_directive = narrative_language_instruction(output_lang)
 
     system_prompt = (
@@ -396,6 +404,11 @@ def _build_auditor_prompts(
     parts = [
         f"Target company: {ticker} ({metrics_ctx['company'].get('company_name')})",
         f"Assigned archetype: {archetype} ({guidance['label']})",
+        *(
+            [f"Active L0 risk traits (metric-triggered): {', '.join(inferred_traits)}"]
+            if inferred_traits
+            else []
+        ),
         f"Archetype risk themes: {json.dumps(guidance['red_team_themes'], ensure_ascii=False)}",
         "\nRead-only financial summary (Metrics DB):\n"
         + json.dumps(

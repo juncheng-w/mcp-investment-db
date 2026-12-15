@@ -395,7 +395,7 @@ def estimate_upcoming_catalysts(
     parsed_rows: list[tuple[str, str, date]] = []
     for i in range(n):
         form = str(forms[i] or "").strip()
-        if form not in ("10-Q", "10-K", "20-F"):
+        if form not in ("10-Q", "10-K", "20-F", "40-F"):
             continue
         fdate_s = str(fdates[i] or "").strip()
         try:

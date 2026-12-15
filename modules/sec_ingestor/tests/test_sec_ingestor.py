@@ -51,7 +51,65 @@ class _FakeSecClient(SecClient):
                 {
                     "0": {"cik_str": 723125, "ticker": "MU", "title": "MICRON TECHNOLOGY INC"},
                     "1": {"cik_str": 1015922, "ticker": "CHKP", "title": "CHECK POINT SOFTWARE"},
+                    "2": {"cik_str": 1456346, "ticker": "FNV", "title": "FRANCO NEVADA CORP"},
                 }
+            ).encode("utf-8")
+
+        if "submissions/CIK0001456346.json" in url:
+            return json.dumps(
+                {
+                    "name": "FRANCO NEVADA Corp",
+                    "sicDescription": "MINERAL ROYALTY TRADERS",
+                    "exchanges": ["NYSE"],
+                    "filings": {
+                        "recent": {
+                            "form": ["40-F", "6-K"],
+                            "accessionNumber": [
+                                "0001104659-26-032133",
+                                "0001104659-26-135643",
+                            ],
+                            "filingDate": ["2026-03-19", "2026-12-08"],
+                            "reportDate": ["2025-12-31", "2026-12-08"],
+                            "primaryDocument": ["fnv-20251231x40f.htm", "fnv-20261208x6k.htm"],
+                        }
+                    },
+                }
+            ).encode("utf-8")
+
+        if "companyfacts/CIK0001456346.json" in url:
+            return json.dumps(
+                {"cik": 1456346, "entityName": "FRANCO NEVADA Corp", "facts": {"ifrs-full": {}}}
+            ).encode("utf-8")
+
+        if "000110465926032133/index.json" in url:
+            return json.dumps(
+                {
+                    "directory": {
+                        "item": [
+                            {"name": "fnv-20251231x40f.htm", "size": "510415"},
+                            {"name": "fnv-20251231xex99d1.htm", "size": "4756250"},
+                            {"name": "fnv-20251231xex99d2.htm", "size": "2868390"},
+                            {"name": "fnv-20251231xex99d4.htm", "size": "12704"},
+                        ]
+                    }
+                }
+            ).encode("utf-8")
+
+        if url.endswith("fnv-20251231x40f.htm"):
+            return b"<html><body><p>Form 40-F Cover Page</p></body></html>"
+
+        if url.endswith("fnv-20251231xex99d1.htm"):
+            return b"<html><body><h1>Mineral Projects</h1><p>Annual Information Form royalty portfolio.</p></body></html>"
+
+        if url.endswith("fnv-20251231xex99d2.htm"):
+            return b"<html><body><h1>Consolidated Financial Statements</h1><p>Zero debt royalty cash flow.</p></body></html>"
+
+        if url.endswith("fnv-20261208x6k.htm"):
+            return b"<html><body><p>Kennecott silver stream acquisition.</p></body></html>"
+
+        if "000110465926135643/index.json" in url:
+            return json.dumps(
+                {"directory": {"item": [{"name": "fnv-20261208x6k.htm"}]}}
             ).encode("utf-8")
 
         if "submissions/CIK0001015922.json" in url:
@@ -328,6 +386,34 @@ class SecIngestorTestCase(unittest.TestCase):
         doc_types = {a["doc_type"] for a in manifest["artifacts"]}
         self.assertIn("sec_10k", doc_types)
         self.assertIn("sec_8k", doc_types)
+
+    def test_canadian_40f_and_exhibits_and_6k(self) -> None:
+        fake = _FakeSecClient()
+        res = ingest_ticker(self.config, "FNV", client=fake)
+        self.assertEqual(res["status"], "success")
+        # submissions + companyfacts + 40-F + ex99_1 + ex99_2 + 6-K = 6 (tiny ex99d4 skipped)
+        self.assertEqual(res["downloaded"], 6)
+        f40_ex1 = (
+            self.config.raw_vault_dir
+            / "FNV"
+            / "sec"
+            / "40-F"
+            / "2026-03-19_0001104659-26-032133_ex99_1.txt"
+        )
+        self.assertTrue(f40_ex1.is_file())
+        self.assertIn("Annual Information Form", f40_ex1.read_text(encoding="utf-8"))
+        manifest = load_manifest(self.config, "FNV")
+        self.assertTrue(
+            any(a["artifact_id"] == "sec_40f_ex99_2_2026-03-19_0001104659-26-032133" for a in manifest["artifacts"])
+        )
+        self.assertFalse(
+            any("ex99d4" in a.get("source_url", "") for a in manifest["artifacts"])
+        )
+
+        # 幂等重跑跳过已下载的 40-F 及其附件（仅 submissions + companyfacts 刷新 = 2）
+        res2 = ingest_ticker(self.config, "FNV", client=fake)
+        self.assertEqual(res2["downloaded"], 2)
+        self.assertEqual(res2["skipped"], 4)
 
 
 if __name__ == "__main__":

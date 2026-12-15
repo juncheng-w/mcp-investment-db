@@ -10,7 +10,7 @@ from typing import Any
 from modules.core_store import AppConfig, get_db_connection, validate_ticker
 from modules.core_store.logging_utils import utc_now_iso
 
-ALLOWED_TRACKING_TIERS = frozenset({"core", "strike_zone", "watchlist"})
+ALLOWED_TRACKING_TIERS = frozenset({"core", "strike_zone", "watchlist", "excluded"})
 
 _DEFAULT_ENTRY_BY_TIER: dict[str, dict[str, Any]] = {
     "core": {
@@ -23,13 +23,20 @@ _DEFAULT_ENTRY_BY_TIER: dict[str, dict[str, Any]] = {
     "strike_zone": {
         "tier": "strike_zone",
         "rss_enabled": True,
-        "auto_escalate": True,
+        "auto_escalate": False,
         "strike_zone_val_pctile": 0.30,
         "notes": "",
     },
     "watchlist": {
         "tier": "watchlist",
         "rss_enabled": True,
+        "auto_escalate": False,
+        "strike_zone_val_pctile": None,
+        "notes": "",
+    },
+    "excluded": {
+        "tier": "excluded",
+        "rss_enabled": False,
         "auto_escalate": False,
         "strike_zone_val_pctile": None,
         "notes": "",
@@ -59,7 +66,7 @@ def _normalize_entry(raw: dict[str, Any] | None) -> dict[str, Any]:
     tier = str(raw.get("tier") or "watchlist").strip().lower()
     if tier not in ALLOWED_TRACKING_TIERS:
         raise TrackingPolicyError(
-            f"未知跟踪级别 {tier!r}（仅支持 core / strike_zone / watchlist）"
+            f"未知跟踪级别 {tier!r}（仅支持 core / strike_zone / watchlist / excluded）"
         )
     base = dict(_DEFAULT_ENTRY_BY_TIER[tier])
     if "rss_enabled" in raw and raw["rss_enabled"] is not None:
@@ -153,12 +160,23 @@ def set_ticker_policy(
         t_low = tier.strip().lower()
         if t_low not in ALLOWED_TRACKING_TIERS:
             raise TrackingPolicyError(
-                f"未知跟踪级别 {tier!r}（仅支持 core / strike_zone / watchlist）"
+                f"未知跟踪级别 {tier!r}（仅支持 core / strike_zone / watchlist / excluded）"
             )
         curr["tier"] = t_low
-        # 若调用方未显式指定 auto_escalate，切换级别时自动同步该级别的默认预算门控
+        # 若调用方未显式指定 auto_escalate / rss_enabled，切换级别时自动同步该级别的默认门控
         if auto_escalate is None:
             curr["auto_escalate"] = bool(_DEFAULT_ENTRY_BY_TIER[t_low]["auto_escalate"])
+        if rss_enabled is None:
+            curr["rss_enabled"] = bool(_DEFAULT_ENTRY_BY_TIER[t_low]["rss_enabled"])
+        if t_low == "excluded" and strike_zone_val_pctile is None:
+            curr["strike_zone_val_pctile"] = None
+        elif (
+            t_low == "strike_zone"
+            and curr.get("strike_zone_val_pctile") is None
+            and strike_zone_val_pctile is None
+            and not clear_strike_zone_pctile
+        ):
+            curr["strike_zone_val_pctile"] = _DEFAULT_ENTRY_BY_TIER["strike_zone"]["strike_zone_val_pctile"]
 
     if auto_escalate is not None:
         curr["auto_escalate"] = bool(auto_escalate)
@@ -211,19 +229,47 @@ def should_escalate_ticker(
 ) -> tuple[bool, str]:
     """
     确定性高阶模型预算门控：
-      - core / strike_zone 且 auto_escalate=True -> 允许升级高阶 Auditor
-      - watchlist 但设置了 strike_zone_val_pctile 且当前 P/B 或 EV/EBITDA 分位落入击球区 -> 允许升级
-      - 其余情况一律拦截在轻量 Triage 层，保护 Token 预算
+      - excluded -> 永远拦截（停投预算，默认亦关闭 RSS 与定时巡检）
+      - core -> 按 auto_escalate=True 无条件放行
+      - strike_zone -> 若配置了 strike_zone_val_pctile，严格以 P/B 或 EV/EBITDA 分位落入阈值为门控开关；否则看 auto_escalate
+      - watchlist -> 若显式开启 auto_escalate 或命中 strike_zone_val_pctile 阈值则放行，其余停留在轻量 Triage
     """
     tier = str(policy_entry.get("tier") or "watchlist")
     auto_esc = bool(policy_entry.get("auto_escalate", False))
+    sz_thresh = policy_entry.get("strike_zone_val_pctile")
 
-    if auto_esc and tier in ("core", "strike_zone"):
-        return True, f"tier={tier} (auto_escalate=True)"
+    if tier == "excluded":
+        return False, "tier=excluded (已归档/停投预算：不自动调用高阶 Auditor)"
+
+    if tier == "core":
+        if auto_esc:
+            return True, "tier=core (auto_escalate=True)"
+        return False, "tier=core (auto_escalate=False)"
+
+    if tier == "strike_zone":
+        if sz_thresh is not None:
+            if valuation_snapshot:
+                for k, lbl in (
+                    ("pb_hist_percentile", "P/B分位"),
+                    ("ev_ebitda_hist_percentile", "EV/EBITDA分位"),
+                ):
+                    v = valuation_snapshot.get(k)
+                    if v is not None and float(v) <= float(sz_thresh):
+                        return (
+                            True,
+                            f"估值落入击球区 ({lbl}={float(v)*100:.0f}% <= {float(sz_thresh)*100:.0f}%)",
+                        )
+            return (
+                False,
+                f"tier=strike_zone (估值尚未跌破 {float(sz_thresh)*100:.0f}% 分位阈值，暂留在轻量 Triage)",
+            )
+        if auto_esc:
+            return True, "tier=strike_zone (无分位阈值限制，auto_escalate=True)"
+        return False, "tier=strike_zone (未设估值阈值且未开启 auto_escalate)"
+
     if auto_esc:
         return True, f"tier={tier} (显式开启 auto_escalate)"
 
-    sz_thresh = policy_entry.get("strike_zone_val_pctile")
     if sz_thresh is not None and valuation_snapshot:
         for k, lbl in (
             ("pb_hist_percentile", "P/B分位"),

@@ -52,12 +52,14 @@ _TIER_BADGE_ZH = {
     "core": "⭐ core（核心持仓）",
     "strike_zone": "🎯 strike_zone（估值阈值区）",
     "watchlist": "👀 watchlist（观察池）",
+    "excluded": "🚫 excluded（已排雷/归档）",
 }
 
 _TIER_BADGE_EN = {
     "core": "core",
     "strike_zone": "strike_zone",
     "watchlist": "watchlist",
+    "excluded": "excluded",
 }
 
 _IMPACT_BADGE_ZH = {
@@ -402,15 +404,28 @@ def run_tracking_cycle(
     sync_res = sync_policy_with_db_companies(config)
     policy_doc = load_tracking_policy(config)
     all_policy_tickers = sorted((policy_doc.get("tickers") or {}).keys())
+    all_active_tickers = [
+        t
+        for t in all_policy_tickers
+        if get_ticker_policy(policy_doc, t).get("tier") != "excluded"
+    ]
+    excluded_tickers_skipped = [
+        t
+        for t in all_policy_tickers
+        if get_ticker_policy(policy_doc, t).get("tier") == "excluded"
+    ]
 
     if tickers:
         norm_tickers = [validate_ticker(t) for t in tickers]
+        is_subset_run = bool(all_active_tickers) and (set(norm_tickers) < set(all_active_tickers))
     else:
-        norm_tickers = list(all_policy_tickers)
-        if not norm_tickers:
+        if not all_policy_tickers:
             raise DeltaMonitorError("跟踪池为空：请先入库至少一家公司或显式传入 tickers")
+        if not all_active_tickers:
+            raise DeltaMonitorError("所有已登记标的均为 excluded，无活跃跟踪标的")
+        norm_tickers = list(all_active_tickers)
+        is_subset_run = False
 
-    is_subset_run = bool(tickers) and bool(all_policy_tickers) and (set(norm_tickers) < set(all_policy_tickers))
     run_ticker = norm_tickers[0] if len(norm_tickers) == 1 else None
     run_id = start_pipeline_run(config, "dynamic_tracker", ticker=run_ticker)
 
@@ -639,6 +654,7 @@ def run_tracking_cycle(
             "output_lang": resolved_lang,
             "is_subset_run": is_subset_run,
             "tickers": norm_tickers,
+            "excluded_tickers_skipped": excluded_tickers_skipped if not tickers else [],
             "policy_sync_added": sync_res["added_tickers"],
             "policy_by_ticker": policy_by_ticker,
             "rss_stats_by_ticker": rss_stats_by_ticker,
@@ -693,6 +709,7 @@ def run_tracking_cycle(
             "status": "success",
             "is_subset_run": is_subset_run,
             "tickers": norm_tickers,
+            "excluded_tickers_skipped": excluded_tickers_skipped if not tickers else [],
             "triaged_events_total": total_triaged,
             "filtered_noise_total": total_noise,
             "challenged_tickers": challenged_tickers,

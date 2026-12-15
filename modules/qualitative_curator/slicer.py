@@ -42,6 +42,24 @@ _SECTION_PATTERNS: dict[str, list[tuple[str, re.Pattern[str], int]]] = {
             re.compile(r"(?im)^\s*item\s+5\.?\s+operating\s+and\s+financial\s+review\b"),
             22000,
         ),
+        # 加拿大 MJDS 40-F（AIF / 风险因素 / MD&A，对 10-K / 20-F 零干扰）
+        (
+            "40-F Business / AIF",
+            re.compile(
+                r"(?im)^\s*(?:general\s+development\s+of\s+the\s+business|description\s+of\s+the\s+business|mineral\s+projects|royalty\s+and\s+stream\s+interests)\b"
+            ),
+            12000,
+        ),
+        (
+            "40-F Risk Factors",
+            re.compile(r"(?im)^\s*risk\s+factors\b"),
+            10000,
+        ),
+        (
+            "40-F MD&A",
+            re.compile(r"(?im)^\s*management[’'`]?s\s+discussion\s+and\s+analysis\b"),
+            22000,
+        ),
     ],
     "sec_10q": [
         (

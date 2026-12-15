@@ -27,6 +27,7 @@ from modules.briefing_engine import (
 )
 from modules.core_store import AppConfig, get_db_connection, validate_ticker
 from modules.core_store.logging_utils import utc_now_iso
+from modules.qualitative_curator import ALLOWED_RISK_TRAITS
 
 ALLOWED_SCOPES = frozenset({"ticker", "macro", "theme"})
 ALLOWED_ACTION_TYPES = frozenset({"add", "revise", "overturn"})
@@ -186,6 +187,34 @@ def _extract_existing_linked_themes(md: str) -> list[str]:
     return []
 
 
+def _normalize_risk_traits_input(risk_traits: list[str] | None) -> list[str] | None:
+    if risk_traits is None:
+        return None
+    normalized: set[str] = set()
+    for raw in risk_traits:
+        tok = str(raw or "").strip().lower()
+        if not tok:
+            continue
+        if tok not in ALLOWED_RISK_TRAITS:
+            raise OwnerNotesError(
+                f"非法 risk_trait: {raw!r}，允许值为: {', '.join(sorted(ALLOWED_RISK_TRAITS))}"
+            )
+        normalized.add(tok)
+    return sorted(normalized)
+
+
+def _extract_existing_risk_traits(md: str) -> list[str]:
+    m = re.search(r"(?m)^-\s*\*\*辅助风控标签（Risk Traits）\*\*：(.+)$", md)
+    if not m:
+        return []
+    found: set[str] = set()
+    for tok in re.findall(r"[A-Za-z0-9_]+", m.group(1)):
+        low = tok.lower()
+        if low in ALLOWED_RISK_TRAITS:
+            found.add(low)
+    return sorted(found)
+
+
 def _render_ticker_note_markdown(
     *,
     ticker: str,
@@ -196,6 +225,7 @@ def _render_ticker_note_markdown(
     valuation_anchor_and_kill_criteria: str | None,
     core_positioning: str | None,
     linked_themes: list[str] | None,
+    risk_traits: list[str] | None = None,
     new_history_line: str,
 ) -> str:
     base_md = existing_md or ""
@@ -211,6 +241,12 @@ def _render_ticker_note_markdown(
         else _extract_existing_linked_themes(base_md)
     )
     themes_str = "、".join(f"`{t}`" for t in themes_list) if themes_list else "（待挂载，按 Theme:<Slug> 填写）"
+
+    traits_list = (
+        risk_traits
+        if risk_traits is not None
+        else _extract_existing_risk_traits(base_md)
+    )
 
     thesis_body = (
         thesis_and_horizon.strip()
@@ -232,6 +268,11 @@ def _render_ticker_note_markdown(
         f"- **已确认原型（Archetype）**：`{archetype or '待确认'}`",
         f"- **核心定位备注**：{pos_val}",
         f"- **挂载的行业/宏观主题（Themes）**：{themes_str}",
+        *(
+            [f"- **辅助风控标签（Risk Traits）**：{'、'.join(f'`{rt}`' for rt in traits_list)}"]
+            if traits_list
+            else []
+        ),
         f"- **最后确认更新时间**：`{utc_now_iso()}`",
         "",
         _SECTION_TICKER_THESIS,
@@ -467,6 +508,7 @@ def _list_ticker_notes_summary(
                 "ticker": norm_t,
                 "in_database": in_db,
                 "linked_themes": linked,
+                "risk_traits": _extract_existing_risk_traits(txt),
                 "last_updated": m_upd.group(1).strip() if m_upd else None,
                 "size_bytes": len(txt.encode("utf-8")),
             }
@@ -728,6 +770,7 @@ def read_owner_notes(
                     "in_database": in_db,
                     "content": content,
                     "linked_themes": linked_themes,
+                    "risk_traits": _extract_existing_risk_traits(content) if content else [],
                     "linked_theme_notes": linked_theme_notes,
                 }
             )
@@ -783,6 +826,7 @@ def propose_owner_note_update(
     valuation_anchor_and_kill_criteria: str | None = None,
     core_positioning: str | None = None,
     linked_themes: list[str] | None = None,
+    risk_traits: list[str] | None = None,
     patch_mode: str = "replace",
     section_edits: list[dict[str, str]] | None = None,
 ) -> dict[str, Any]:
@@ -815,17 +859,19 @@ def propose_owner_note_update(
         else cycle_horizon_judgment
     )
     norm_linked_themes = _normalize_linked_themes_input(linked_themes)
+    norm_risk_traits = _normalize_risk_traits_input(risk_traits)
 
     if (
         main_judgment is None
         and valuation_anchor_and_kill_criteria is None
         and core_positioning is None
         and norm_linked_themes is None
+        and norm_risk_traits is None
         and not has_section_edits
     ):
         raise OwnerNotesError(
             "至少需要提供 investment_thesis_and_horizon（或 cycle_horizon_judgment）、"
-            "valuation_anchor_and_kill_criteria、core_positioning、linked_themes 或 section_edits 之一"
+            "valuation_anchor_and_kill_criteria、core_positioning、linked_themes、risk_traits 或 section_edits 之一"
         )
 
     note_path: Path = target["note_path"]
@@ -843,15 +889,20 @@ def propose_owner_note_update(
     final_judgment = _merge_section_body(judg_body, main_judgment, mode)
     final_kill = _merge_section_body(kill_body, valuation_anchor_and_kill_criteria, mode)
     final_linked_themes = norm_linked_themes
+    final_risk_traits = norm_risk_traits
     if (
         target["scope"] == "ticker"
         and mode == "append"
-        and norm_linked_themes is not None
         and existing_md is not None
     ):
-        final_linked_themes = sorted(
-            set(_extract_existing_linked_themes(existing_md)) | set(norm_linked_themes)
-        )
+        if norm_linked_themes is not None:
+            final_linked_themes = sorted(
+                set(_extract_existing_linked_themes(existing_md)) | set(norm_linked_themes)
+            )
+        if norm_risk_traits is not None:
+            final_risk_traits = sorted(
+                set(_extract_existing_risk_traits(existing_md)) | set(norm_risk_traits)
+            )
 
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     history_line = f"- **`{today}` · [{_ACTION_LABELS[act]}]**：{reason_summary.strip()}"
@@ -876,6 +927,7 @@ def propose_owner_note_update(
             valuation_anchor_and_kill_criteria=final_kill,
             core_positioning=core_positioning,
             linked_themes=final_linked_themes,
+            risk_traits=final_risk_traits,
             new_history_line=history_line,
         )
     elif target["scope"] == "macro":

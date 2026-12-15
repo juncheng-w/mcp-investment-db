@@ -179,3 +179,21 @@
   2. **真 TTM 季报同比 `net_buyback_yield`（`calculator.py`）**：优先对比经拆股校准后的最新单季与去年同期单季稀释股数，无季报时（如外企 20-F `CHKP`）安全回退最近两年年报对比。
   3. **双向验算营业利润 XBRL 回退（`xbrl_parser.py`）**：仅当 `OperatingIncomeLoss` / `ProfitLossFromOperatingActivities` 均缺失时，提取 `SellingGeneralAndAdministrativeExpense`、`ResearchAndDevelopmentExpense` 与 `OtherNonoperatingIncomeExpense` / `OtherNonoperatingIncome`，以 `GrossProfit - SG&A - R&D` 与 `PretaxIncome + |InterestExpense| - OtherNonop` 双向交叉验算（偏差 ≤ 10% 才采纳），不覆盖已有标准标签；同时确认 `ETN` SBC、`COIN` CapEx、`TPL` CapEx 因原始 10-K/标准 XBRL 未单列而保持诚实 `NULL`。
   4. **验收与重锁**：全部 8 模块 78 项单元测试通过，17 家全库重算完毕且黄金样本 `V`/`MU`/`ORCL` 零回归，`metrics_engine` 立即恢复 `locked` 状态。
+
+---
+
+## ADR-020：临时解锁 `sec_ingestor` 与 `metrics_engine` 支持加拿大 MJDS `40-F` / IFRS，落地中性英文提示词与 `risk_traits` 辅助风控标签，并补齐 `excluded` 追踪分级与击球区严格估值门禁（已重新锁定）
+- **日期**：2026-12-15
+- **状态**：Accepted（Owner 明确授权解锁 `sec_ingestor` 与 `metrics_engine`，验收完毕后立即恢复 `locked`；`core_store` 与 `contracts/` 零变更）
+- **背景**：外部 AI 独立盲区扫描推荐 `FNV`（加拿大 MJDS 发行人，提交 `40-F` 及 IFRS 报表）时暴露三类结构性缺口：① 采集与解析链仅覆盖 `10-K`/`20-F`/`10-Q`/`8-K`/`6-K`，`40-F` 主文档仅封面页、核心 AIF/财报/MD&A 位于 `EX-99.1/99.2/99.3`，且加拿大 IFRS `ifrs-full` 标签缺失 `FinanceCosts`、`DepreciationAndAmortisationExpense`、`LongtermBorrowings`、`NumberOfSharesOutstanding` 等映射；② 英文提示词 `ARCHETYPE_GUIDANCE_EN` 中残存行业示例词（`"payment rails"`、`"interchange"`、`"wafer/"`），且单标的仅靠 4 选 1 互斥原型无法表达跨主题复合风险（如高周期杠杆、高资本开支陡升、预收款驱动 FCF、资源特许权等）；③ `delta_monitor` 缺省 `excluded` 排除池导致全池巡检仍扫描已排除标的，且 `strike_zone` 默认 `auto_escalate=True` 且 `should_escalate_ticker` 未强制校验估值分位上限 `strike_zone_val_pctile`，`list_companies` 亦未暴露 `tracking_tier`。
+- **决策内容**：
+  1. **加拿大 MJDS `40-F` 与 IFRS 适配（`sec_ingestor` + `metrics_engine` + `qualitative_curator` + `briefing_engine` + `mcp_server`）**：
+     - `sec_ingestor`：新增 `40-F` 默认抓取配额（2 份）、`find_40f_exhibits` 提取大体积 `EX-99.1/99.2/99.3`（过滤 `<20 KB` 同意书/合规证明），并在 `manifest.json` 归类为 `sec_10k`。
+     - `metrics_engine/xbrl_parser.py`：将 `40-F`、`40-F/A` 纳入 `_VALID_FORMS` 与 `_ANNUAL_FORMS`，补充 `RevenueFromContractsWithCustomers`、`FinanceCosts`、`DepreciationAndAmortisationExpense`、`DepreciationPropertyPlantAndEquipment`、`AdjustmentsForSharebasedPayments`、`LongtermBorrowings`、`NumberOfSharesOutstanding` 等 IFRS 标签映射。
+     - `qualitative_curator/slicer.py` 与 `briefing_engine/confidence.py`、`mcp_server/tools.py`：补充 `40-F` AIF/MD&A/Risk Factors 分节正则、催化剂估算表单与 `"40f"` 检索别名。
+  2. **中性英文原型引导与 `risk_traits` 辅助风控标签（`core_store`/`contracts/` 零改动）**：
+     - `qualitative_curator/locale.py`：清理 `ARCHETYPE_GUIDANCE_EN` 行业锚定词；新增 5 类 `RISK_TRAIT_GUIDANCE`（`cyclical_demand`、`capex_surge`、`commodity_royalty`、`prepayment_fcf`、`leveraged_ma`）及纯 L0 硬指标确定性推导 `infer_deterministic_risk_traits`（严格遵守 `ADR-011`，绝不读取 `04_owner_notes/`）。
+     - `mcp_server/owner_notes.py`、`briefing_engine/briefing.py`、`mcp_server/tools.py`：在 `04_owner_notes/`、`propose_owner_note_update`（支持 `append` 并集增量更新）、`read_owner_notes` 与 `get_decision_dossier` 暴露合并后的 `risk_traits`。
+  3. **`excluded` 分级与 `strike_zone` 严格估值门禁（`delta_monitor` + `mcp_server`）**：
+     - `delta_monitor/policy.py` & `tracker.py`：新增 `excluded` 追踪层级（`rss_enabled=False`、`auto_escalate=False`），全池自动巡检跳过 `excluded` 并汇报 `excluded_tickers_skipped`；`strike_zone` 默认 `auto_escalate=False` 且 `should_escalate_ticker` 强制要求存在有效 `strike_zone_val_pctile` 且满足当前最低估值分位 `<= strike_zone_val_pctile`；`list_companies` 工具输出每家标的 `tracking_tier`、`strike_zone_val_pctile`、`auto_escalate` 及 `tracking_tier_counts`。
+  4. **验收与重锁**：全量 8 模块 87 项单元测试 100% 通过，独立临时沙箱实测 `FNV`（`40-F` + `6-K` + IFRS 10 年报/15 季报）采集算账完整通过，黄金样本 `V`/`MU`/`ORCL` 零回归；`sec_ingestor` 与 `metrics_engine` 立即恢复 `locked`。

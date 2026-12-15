@@ -24,7 +24,9 @@ from modules.core_store import (
 from modules.core_store.logging_utils import utc_now_iso
 from modules.qualitative_curator.llm_client import LlmClient, LlmResponse, summarize_llm_responses
 from modules.qualitative_curator.locale import (
-    get_archetype_prompt_guidance,
+    ALLOWED_RISK_TRAITS,
+    infer_deterministic_risk_traits,
+    merge_archetype_and_trait_guidance,
     narrative_language_instruction,
     normalize_output_lang,
     resolve_output_lang,
@@ -214,6 +216,20 @@ def export_peer_matrix_csv(
             )
 
 
+def _extract_risk_traits_from_note(note_md: str | None) -> list[str]:
+    if not note_md:
+        return []
+    m = re.search(r"(?m)^-\s*\*\*辅助风控标签（Risk Traits）\*\*：(.+)$", note_md)
+    if not m:
+        return []
+    found: set[str] = set()
+    for tok in re.findall(r"[A-Za-z0-9_]+", m.group(1)):
+        low = tok.lower()
+        if low in ALLOWED_RISK_TRAITS:
+            found.add(low)
+    return sorted(found)
+
+
 def _build_compact_company_entry(
     p: dict[str, Any],
     archetypes: dict[str, Any],
@@ -221,17 +237,23 @@ def _build_compact_company_entry(
     b = p["bundle"]
     arch_name = b["company"].get("archetype")
     kb = b.get("knowledge") or {}
+    combined_traits = sorted(
+        set(infer_deterministic_risk_traits(b))
+        | set(_extract_risk_traits_from_note(b.get("owner_note")))
+    )
     raw_playbook = dict(archetypes.get(arch_name, {})) if arch_name else {}
     if arch_name:
-        guidance = get_archetype_prompt_guidance(arch_name, raw_playbook)
+        guidance = merge_archetype_and_trait_guidance(arch_name, raw_playbook, combined_traits)
         raw_playbook["label"] = guidance["label"]
         raw_playbook["qualitative_focus"] = guidance["qualitative_focus"]
         raw_playbook["red_team_themes"] = guidance["red_team_themes"]
+        raw_playbook["active_risk_traits"] = guidance["active_risk_traits"]
         raw_playbook.pop("label_zh", None)
     return {
         "ticker": b["ticker"],
         "company_name": b["company"].get("company_name"),
         "archetype": arch_name,
+        "risk_traits": combined_traits,
         "archetype_playbook": raw_playbook,
         "exclusion_check": p["exclusion"],
         "confidence_audit": p["confidence"],
@@ -1480,7 +1502,7 @@ def generate_briefing(
                 + json.dumps(reasoner_out.get("evidence_links") or [], ensure_ascii=False, indent=2)
             )
             patched_links_obj, rep_resp = llm_client.chat_json(
-                "repair", link_repair_sys, link_repair_user, max_tokens=4096
+                "repair", link_repair_sys, link_repair_user, max_tokens=16384
             )
             responses.append(rep_resp)
             repaired_by_model = rep_resp.model_tag

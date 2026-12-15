@@ -8,8 +8,8 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-_VALID_FORMS = frozenset({"10-K", "10-Q", "10-K/A", "10-Q/A", "20-F", "20-F/A", "6-K"})
-_ANNUAL_FORMS = frozenset({"10-K", "10-K/A", "20-F", "20-F/A"})
+_VALID_FORMS = frozenset({"10-K", "10-Q", "10-K/A", "10-Q/A", "20-F", "20-F/A", "40-F", "40-F/A", "6-K"})
+_ANNUAL_FORMS = frozenset({"10-K", "10-K/A", "20-F", "20-F/A", "40-F", "40-F/A"})
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 # 流量科目（利润表与现金流量表）优先级候选标签
@@ -21,6 +21,7 @@ FLOW_TAGS: dict[str, tuple[str, ...]] = {
         "SalesRevenueNet",
         "SalesRevenueGoodsNet",
         "SalesRevenueServicesNet",
+        "RevenueFromContractsWithCustomers",
         "Revenue",
     ),
     "gross_profit": ("GrossProfit",),
@@ -39,6 +40,7 @@ FLOW_TAGS: dict[str, tuple[str, ...]] = {
         "InterestExpenseDebt",
         "InterestExpenseNonoperating",
         "InterestAndDebtExpense",
+        "FinanceCosts",
     ),
     "tax_expense": ("IncomeTaxExpenseBenefit", "IncomeTaxExpenseContinuingOperations"),
     "pretax_income": (
@@ -59,14 +61,16 @@ FLOW_TAGS: dict[str, tuple[str, ...]] = {
         "ShareBasedCompensation",
         "AllocatedShareBasedCompensationExpense",
         "ExpenseFromSharebasedPaymentTransactionsWithEmployees",
+        "AdjustmentsForSharebasedPayments",
     ),
     "da_combined": (
         "DepreciationDepletionAndAmortization",
         "DepreciationAndAmortization",
         "DepreciationAmortizationAndAccretionNet",
         "AdjustmentsForDepreciationAndAmortisationExpense",
+        "DepreciationAndAmortisationExpense",
     ),
-    "depreciation_only": ("Depreciation",),
+    "depreciation_only": ("Depreciation", "DepreciationPropertyPlantAndEquipment"),
     "amortization_only": ("AmortizationOfIntangibleAssets",),
     "diluted_shares": (
         "WeightedAverageNumberOfDilutedSharesOutstanding",
@@ -104,6 +108,7 @@ INSTANT_TAGS: dict[str, tuple[str, ...]] = {
         "ConvertibleNotesPayable",
         "ConvertibleDebt",
         "NoncurrentPortionOfNoncurrentBorrowings",
+        "LongtermBorrowings",
     ),
     "st_debt": (
         "LongTermDebtCurrent",
@@ -132,7 +137,11 @@ INSTANT_TAGS: dict[str, tuple[str, ...]] = {
     "inventory": ("InventoryNet", "InventoryFinishedGoods"),
     "accounts_receivable": ("AccountsReceivableNetCurrent", "ReceivablesNetCurrent"),
     "accounts_payable": ("AccountsPayableCurrent", "AccountsPayableTradeCurrent"),
-    "common_shares_out": ("CommonStockSharesOutstanding", "EntityCommonStockSharesOutstanding"),
+    "common_shares_out": (
+        "CommonStockSharesOutstanding",
+        "EntityCommonStockSharesOutstanding",
+        "NumberOfSharesOutstanding",
+    ),
     "rpo_backlog": ("RevenueRemainingPerformanceObligation",),
 }
 

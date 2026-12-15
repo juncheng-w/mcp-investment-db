@@ -24,6 +24,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_fetch.add_argument("tickers", nargs="+", help="美股代码列表，例如 V MU ORCL")
     p_fetch.add_argument("--10k", dest="limit_10k", type=int, default=DEFAULT_FORM_LIMITS["10-K"])
     p_fetch.add_argument("--20f", dest="limit_20f", type=int, default=DEFAULT_FORM_LIMITS["20-F"])
+    p_fetch.add_argument("--40f", dest="limit_40f", type=int, default=DEFAULT_FORM_LIMITS["40-F"])
     p_fetch.add_argument("--10q", dest="limit_10q", type=int, default=DEFAULT_FORM_LIMITS["10-Q"])
     p_fetch.add_argument("--def14a", dest="limit_def14a", type=int, default=DEFAULT_FORM_LIMITS["DEF 14A"])
     p_fetch.add_argument("--8k", dest="limit_8k", type=int, default=DEFAULT_FORM_LIMITS["8-K"])
@@ -42,6 +43,7 @@ def main(argv: list[str] | None = None) -> int:
         form_limits = {
             "10-K": args.limit_10k,
             "20-F": args.limit_20f,
+            "40-F": args.limit_40f,
             "10-Q": args.limit_10q,
             "DEF 14A": args.limit_def14a,
             "8-K": args.limit_8k,

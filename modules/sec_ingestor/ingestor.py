@@ -24,10 +24,11 @@ from modules.core_store import (
 from .client import SecClient, SecIngestError
 from .parser import extract_clean_text
 
-# V1 默认抓取数量（兼顾历史周期覆盖与本地体积克制；外企 FPI 自动覆盖 20-F / 6-K，美股本土公司 0 额外请求）
+# V1 默认抓取数量（兼顾历史周期覆盖与本地体积克制；外企 FPI 自动覆盖 20-F / 40-F / 6-K，美股本土公司 0 额外请求）
 DEFAULT_FORM_LIMITS: dict[str, int] = {
     "10-K": 2,
     "20-F": 2,
+    "40-F": 2,
     "10-Q": 4,
     "DEF 14A": 1,
     "8-K": 5,
@@ -35,10 +36,11 @@ DEFAULT_FORM_LIMITS: dict[str, int] = {
     "4": 15,
 }
 
-# 注：20-F / 6-K 在 manifest 中分别复用 sec_10k / sec_8k 契约类型，保持 core_store 零破坏且下游 L1 切片自动生效
+# 注：20-F / 40-F / 6-K 在 manifest 中分别复用 sec_10k / sec_8k 契约类型，保持 core_store 零破坏且下游 L1 切片自动生效
 FORM_TO_DOC_TYPE: dict[str, str] = {
     "10-K": "sec_10k",
     "20-F": "sec_10k",
+    "40-F": "sec_10k",
     "10-Q": "sec_10q",
     "DEF 14A": "sec_def14a",
     "8-K": "sec_8k",
@@ -49,6 +51,7 @@ FORM_TO_DOC_TYPE: dict[str, str] = {
 FORM_TO_SUBDIR: dict[str, str] = {
     "10-K": "10-K",
     "20-F": "20-F",
+    "40-F": "40-F",
     "10-Q": "10-Q",
     "DEF 14A": "DEF14A",
     "8-K": "8-K",
@@ -354,6 +357,56 @@ def ingest_ticker(
                             err_msg = f"{type(exc).__name__}: {exc}"
                             errors.append({"artifact_id": ex_aid, "url": ex_url, "error": err_msg})
                             logger.warning("[%s] %s EX-99.1 拉取失败 (%s): %s", norm_ticker, form, ex_aid, err_msg)
+
+            # 加拿大 MJDS 40-F 正文通常仅为封面，实质 AIF / 财务报表 / MD&A 在 Exhibit 99.1–99.3
+            if form == "40-F":
+                for ex_tag, ex_doc in client.find_40f_exhibits(
+                    cik10, acc, item["primary_document"]
+                ):
+                    ex_aid = f"sec_40f_{ex_tag}_{fdate}_{acc}"
+                    ex_rel = f"sec/{subdir}/{fdate}_{acc}_{ex_tag}.txt"
+                    ex_target = ticker_vault / ex_rel
+                    if not force and ex_aid in existing_ok and ex_target.is_file():
+                        skipped += 1
+                        continue
+                    ex_url = client.build_filing_url(cik10, acc, ex_doc, is_form4=False)
+                    emit(
+                        "filings",
+                        f"[{idx}/{len(selected)}] 下载 40-F {ex_tag.upper()} ({fdate}: {ex_doc})",
+                    )
+                    try:
+                        ex_bytes = client.fetch_bytes(ex_url)
+                        if ex_bytes.strip():
+                            ex_clean = extract_clean_text(
+                                ex_bytes,
+                                ticker=norm_ticker,
+                                form=f"40-F {ex_tag.upper()}",
+                                filing_date=fdate,
+                                report_date=rdate,
+                                accession_number=acc,
+                                source_url=ex_url,
+                            )
+                            _atomic_write_bytes(ex_target, ex_clean.encode("utf-8"))
+                            record_artifact(
+                                config,
+                                norm_ticker,
+                                {
+                                    "artifact_id": ex_aid,
+                                    "source": "sec_edgar",
+                                    "doc_type": "sec_10k",
+                                    "period_end_date": rdate,
+                                    "filing_date": item["filing_date"],
+                                    "source_url": ex_url,
+                                    "relative_path": ex_rel,
+                                    "status": "ok",
+                                },
+                                cik=cik10,
+                            )
+                            downloaded += 1
+                    except Exception as exc:
+                        err_msg = f"{type(exc).__name__}: {exc}"
+                        errors.append({"artifact_id": ex_aid, "url": ex_url, "error": err_msg})
+                        logger.warning("[%s] 40-F %s 拉取失败 (%s): %s", norm_ticker, ex_tag, ex_aid, err_msg)
 
         final_status = "partial" if errors else "success"
         summary_msg = f"downloaded={downloaded}, skipped={skipped}, errors={len(errors)}"

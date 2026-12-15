@@ -444,6 +444,23 @@ class QualitativeCuratorTestCase(unittest.TestCase):
                 client.chat("reasoner", "sys", "user")
         self.assertEqual(call_count, 2)
 
+        # 验证思考模型被 max_tokens 截断时，报错信息透出思考字符数以便快速定位
+        trunc_sse = [
+            b'data: {"choices":[{"delta":{"reasoning_content":"deep thought..."}}]}\n',
+            b'data: {"choices":[{"delta":{"content":"{\\"partial\\":"},"finish_reason":"length"}]}\n',
+            b'data: [DONE]\n',
+        ]
+        with (
+            mock.patch.object(type(self.config), "resolve_llm_tier", return_value=ep),
+            mock.patch(
+                "modules.qualitative_curator.llm_client.urlopen_with_proxy_fallback",
+                return_value=_FakeSseResp(trunc_sse),
+            ),
+        ):
+            with self.assertRaises(LlmClientError) as trunc_ctx:
+                client.chat_json("reasoner", "sys", "user", max_tokens=4096)
+        self.assertIn("思考 15 字符", str(trunc_ctx.exception))
+
     # --- 7. 双语输出路由 (OUTPUT_LANG=en/zh) 与英文推理/防过拟合验证 ---
 
     def test_output_lang_en_and_zh_prompts_and_markdown_rendering(self) -> None:
@@ -470,6 +487,43 @@ class QualitativeCuratorTestCase(unittest.TestCase):
         for sp in fake_zh.system_prompts:
             self.assertIn("Simplified Chinese", sp)
             self.assertIn("verbatim", sp.lower())
+
+    def test_neutral_archetype_guidance_and_risk_traits(self) -> None:
+        from modules.qualitative_curator import (
+            get_archetype_prompt_guidance,
+            infer_deterministic_risk_traits,
+            merge_archetype_and_trait_guidance,
+        )
+
+        comp = get_archetype_prompt_guidance("compounder", {})
+        cyc = get_archetype_prompt_guidance("cyclical", {})
+        blob = json.dumps([comp, cyc])
+        for residue in ("payment rails", "interchange", "wafer/"):
+            self.assertNotIn(residue, blob.lower())
+
+        traits = infer_deterministic_risk_traits(
+            {
+                "recent_annuals": [
+                    {
+                        "capex_to_dep": 2.6,
+                        "net_debt_to_ebitda": 2.7,
+                        "dio": 120.0,
+                        "fcf_standard": 180.0,
+                        "net_income": 100.0,
+                    }
+                ]
+            }
+        )
+        self.assertEqual(traits, ["capex_surge", "cyclical_demand", "leveraged_ma", "prepayment_fcf"])
+
+        merged = merge_archetype_and_trait_guidance(
+            "compounder",
+            {},
+            ["commodity_royalty", "commodity_royalty", "unknown_ignored"],
+        )
+        self.assertEqual(merged["active_risk_traits"], ["commodity_royalty"])
+        self.assertGreater(len(merged["qualitative_focus"]), len(comp["qualitative_focus"]))
+        self.assertGreater(len(merged["red_team_themes"]), len(comp["red_team_themes"]))
 
 
 if __name__ == "__main__":

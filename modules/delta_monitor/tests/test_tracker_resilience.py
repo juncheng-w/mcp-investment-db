@@ -199,6 +199,52 @@ class TrackerResilienceTests(unittest.TestCase):
         self.assertTrue(expected_sub_path.is_file())
         self.assertEqual(latest_path.read_text(encoding="utf-8"), latest_snapshot)
 
+    def test_excluded_tier_and_strict_strike_zone_gating(self) -> None:
+        from modules.delta_monitor import (
+            get_ticker_policy,
+            load_tracking_policy,
+            set_ticker_policy,
+            should_escalate_ticker,
+        )
+
+        # 1. strike_zone 必须严格受 strike_zone_val_pctile 阈值门控（高估值时不得放行）
+        set_ticker_policy(self.config, "ORCL", tier="strike_zone", strike_zone_val_pctile=0.30)
+        orcl_pol = get_ticker_policy(load_tracking_policy(self.config), "ORCL")
+        self.assertFalse(orcl_pol["auto_escalate"])
+        ok_hi, reason_hi = should_escalate_ticker(
+            orcl_pol, {"pb_hist_percentile": 0.70, "ev_ebitda_hist_percentile": 0.80}
+        )
+        self.assertFalse(ok_hi)
+        self.assertIn("尚未跌破", reason_hi)
+
+        ok_lo, reason_lo = should_escalate_ticker(
+            orcl_pol, {"pb_hist_percentile": 0.50, "ev_ebitda_hist_percentile": 0.20}
+        )
+        self.assertTrue(ok_lo)
+        self.assertIn("击球区", reason_lo)
+
+        # 2. excluded 级别自动关闭 RSS、拦截升级并在全库巡检中被自动跳过
+        set_ticker_policy(self.config, "ORCL", tier="excluded", notes="价值陷阱归档")
+        orcl_ex = get_ticker_policy(load_tracking_policy(self.config), "ORCL")
+        self.assertFalse(orcl_ex["rss_enabled"])
+        self.assertFalse(orcl_ex["auto_escalate"])
+        ok_ex, _ = should_escalate_ticker(
+            orcl_ex, {"pb_hist_percentile": 0.0, "ev_ebitda_hist_percentile": 0.0}
+        )
+        self.assertFalse(ok_ex)
+
+        res = run_tracking_cycle(
+            self.config,
+            refresh_market=False,
+            refresh_sec=False,
+            refresh_rss=False,
+            with_ai=False,
+            as_of_date=date(2026, 12, 15),
+        )
+        self.assertEqual(res["tickers"], ["MU"])
+        self.assertEqual(res["excluded_tickers_skipped"], ["ORCL"])
+        self.assertFalse(res["is_subset_run"])
+
 
 if __name__ == "__main__":
     unittest.main()

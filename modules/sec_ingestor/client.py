@@ -208,3 +208,49 @@ class SecClient:
             return None
         candidates.sort(key=lambda x: (x[0], len(x[1]), x[1]))
         return candidates[0][1]
+
+    def find_40f_exhibits(
+        self,
+        cik10: str,
+        accession_number: str,
+        primary_document: str,
+        *,
+        max_exhibits: int = 3,
+    ) -> list[tuple[str, str]]:
+        """查询加拿大 40-F 目录 index.json，定位主要 Exhibit 99.1/99.2/99.3（AIF/财务报表/MD&A）。"""
+        cik_int = int(cik10)
+        acc_nodash = accession_number.replace("-", "")
+        idx_url = SEC_ARCHIVE_INDEX_URL.format(cik_int=cik_int, acc_nodash=acc_nodash)
+        try:
+            idx_data = self.fetch_json(idx_url)
+        except Exception:
+            return []
+
+        items = (idx_data.get("directory") or {}).get("item") or []
+        primary_l = primary_document.strip().lower()
+        best_by_slot: dict[int, tuple[int, str]] = {}
+        for it in items:
+            name = str(it.get("name") or "").strip()
+            low = name.lower()
+            if not name or low == primary_l or "index" in low:
+                continue
+            if not low.endswith(_TEXT_DOC_EXTS):
+                continue
+            if re.match(r"^r\d+\.htm", low):
+                continue
+            raw_size = it.get("size")
+            if raw_size is not None and str(raw_size).strip().isdigit():
+                if int(str(raw_size).strip()) < 20_000:
+                    continue
+            m = re.search(r"99[-_.d]?0?([123])(?:\D|$)", low)
+            if not m:
+                continue
+            slot = int(m.group(1))
+            cand = (len(name), name)
+            if slot not in best_by_slot or cand < best_by_slot[slot]:
+                best_by_slot[slot] = cand
+
+        out: list[tuple[str, str]] = []
+        for slot in sorted(best_by_slot)[:max_exhibits]:
+            out.append((f"ex99_{slot}", best_by_slot[slot][1]))
+        return out

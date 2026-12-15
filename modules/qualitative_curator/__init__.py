@@ -21,7 +21,11 @@ from .llm_client import (
     summarize_llm_responses,
 )
 from .locale import (
+    ALLOWED_RISK_TRAITS,
+    RISK_TRAIT_GUIDANCE,
     get_archetype_prompt_guidance,
+    infer_deterministic_risk_traits,
+    merge_archetype_and_trait_guidance,
     narrative_language_instruction,
     normalize_output_lang,
     resolve_output_lang,
@@ -34,15 +38,19 @@ from .pricing import (
 )
 
 __all__ = [
+    "ALLOWED_RISK_TRAITS",
     "LlmClient",
     "LlmClientError",
     "LlmResponse",
     "PROMPT_VERSION",
+    "RISK_TRAIT_GUIDANCE",
     "ValidationGateError",
     "calculate_usage_cost",
     "curate_ticker",
     "curate_tickers",
     "get_archetype_prompt_guidance",
+    "infer_deterministic_risk_traits",
+    "merge_archetype_and_trait_guidance",
     "merge_append_only_knowledge",
     "narrative_language_instruction",
     "normalize_output_lang",

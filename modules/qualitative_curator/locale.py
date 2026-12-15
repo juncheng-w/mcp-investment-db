@@ -27,8 +27,8 @@ ARCHETYPE_GUIDANCE_EN: dict[str, dict[str, Any]] = {
             "Management M&A discipline and capital allocation incentives (DEF 14A CD&A)",
         ],
         "red_team_themes": [
-            "Antitrust scrutiny, regulatory fee caps, or interchange legislation",
-            "Structural moat erosion from emerging payment rails or alternative platforms",
+            "Antitrust scrutiny, regulatory pricing caps, or adverse legislation",
+            "Structural moat erosion from emerging technology platforms or alternative distribution rails",
             "Valuation multiple compression triggered by modest deceleration from elevated multiples",
         ],
     },
@@ -36,7 +36,7 @@ ARCHETYPE_GUIDANCE_EN: dict[str, dict[str, Any]] = {
         "label": "Capital-Intensive / Inventory & Capacity Cycle",
         "qualitative_focus": [
             "Sequential changes (delta) in management commentary on end-demand, pricing, and channel inventory",
-            "CapEx discipline, wafer/capacity expansion, and utilization rates across company and peers",
+            "CapEx discipline, capacity expansion, and utilization rates across company and peers",
             "Through-cycle liquidity cushion and balance-sheet resilience during downturns",
         ],
         "red_team_themes": [
@@ -194,4 +194,136 @@ def get_archetype_prompt_guidance(
         "label": str(archetype_cfg.get("label_en") or archetype_cfg.get("label_zh") or archetype),
         "qualitative_focus": list(archetype_cfg.get("qualitative_focus") or []),
         "red_team_themes": list(archetype_cfg.get("red_team_themes") or []),
+    }
+
+
+RISK_TRAIT_GUIDANCE: dict[str, dict[str, Any]] = {
+    "cyclical_demand": {
+        "label": "Cyclical End-Demand / Backlog & Inventory Swing",
+        "qualitative_focus": [
+            "Book-to-bill trajectory, backlog conversion pace, and channel inventory restocking vs. destocking",
+        ],
+        "red_team_themes": [
+            "Peak-cycle backlog normalization or customer order deferrals driving sharp operating deleverage",
+        ],
+    },
+    "capex_surge": {
+        "label": "Elevated CapEx Cycle / Capital Intensity Inflection",
+        "qualitative_focus": [
+            "Capital-expenditure intensity (CapEx/Depreciation), multi-year purchase commitments, and incremental ROIC payback",
+        ],
+        "red_team_themes": [
+            "Sustained CapEx intensity depressing ex-SBC free cash flow and triggering a future depreciation cliff",
+        ],
+    },
+    "commodity_royalty": {
+        "label": "Commodity & Real-Asset Royalty / Streaming Exposure",
+        "qualitative_focus": [
+            "Realized price vs. organic volume/GEO growth, reserve depletion replacement, and operator jurisdiction/tax stability",
+        ],
+        "red_team_themes": [
+            "Spot commodity windfalls masking organic production depletion, mine shutdowns, or royalty/tax hikes",
+        ],
+    },
+    "prepayment_fcf": {
+        "label": "Prepayment & Working-Capital-Driven Cash Conversion",
+        "qualitative_focus": [
+            "Decomposition of operating cash flow into recurring net earnings vs. customer prepayments and deferred-revenue inflows",
+        ],
+        "red_team_themes": [
+            "Working-capital reversal draining apparent FCF conversion once new contract intake decelerates",
+        ],
+    },
+    "leveraged_ma": {
+        "label": "Debt-Funded M&A & Refinancing Leverage Risk",
+        "qualitative_focus": [
+            "Post-acquisition deleveraging milestones, goodwill/intangibles buildup, and debt maturity refinancing costs",
+        ],
+        "red_team_themes": [
+            "Debt-funded acquisition goodwill diluting ROIC while elevated refinancing rates constrain shareholder returns",
+        ],
+    },
+}
+
+ALLOWED_RISK_TRAITS = frozenset(RISK_TRAIT_GUIDANCE.keys())
+
+
+def infer_deterministic_risk_traits(metrics_ctx: dict[str, Any]) -> list[str]:
+    """Infer secondary L0 risk traits strictly from deterministic metrics (never reads 04_owner_notes/)."""
+    annuals = metrics_ctx.get("recent_annuals") or metrics_ctx.get("annuals") or []
+    quarters = (
+        metrics_ctx.get("recent_quarters")
+        or metrics_ctx.get("recent_quarterlies")
+        or metrics_ctx.get("quarterlies")
+        or []
+    )
+    rows: list[dict[str, Any]] = []
+    if annuals and isinstance(annuals[0], dict):
+        rows.append(annuals[0])
+    if quarters and isinstance(quarters[0], dict):
+        rows.append(quarters[0])
+
+    traits: set[str] = set()
+    for row in rows:
+        capex_dep = row.get("capex_to_dep")
+        if capex_dep is not None and float(capex_dep) >= 2.0:
+            traits.add("capex_surge")
+        nd_ebitda = row.get("net_debt_to_ebitda")
+        if nd_ebitda is not None and float(nd_ebitda) >= 2.5:
+            traits.add("leveraged_ma")
+        dio = row.get("dio")
+        if dio is not None and float(dio) >= 100.0:
+            traits.add("cyclical_demand")
+
+    if annuals and isinstance(annuals[0], dict):
+        ann0 = annuals[0]
+        fcf_std = ann0.get("fcf_standard")
+        net_inc = ann0.get("net_income")
+        if (
+            fcf_std is not None
+            and net_inc is not None
+            and float(net_inc) > 0
+            and float(fcf_std) / float(net_inc) >= 1.5
+        ):
+            traits.add("prepayment_fcf")
+
+    return sorted(traits)
+
+
+def merge_archetype_and_trait_guidance(
+    archetype: str,
+    archetype_cfg: dict[str, Any],
+    risk_traits: list[str] | None = None,
+) -> dict[str, Any]:
+    """Merge primary archetype guidance with validated secondary risk traits (deduplicated)."""
+    base = get_archetype_prompt_guidance(archetype, archetype_cfg)
+    focus = list(base["qualitative_focus"])
+    themes = list(base["red_team_themes"])
+    focus_seen = set(focus)
+    theme_seen = set(themes)
+
+    active_traits: list[str] = []
+    trait_labels: list[str] = []
+    for raw in risk_traits or []:
+        tid = str(raw or "").strip().lower()
+        spec = RISK_TRAIT_GUIDANCE.get(tid)
+        if spec is None or tid in active_traits:
+            continue
+        active_traits.append(tid)
+        trait_labels.append(spec["label"])
+        for item in spec.get("qualitative_focus") or []:
+            if item not in focus_seen:
+                focus.append(item)
+                focus_seen.add(item)
+        for item in spec.get("red_team_themes") or []:
+            if item not in theme_seen:
+                themes.append(item)
+                theme_seen.add(item)
+
+    return {
+        "label": base["label"],
+        "qualitative_focus": focus,
+        "red_team_themes": themes,
+        "active_risk_traits": sorted(active_traits),
+        "risk_trait_labels": trait_labels,
     }
