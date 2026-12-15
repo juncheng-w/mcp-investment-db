@@ -36,9 +36,13 @@ _SERVER_INSTRUCTIONS = (
     "3. Tone & presentation: write in a calm, neutral, evidence-first institutional research style. "
     "Avoid sensationalist adjectives, informal idioms, or internal system jargon (such as internal "
     "tier labels or zone codes) unless directly relevant. Respond in the user's conversation language.\n"
-    "4. Scoped research notes (`04_owner_notes`) follow strict two-phase confirmation: always call "
-    "`propose_owner_note_update` first, present the preview verbatim to the user, and call "
-    "`commit_owner_note_update(confirmed=true)` only after explicit user approval.\n"
+    "4. Scoped research notes (`04_owner_notes`) follow strict two-phase confirmation: call "
+    "`get_owner_notes` directly to read existing macro, theme, or ticker notes (including note-only "
+    "tickers) instead of chaining `list_companies`, `get_evidence_links`, and `get_decision_dossier`. "
+    "When updating an existing note, prefer `patch_mode='append'` or `section_edits` in "
+    "`propose_owner_note_update`, present `diff_preview` (plus full text only for new notes or when "
+    "requested) for explicit user approval, and call `commit_owner_note_update(confirmed=true)` only "
+    "after explicit approval.\n"
     "5. Async background jobs: after calling any `dispatch_*` tool—or when `get_job_status` returns "
     "`queued` or `running`—report the `job_id`, progress, and estimated completion time immediately "
     "and end your turn. Never poll `get_job_status` in a loop within the same turn, and never run "
@@ -60,6 +64,7 @@ _SAFE_LOG_ARG_KEYS = (
     "mandate_id",
     "scope",
     "theme_id",
+    "patch_mode",
     "force_sec",
     "action",
     "detail_level",
@@ -106,6 +111,21 @@ def _summarize_tool_result_for_log(tool_name: str, result: Any) -> str:
             return f"recent_jobs={len(result.get('recent_jobs') or [])}"
     if tool_name == "get_decision_dossier":
         return f"dossiers={len(result.get('dossiers') or [])}"
+    if tool_name == "get_owner_notes":
+        if "exists" in result:
+            return f"scope={result.get('scope')} exists={result.get('exists')}"
+        if "tickers" in result:
+            return f"scope={result.get('scope')} tickers={len(result.get('tickers') or [])}"
+        if "themes" in result:
+            return f"scope={result.get('scope')} themes={len(result.get('themes') or [])}"
+        return f"scope={result.get('scope')}"
+    if tool_name == "ingest_market_event":
+        if result.get("mode") == "fanout":
+            targets = len(result.get("target_tickers") or [])
+            added = result.get("total_added_pending", 0)
+            return f"mode=fanout targets={targets} added={added}"
+        ing = result.get("ingest") or {}
+        return f"added={ing.get('added_pending_count', 0)}"
     if tool_name == "list_companies":
         return f"companies={len(result.get('companies') or [])}"
     return f"keys={len(result)}"

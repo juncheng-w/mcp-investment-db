@@ -493,8 +493,10 @@ class McpServerTests(unittest.TestCase):
         )
         lines = [json.loads(line) for line in proc.stdout.strip().splitlines()]
         self.assertEqual(len(lines), 3)
-        self.assertEqual(len(lines[1]["result"]["tools"]), 17)
-        self.assertIn("get_api_cost_summary", {t["name"] for t in lines[1]["result"]["tools"]})
+        self.assertEqual(len(lines[1]["result"]["tools"]), 18)
+        stdio_tool_names = {t["name"] for t in lines[1]["result"]["tools"]}
+        self.assertIn("get_api_cost_summary", stdio_tool_names)
+        self.assertIn("get_owner_notes", stdio_tool_names)
         self.assertEqual(lines[2]["result"]["structuredContent"]["count"], 1)
         self.assertEqual(lines[2]["result"]["structuredContent"]["companies"][0]["ticker"], "MU")
 
@@ -1282,7 +1284,27 @@ class McpServerTests(unittest.TestCase):
         tools_resp = proto.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         assert tools_resp is not None
         tools = tools_resp["result"]["tools"]
-        self.assertEqual(len(tools), 17)
+        self.assertEqual(len(tools), 18)
+        read_only_names = {
+            "list_companies",
+            "get_decision_dossier",
+            "get_owner_notes",
+            "search_raw_filings",
+            "get_evidence_links",
+            "get_latest_briefing",
+            "get_job_status",
+            "get_api_cost_summary",
+        }
+        for tool_def in tools:
+            ann = tool_def.get("annotations")
+            self.assertIsInstance(ann, dict, f"Missing annotations on {tool_def['name']}")
+            for key in ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"):
+                self.assertIsInstance(ann[key], bool, f"{tool_def['name']} annotation {key} must be bool")
+            if tool_def["name"] in read_only_names:
+                self.assertTrue(ann["readOnlyHint"], f"{tool_def['name']} should be readOnlyHint=True")
+                self.assertFalse(ann["destructiveHint"], f"{tool_def['name']} should be destructiveHint=False")
+            else:
+                self.assertFalse(ann["readOnlyHint"], f"{tool_def['name']} should be readOnlyHint=False")
         tools_blob = json.dumps(tools, ensure_ascii=False)
         self.assertIsNone(re.search(r"[\u4e00-\u9fff]", tools_blob))
         for bad in ("QQ", "CHIPS", "Taiwan", "ORCL", "MU"):
@@ -1340,7 +1362,10 @@ class McpServerTests(unittest.TestCase):
             }
         )
         assert note_resp is not None
-        self.assertIn("propose_owner_note_update", note_resp["result"]["messages"][0]["content"]["text"])
+        note_prompt_text = note_resp["result"]["messages"][0]["content"]["text"]
+        self.assertIn("get_owner_notes", note_prompt_text)
+        self.assertIn("propose_owner_note_update", note_prompt_text)
+        self.assertIn("diff_preview", note_prompt_text)
 
         bad_name = proto.handle_message(
             {"jsonrpc": "2.0", "id": 8, "method": "prompts/get", "params": {"name": "nonexistent"}}
@@ -1440,6 +1465,250 @@ class McpServerTests(unittest.TestCase):
             {"proposal_id": prop_ant["proposal_id"], "confirmed": True},
         )
         self.assertEqual(res_ant["status"], "committed")
+
+    def test_get_owner_notes_incremental_diff_and_theme_event_fanout(self) -> None:
+        from modules.mcp_server.jobs import JobManager
+        from modules.mcp_server.owner_notes import OwnerNotesError
+        from modules.mcp_server.tools import McpToolRegistry, ToolExecutionError
+
+        jm = JobManager(self.app_cfg.data_dir / "_mcp_state" / "jobs_opt_test.json")
+        reg = McpToolRegistry(self.app_cfg, jm)
+
+        # 1. Setup macro, theme, DB ticker (MU), and note-only ticker (ANT)
+        p_macro = reg.call_tool(
+            "propose_owner_note_update",
+            {
+                "scope": "macro",
+                "action_type": "add",
+                "reason_summary": "Initial macro baseline",
+                "investment_thesis_and_horizon": "- Rates remain restrictive in 2027.",
+                "valuation_anchor_and_kill_criteria": "- Red line 1: Core PCE drops below 2.3%.",
+            },
+        )
+        reg.call_tool("commit_owner_note_update", {"proposal_id": p_macro["proposal_id"], "confirmed": True})
+
+        p_theme = reg.call_tool(
+            "propose_owner_note_update",
+            {
+                "scope": "theme",
+                "theme_id": "Theme:Real_Asset_Pricing_Power",
+                "action_type": "add",
+                "reason_summary": "Initial theme baseline",
+                "core_positioning": "Asset-light real asset tollbooths",
+                "investment_thesis_and_horizon": "- Inflation pass-through remains resilient.",
+                "valuation_anchor_and_kill_criteria": "- Watch water/gas pricing stability.",
+            },
+        )
+        reg.call_tool("commit_owner_note_update", {"proposal_id": p_theme["proposal_id"], "confirmed": True})
+
+        p_mu = reg.call_tool(
+            "propose_owner_note_update",
+            {
+                "scope": "ticker",
+                "ticker": "MU",
+                "action_type": "add",
+                "reason_summary": "Attach MU to Real_Asset_Pricing_Power for fan-out test",
+                "linked_themes": ["Theme:Real_Asset_Pricing_Power"],
+                "investment_thesis_and_horizon": "- Memory supply discipline check.",
+            },
+        )
+        reg.call_tool("commit_owner_note_update", {"proposal_id": p_mu["proposal_id"], "confirmed": True})
+
+        (self.app_cfg.owner_notes_dir / "ANT.md").write_text(
+            "# Owner Notes: ANT\n\n"
+            "- **已确认原型（Archetype）**：`待确认`\n"
+            "- **挂载的行业/宏观主题（Themes）**：`Theme:Real_Asset_Pricing_Power`\n\n"
+            "## 我的投资逻辑、持有期与宏观/行业敞口\n- Note-only frontier model anchor.\n",
+            encoding="utf-8",
+        )
+
+        # 2. get_owner_notes across all scopes (including note-only ANT without DB error)
+        macro_read = reg.call_tool("get_owner_notes", {"scope": "macro"})
+        self.assertTrue(macro_read["exists"])
+        self.assertIn("Rates remain restrictive in 2027.", macro_read["content"])
+        self.assertIn("MU", macro_read["affected_tickers"])
+        self.assertEqual(len(macro_read["theme_notes_summary"]), 1)
+        self.assertEqual(macro_read["theme_notes_summary"][0]["theme_id"], "Theme:Real_Asset_Pricing_Power")
+
+        ant_read = reg.call_tool("get_owner_notes", {"scope": "ticker", "ticker": "ANT"})
+        self.assertTrue(ant_read["exists"])
+        self.assertFalse(ant_read["in_database"])
+        self.assertIn("Note-only frontier model anchor.", ant_read["content"])
+        self.assertEqual(ant_read["linked_themes"], ["Theme:Real_Asset_Pricing_Power"])
+        self.assertIn("Theme:Real_Asset_Pricing_Power", ant_read["linked_theme_notes"])
+
+        all_read = reg.call_tool("get_owner_notes", {"scope": "all"})
+        self.assertTrue(all_read["macro"]["exists"])
+        self.assertEqual(all_read["note_only_tickers"], ["ANT"])
+
+        theme_all = reg.call_tool("get_owner_notes", {"scope": "theme"})
+        self.assertIn("Theme:Real_Asset_Pricing_Power", theme_all["themes"])
+
+        theme_one = reg.call_tool(
+            "get_owner_notes",
+            {"scope": "theme", "theme_id": "Theme:Real_Asset_Pricing_Power"},
+        )
+        self.assertEqual(sorted(theme_one["affected_tickers"]), ["ANT", "MU"])
+
+        ticker_idx = reg.call_tool("get_owner_notes", {"scope": "ticker"})
+        self.assertEqual(ticker_idx["count"], 2)
+        self.assertEqual(ticker_idx["note_only_tickers"], ["ANT"])
+
+        with self.assertRaises(OwnerNotesError):
+            reg.call_tool("get_owner_notes", {"scope": "invalid_scope"})
+
+        # 3. Incremental patch_mode='append' + diff_preview + include_pending_proposals
+        p_append = reg.call_tool(
+            "propose_owner_note_update",
+            {
+                "scope": "macro",
+                "action_type": "revise",
+                "patch_mode": "append",
+                "reason_summary": "Add SPR depletion tail risk",
+                "investment_thesis_and_horizon": "- US SPR dropped to 263.1M bbl.",
+                "valuation_anchor_and_kill_criteria": "- Red line 2: Brent spikes above $95/bbl.",
+            },
+        )
+        self.assertEqual(p_append["patch_mode"], "append")
+        self.assertIn("--- a/MARKET.md", p_append["diff_preview"])
+        self.assertIn("+- US SPR dropped to 263.1M bbl.", p_append["diff_preview"])
+        self.assertIn("+- Red line 2: Brent spikes above $95/bbl.", p_append["diff_preview"])
+        self.assertGreaterEqual(p_append["diff_stats"]["added_lines"], 3)
+        self.assertIn("Rates remain restrictive in 2027.", p_append["proposed_content"])
+        self.assertIn("theme_notes_summary", p_append)
+
+        pending_check = reg.call_tool(
+            "get_owner_notes",
+            {"scope": "macro", "include_pending_proposals": True},
+        )
+        self.assertEqual(len(pending_check["pending_proposals"]), 1)
+        self.assertEqual(pending_check["pending_proposals"][0]["proposal_id"], p_append["proposal_id"])
+
+        c_append = reg.call_tool(
+            "commit_owner_note_update",
+            {"proposal_id": p_append["proposal_id"], "confirmed": True},
+        )
+        self.assertIn("theme_notes_summary", c_append)
+
+        pending_after = reg.call_tool(
+            "get_owner_notes",
+            {"scope": "macro", "include_pending_proposals": True},
+        )
+        self.assertEqual(pending_after["pending_proposals"], [])
+
+        # patch_mode='append' unions linked_themes on ticker notes
+        p_mu_append = reg.call_tool(
+            "propose_owner_note_update",
+            {
+                "scope": "ticker",
+                "ticker": "MU",
+                "action_type": "revise",
+                "patch_mode": "append",
+                "reason_summary": "Union linked theme without dropping existing theme",
+                "linked_themes": ["Theme:Memory_Supply_Discipline"],
+            },
+        )
+        self.assertIn("Theme:Real_Asset_Pricing_Power", p_mu_append["proposed_content"])
+        self.assertIn("Theme:Memory_Supply_Discipline", p_mu_append["proposed_content"])
+
+        # 4. Exact section_edits + error boundary checks
+        p_edit = reg.call_tool(
+            "propose_owner_note_update",
+            {
+                "scope": "macro",
+                "action_type": "revise",
+                "reason_summary": "Refine SPR figure phrasing in place",
+                "section_edits": [
+                    {
+                        "target": "- US SPR dropped to 263.1M bbl.",
+                        "replacement": "- US SPR dropped to 263.1M bbl (40-year low).",
+                    }
+                ],
+            },
+        )
+        self.assertIn("40-year low", p_edit["proposed_content"])
+        self.assertIn("-- US SPR dropped to 263.1M bbl.", p_edit["diff_preview"])
+
+        with self.assertRaises(OwnerNotesError):
+            reg.call_tool(
+                "propose_owner_note_update",
+                {
+                    "scope": "macro",
+                    "action_type": "revise",
+                    "reason_summary": "Missing target",
+                    "section_edits": [{"target": "NONEXISTENT_STRING", "replacement": "X"}],
+                },
+            )
+        with self.assertRaises(OwnerNotesError):
+            reg.call_tool(
+                "propose_owner_note_update",
+                {
+                    "scope": "macro",
+                    "action_type": "revise",
+                    "reason_summary": "Ambiguous target",
+                    "section_edits": [{"target": "-", "replacement": "*"}],
+                },
+            )
+        with self.assertRaises(OwnerNotesError):
+            reg.call_tool(
+                "propose_owner_note_update",
+                {
+                    "scope": "ticker",
+                    "ticker": "ZZZ",
+                    "action_type": "revise",
+                    "reason_summary": "No existing file",
+                    "section_edits": [{"target": "foo", "replacement": "bar"}],
+                },
+            )
+
+        # 5. ingest_market_event theme_id fan-out, note-only skipping, deduplication, and validation
+        fan1 = reg.call_tool(
+            "ingest_market_event",
+            {
+                "theme_id": "Theme:Real_Asset_Pricing_Power",
+                "title": "US SPR Drops To 263.1M Barrels With 2027 Swap Repayments Pending",
+                "summary": "Physical buffer depleted ahead of 2027 exchange returns.",
+                "triage_now": False,
+            },
+        )
+        self.assertEqual(fan1["mode"], "fanout")
+        self.assertEqual(fan1["theme_id"], "Theme:Real_Asset_Pricing_Power")
+        self.assertEqual(fan1["target_tickers"], ["MU"])
+        self.assertEqual(fan1["skipped_note_only_tickers"], ["ANT"])
+        self.assertEqual(fan1["total_added_pending"], 1)
+
+        fan_dup = reg.call_tool(
+            "ingest_market_event",
+            {
+                "theme_id": "Theme:Real_Asset_Pricing_Power",
+                "title": "US SPR Drops To 263.1M Barrels With 2027 Swap Repayments Pending",
+                "triage_now": False,
+            },
+        )
+        self.assertEqual(fan_dup["total_added_pending"], 0)
+        self.assertEqual(fan_dup["total_duplicates_skipped"], 1)
+
+        fan_multi = reg.call_tool(
+            "ingest_market_event",
+            {
+                "tickers": ["MU", "ANT"],
+                "title": "Hyperscaler Memory Supply Tightens Further",
+                "triage_now": False,
+            },
+        )
+        self.assertEqual(fan_multi["mode"], "fanout")
+        self.assertIsNone(fan_multi["theme_id"])
+        self.assertEqual(fan_multi["target_tickers"], ["MU"])
+        self.assertEqual(fan_multi["skipped_note_only_tickers"], ["ANT"])
+        self.assertEqual(fan_multi["total_added_pending"], 1)
+
+        with self.assertRaises(ToolExecutionError):
+            reg.call_tool("ingest_market_event", {"title": "Missing target"})
+        with self.assertRaises(ToolExecutionError):
+            reg.call_tool(
+                "ingest_market_event",
+                {"theme_id": "Theme:Enterprise_IT_Spend", "title": "Unlinked theme"},
+            )
 
 
 if __name__ == "__main__":

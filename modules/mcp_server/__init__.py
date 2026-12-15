@@ -14,6 +14,7 @@ from .owner_notes import (
     OwnerNotesError,
     commit_owner_note_update,
     propose_owner_note_update,
+    read_owner_notes,
     rollback_owner_note,
 )
 from .prompts import McpPromptRegistry, PromptError
@@ -32,5 +33,6 @@ __all__ = [
     "load_mcp_config",
     "load_smtp_config",
     "propose_owner_note_update",
+    "read_owner_notes",
     "rollback_owner_note",
 ]

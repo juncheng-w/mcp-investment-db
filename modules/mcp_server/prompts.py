@@ -219,11 +219,15 @@ class McpPromptRegistry:
             text = (
                 f"Prepare a scoped update to `04_owner_notes` (`scope='{scope}'`, {target_clause}).\n\n"
                 "Workflow:\n"
-                "1. Inspect the current note state first (`get_decision_dossier` or `get_evidence_links`).\n"
-                "2. Call `propose_owner_note_update` with `scope`, target identifier, `action_type` "
-                "(`add` | `revise` | `overturn`), `reason_summary`, and updated structured sections.\n"
-                "3. Present the proposed diff/preview verbatim to the user and ask for explicit approval.\n"
-                "4. Only after the user explicitly confirms, call `commit_owner_note_update(proposal_id=..., confirmed=true)`."
+                "1. Call `get_owner_notes` directly for the target scope/identifier to inspect existing note text "
+                "(including note-only tickers without a database record).\n"
+                "2. Call `propose_owner_note_update` using `patch_mode='append'` or `section_edits` for "
+                "incremental changes to an existing note (or `patch_mode='replace'` for new notes or full rewrites).\n"
+                "3. Present `diff_preview` and a concise summary to the user (include `proposed_content` in full "
+                "only when creating a new note or explicitly requested) and ask for explicit approval.\n"
+                "4. Only after the user explicitly confirms, call `commit_owner_note_update(proposal_id=..., confirmed=true)`. "
+                "When the update originates from a concrete market or sector news event, offer to also record the "
+                "objective event via `ingest_market_event` (using `ticker`, `tickers`, or `theme_id`) for downstream triage."
             )
             return {
                 "description": f"Two-phase research note update ({scope}).",

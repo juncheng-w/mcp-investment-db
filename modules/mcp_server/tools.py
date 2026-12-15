@@ -14,6 +14,7 @@ from modules.briefing_engine import (
     generate_briefing,
     load_evidence_links,
     load_layered_owner_notes,
+    normalize_theme_id,
     query_links_for_ticker,
     validate_mandate,
 )
@@ -45,9 +46,42 @@ from .jobs import JobManager
 from .notifier import format_duration
 from .owner_notes import (
     commit_owner_note_update,
+    find_affected_tickers_for_scope,
     propose_owner_note_update,
+    read_owner_notes,
     rollback_owner_note,
 )
+
+_ANNOT_READ_ONLY = {
+    "readOnlyHint": True,
+    "destructiveHint": False,
+    "idempotentHint": True,
+    "openWorldHint": False,
+}
+_ANNOT_LOCAL_WRITE = {
+    "readOnlyHint": False,
+    "destructiveHint": False,
+    "idempotentHint": False,
+    "openWorldHint": False,
+}
+_ANNOT_LOCAL_IDEMPOTENT = {
+    "readOnlyHint": False,
+    "destructiveHint": False,
+    "idempotentHint": True,
+    "openWorldHint": False,
+}
+_ANNOT_EVENT_INGEST = {
+    "readOnlyHint": False,
+    "destructiveHint": False,
+    "idempotentHint": True,
+    "openWorldHint": True,
+}
+_ANNOT_EXTERNAL_OP = {
+    "readOnlyHint": False,
+    "destructiveHint": False,
+    "idempotentHint": False,
+    "openWorldHint": True,
+}
 
 
 class ToolExecutionError(ValueError):
@@ -669,6 +703,7 @@ class McpToolRegistry:
                     "Also reports owner_context_summary including note_only_tickers present in 04_owner_notes/ "
                     "without a database record yet."
                 ),
+                "annotations": dict(_ANNOT_READ_ONLY),
                 "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
             },
             {
@@ -681,6 +716,7 @@ class McpToolRegistry:
                     "deduplicated evidence links. Use detail_level='compact' (default), 'standard' (adds aggregated "
                     "open-market Form 4 insider trades with exercises/tax-withholding folded), or 'full'."
                 ),
+                "annotations": dict(_ANNOT_READ_ONLY),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -696,6 +732,41 @@ class McpToolRegistry:
                 },
             },
             {
+                "name": "get_owner_notes",
+                "description": (
+                    "Synchronous, 0-token direct reader for scoped research notes (04_owner_notes/). "
+                    "Use this directly before proposing note edits instead of chaining list_companies, "
+                    "get_evidence_links, and get_decision_dossier. Supports scope='all' (index + macro content), "
+                    "'macro' (global market note + theme summaries), 'theme' (specific or all theme notes), and "
+                    "'ticker' (reads disk markdown directly, including note-only tickers without a database record)."
+                ),
+                "annotations": dict(_ANNOT_READ_ONLY),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "scope": {
+                            "type": "string",
+                            "enum": ["all", "macro", "theme", "ticker"],
+                            "default": "all",
+                            "description": "Note scope to inspect: all (default), macro, theme, or ticker.",
+                        },
+                        "ticker": {
+                            "type": "string",
+                            "description": "Optional when scope='ticker'; omit to list all ticker note summaries.",
+                        },
+                        "theme_id": {
+                            "type": "string",
+                            "description": "Optional when scope='theme', e.g. 'Theme:Sector_Supply_Cycle'; omit to read all theme notes.",
+                        },
+                        "include_pending_proposals": {
+                            "type": "boolean",
+                            "default": False,
+                            "description": "When true, includes unconfirmed pending proposals for the requested scope.",
+                        },
+                    },
+                },
+            },
+            {
                 "name": "search_raw_filings",
                 "description": (
                     "Synchronous full-text search across local raw filings (10-K/20-F/10-Q/8-K/6-K/DEF 14A/"
@@ -703,6 +774,7 @@ class McpToolRegistry:
                     "front-matter glossary skipping, co-occurrence filtering (match_mode='all' e.g. ['covenant', 'repurchase']), "
                     "relevance ranking, section filtering, and pagination."
                 ),
+                "annotations": dict(_ANNOT_READ_ONLY),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -757,6 +829,7 @@ class McpToolRegistry:
                     "Synchronous query returning the Theme hub catalog and bi-directional evidence links "
                     "(supports/contradicts/depends_on/falsifies), optionally filtered by ticker."
                 ),
+                "annotations": dict(_ANNOT_READ_ONLY),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -773,6 +846,7 @@ class McpToolRegistry:
                     "Synchronous read listing and returning archived Markdown briefings and delta/tracker "
                     "reports from data/05_briefings/."
                 ),
+                "annotations": dict(_ANNOT_READ_ONLY),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -790,6 +864,7 @@ class McpToolRegistry:
                     "Theme alerts. Defaults to 0-token deterministic checks; set with_ai=true for AI kill-criteria "
                     "evaluation, and commit_baseline=true only after reviewing deltas."
                 ),
+                "annotations": dict(_ANNOT_EXTERNAL_OP),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -807,9 +882,12 @@ class McpToolRegistry:
                     "strictly separated: scope='macro' for global market context (04_owner_notes/_macro/MARKET.md); "
                     "scope='theme' for sector/theme cycles (04_owner_notes/_themes/<Slug>.md); scope='ticker' "
                     "(default) for company-specific thesis, horizon, linked themes, and valuation anchors "
-                    "(04_owner_notes/<TICKER>.md). Generates a preview only; never modifies live notes until "
-                    "confirmed via commit_owner_note_update."
+                    "(04_owner_notes/<TICKER>.md). Prefer patch_mode='append' or section_edits for incremental "
+                    "updates on existing notes to avoid rewriting unaffected sections, and present the returned "
+                    "diff_preview to the user. Generates a preview only; never modifies live notes until confirmed "
+                    "via commit_owner_note_update."
                 ),
+                "annotations": dict(_ANNOT_LOCAL_WRITE),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -828,6 +906,30 @@ class McpToolRegistry:
                             "description": "Required when scope='theme', e.g. 'Theme:Sector_Supply_Cycle'.",
                         },
                         "action_type": {"type": "string", "enum": ["add", "revise", "overturn"]},
+                        "patch_mode": {
+                            "type": "string",
+                            "enum": ["replace", "append"],
+                            "default": "replace",
+                            "description": "replace=overwrite provided sections (default); append=append provided text onto existing sections and union linked_themes.",
+                        },
+                        "section_edits": {
+                            "type": "array",
+                            "description": "Optional exact in-place text replacements applied within editable sections of an existing note.",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "target": {
+                                        "type": "string",
+                                        "description": "Exact unique substring in an editable section to replace.",
+                                    },
+                                    "replacement": {
+                                        "type": "string",
+                                        "description": "Replacement text for the matched substring.",
+                                    },
+                                },
+                                "required": ["target", "replacement"],
+                            },
+                        },
                         "reason_summary": {
                             "type": "string",
                             "description": "Concise summary of why the thesis is being added, revised, or overturned.",
@@ -864,6 +966,7 @@ class McpToolRegistry:
                     "preview. Pass proposal_id from propose_owner_note_update with confirmed=true to snapshot the "
                     "previous version under _history/, update the note, and return affected tickers for macro/theme edits."
                 ),
+                "annotations": dict(_ANNOT_LOCAL_WRITE),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -879,6 +982,7 @@ class McpToolRegistry:
                     "List _history/ snapshots or roll back a scoped note (ticker, macro, or theme) to a prior "
                     "version. Defaults to confirmed=false (list snapshots only); set confirmed=true to restore."
                 ),
+                "annotations": dict(_ANNOT_LOCAL_WRITE),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -902,6 +1006,7 @@ class McpToolRegistry:
                     "job_id and ETA—report to the user and end your turn without polling get_job_status (email "
                     "notification is sent on completion if SMTP is configured). Provide archetype for new tickers."
                 ),
+                "annotations": dict(_ANNOT_EXTERNAL_OP),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -927,6 +1032,7 @@ class McpToolRegistry:
                     "for the given tickers (never reads 04_owner_notes/). Immediately returns job_id and ETA—"
                     "report to the user and end your turn without polling get_job_status."
                 ),
+                "annotations": dict(_ANNOT_EXTERNAL_OP),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -944,6 +1050,7 @@ class McpToolRegistry:
                     "tickers and active job deduplication—pass the full ticker list in one call. Report job_id "
                     "and ETA immediately and end your turn without polling. For interactive Q&A, prefer 0-token get_decision_dossier."
                 ),
+                "annotations": dict(_ANNOT_EXTERNAL_OP),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -964,6 +1071,7 @@ class McpToolRegistry:
                     "(omit job_id to list recent jobs). If status is queued or running, report progress to the "
                     "user and end your turn immediately—never poll in a loop."
                 ),
+                "annotations": dict(_ANNOT_READ_ONLY),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -978,6 +1086,7 @@ class McpToolRegistry:
                     "budget gates (core=auto-escalate allowed; strike_zone=valuation threshold escalation; "
                     "watchlist=triage tier only with zero automatic high-tier calls)."
                 ),
+                "annotations": dict(_ANNOT_LOCAL_IDEMPOTENT),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -1005,14 +1114,28 @@ class McpToolRegistry:
             {
                 "name": "ingest_market_event",
                 "description": (
-                    "Append a market news item or sector signal to a ticker's event_inbox.jsonl (with hash "
-                    "deduplication). Set triage_now=true to immediately run budget-gated triage against active "
-                    "falsification criteria."
+                    "Append an objective market news item or sector signal to event_inbox.jsonl (with hash "
+                    "deduplication). Accepts a single ticker, a tickers array, or a theme_id (which fans out "
+                    "to all tracked database companies linked to that Theme). Set triage_now=true to immediately "
+                    "run budget-gated triage against active falsification criteria."
                 ),
+                "annotations": dict(_ANNOT_EVENT_INGEST),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
-                        "ticker": {"type": "string"},
+                        "ticker": {
+                            "type": "string",
+                            "description": "Single ticker symbol (optional if tickers or theme_id is provided).",
+                        },
+                        "tickers": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Optional list of ticker symbols for multi-company event fan-out.",
+                        },
+                        "theme_id": {
+                            "type": "string",
+                            "description": "Optional Theme hub ID (e.g. 'Theme:Sector_Supply_Cycle') to fan out the event across all linked database companies.",
+                        },
                         "title": {"type": "string"},
                         "summary": {"type": "string"},
                         "source": {"type": "string", "default": "mcp"},
@@ -1021,7 +1144,7 @@ class McpToolRegistry:
                         "triage_now": {"type": "boolean", "default": False},
                         "force_no_escalate": {"type": "boolean", "default": False},
                     },
-                    "required": ["ticker", "title"],
+                    "required": ["title"],
                 },
             },
             {
@@ -1032,6 +1155,7 @@ class McpToolRegistry:
                     "budget-gated escalation -> cross-company Theme propagation -> dynamic_tracker_latest.md). "
                     "Report job_id and ETA immediately and end your turn without polling."
                 ),
+                "annotations": dict(_ANNOT_EXTERNAL_OP),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -1055,6 +1179,7 @@ class McpToolRegistry:
                     "Synchronous, 0-token query of the LLM API cost ledger: returns today, 7-day, month-to-date, "
                     "and cumulative token usage, per-model breakdown, estimated cost, and recent run records."
                 ),
+                "annotations": dict(_ANNOT_READ_ONLY),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -1084,6 +1209,15 @@ class McpToolRegistry:
                 self.config,
                 _safe_tickers(args.get("tickers")),
                 detail_level=str(args.get("detail_level") or "compact"),
+            )
+
+        if name == "get_owner_notes":
+            return read_owner_notes(
+                self.config,
+                scope=str(args.get("scope") or "all"),
+                ticker=args.get("ticker"),
+                theme_id=args.get("theme_id"),
+                include_pending_proposals=bool(args.get("include_pending_proposals", False)),
             )
 
         if name == "search_raw_filings":
@@ -1138,6 +1272,8 @@ class McpToolRegistry:
         if name == "propose_owner_note_update":
             lt_raw = args.get("linked_themes")
             lt_val = list(lt_raw) if isinstance(lt_raw, list) else None
+            se_raw = args.get("section_edits")
+            se_val = list(se_raw) if isinstance(se_raw, list) else None
             return propose_owner_note_update(
                 self.config,
                 scope=str(args.get("scope") or "ticker"),
@@ -1150,6 +1286,8 @@ class McpToolRegistry:
                 valuation_anchor_and_kill_criteria=args.get("valuation_anchor_and_kill_criteria"),
                 core_positioning=args.get("core_positioning"),
                 linked_themes=lt_val,
+                patch_mode=str(args.get("patch_mode") or "replace"),
+                section_edits=se_val,
             )
 
         if name == "commit_owner_note_update":
@@ -1454,33 +1592,135 @@ class McpToolRegistry:
 
         if name == "ingest_market_event":
             init_workspace(self.config)
-            norm_t = validate_ticker(str(args.get("ticker") or ""))
             title = str(args.get("title") or "").strip()
             if not title:
                 raise ToolExecutionError("ingest_market_event requires a non-empty title")
-            ing = ingest_manual_event(
-                self.config,
-                norm_t,
-                title=title,
-                summary=str(args.get("summary") or ""),
-                source=str(args.get("source") or "mcp"),
-                url=args.get("url"),
-                published_at=args.get("published_at"),
-            )
-            out: dict[str, Any] = {"ingest": ing}
-            if bool(args.get("triage_now", False)):
-                pol_doc = load_tracking_policy(self.config)
-                pol = get_ticker_policy(pol_doc, norm_t)
-                bundle = gather_ticker_dossier_inputs(self.config, norm_t)
-                out["triage"] = triage_pending_events_for_ticker(
-                    self.config,
-                    None,
-                    ticker=norm_t,
-                    bundle=bundle,
-                    policy_entry=pol,
-                    force_no_escalate=bool(args.get("force_no_escalate", False)),
+
+            single_ticker_raw = str(args.get("ticker") or "").strip()
+            tickers_raw = args.get("tickers")
+            theme_id_raw = str(args.get("theme_id") or "").strip()
+            if not single_ticker_raw and not tickers_raw and not theme_id_raw:
+                raise ToolExecutionError(
+                    "ingest_market_event requires ticker, tickers, or theme_id"
                 )
-            return out
+
+            summary_val = str(args.get("summary") or "")
+            source_val = str(args.get("source") or "mcp")
+            url_val = args.get("url")
+            published_val = args.get("published_at")
+            triage_now = bool(args.get("triage_now", False))
+            force_no_escalate = bool(args.get("force_no_escalate", False))
+
+            # Fast-path backward compatibility for single-ticker calls
+            if single_ticker_raw and not tickers_raw and not theme_id_raw:
+                norm_t = validate_ticker(single_ticker_raw)
+                ing = ingest_manual_event(
+                    self.config,
+                    norm_t,
+                    title=title,
+                    summary=summary_val,
+                    source=source_val,
+                    url=url_val,
+                    published_at=published_val,
+                )
+                out: dict[str, Any] = {"ingest": ing}
+                if triage_now:
+                    pol_doc = load_tracking_policy(self.config)
+                    pol = get_ticker_policy(pol_doc, norm_t)
+                    bundle = gather_ticker_dossier_inputs(self.config, norm_t)
+                    out["triage"] = triage_pending_events_for_ticker(
+                        self.config,
+                        None,
+                        ticker=norm_t,
+                        bundle=bundle,
+                        policy_entry=pol,
+                        force_no_escalate=force_no_escalate,
+                    )
+                return out
+
+            # Multi-ticker / Theme fan-out path
+            candidate_tickers: set[str] = set()
+            if single_ticker_raw:
+                candidate_tickers.add(validate_ticker(single_ticker_raw))
+            if tickers_raw is not None:
+                if not isinstance(tickers_raw, list):
+                    raise ToolExecutionError("tickers must be a list of ticker symbols")
+                if tickers_raw:
+                    candidate_tickers.update(_safe_tickers(tickers_raw))
+
+            canonical_theme_id: str | None = None
+            if theme_id_raw:
+                try:
+                    canonical_theme_id, _ = normalize_theme_id(theme_id_raw)
+                except ValueError as exc:
+                    raise ToolExecutionError(str(exc)) from exc
+                candidate_tickers.update(
+                    find_affected_tickers_for_scope(
+                        self.config, scope="theme", theme_id=canonical_theme_id
+                    )
+                )
+
+            if not candidate_tickers:
+                raise ToolExecutionError(
+                    f"No target tickers resolved for theme_id={canonical_theme_id or theme_id_raw!r}"
+                )
+
+            conn = get_db_connection(self.config)
+            try:
+                rows = conn.execute("SELECT ticker FROM companies").fetchall()
+                db_tickers = {str(r["ticker"]) for r in rows}
+            finally:
+                conn.close()
+
+            sorted_candidates = sorted(candidate_tickers)
+            db_targets = [t for t in sorted_candidates if t in db_tickers]
+            skipped_note_only = [t for t in sorted_candidates if t not in db_tickers]
+            if not db_targets:
+                raise ToolExecutionError(
+                    "No tracked database companies matched the target(s)/theme "
+                    f"(note-only tickers skipped: {skipped_note_only})"
+                )
+
+            per_ticker_results: dict[str, Any] = {}
+            total_added = 0
+            total_dups = 0
+            pol_doc = load_tracking_policy(self.config) if triage_now else None
+
+            for t in db_targets:
+                ing = ingest_manual_event(
+                    self.config,
+                    t,
+                    title=title,
+                    summary=summary_val,
+                    source=source_val,
+                    url=url_val,
+                    published_at=published_val,
+                )
+                total_added += int(ing.get("added_pending_count") or 0)
+                total_dups += int(ing.get("duplicates_skipped") or 0)
+                rec: dict[str, Any] = {"ingest": ing}
+                if triage_now and pol_doc is not None:
+                    pol = get_ticker_policy(pol_doc, t)
+                    bundle = gather_ticker_dossier_inputs(self.config, t)
+                    rec["triage"] = triage_pending_events_for_ticker(
+                        self.config,
+                        None,
+                        ticker=t,
+                        bundle=bundle,
+                        policy_entry=pol,
+                        force_no_escalate=force_no_escalate,
+                    )
+                per_ticker_results[t] = rec
+
+            return {
+                "mode": "fanout",
+                "theme_id": canonical_theme_id,
+                "target_tickers": db_targets,
+                "skipped_note_only_tickers": skipped_note_only,
+                "total_added_pending": total_added,
+                "total_duplicates_skipped": total_dups,
+                "results": per_ticker_results,
+            }
 
         if name == "dispatch_tracking_cycle":
             raw_tickers = args.get("tickers")
