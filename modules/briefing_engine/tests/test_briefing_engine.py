@@ -379,6 +379,15 @@ class BriefingEngineTestCase(unittest.TestCase):
         orcl_events = estimate_upcoming_catalysts(orcl_bundle, as_of_date=date(2026, 12, 11))
         self.assertEqual(len(orcl_events), 1)
         self.assertEqual(orcl_events[0]["days_until"], 0)
+        self.assertEqual(orcl_events[0]["urgency"], "IMMINENT")
+
+        # 若 4 天后（2026-12-15）仍未披露新 10-Q，应标为 AWAITING_FILING 而非静默消失
+        orcl_overdue = estimate_upcoming_catalysts(orcl_bundle, as_of_date=date(2026, 12, 15))
+        self.assertEqual(len(orcl_overdue), 1)
+        self.assertEqual(orcl_overdue[0]["days_until"], -4)
+        self.assertEqual(orcl_overdue[0]["urgency"], "AWAITING_FILING")
+        # 已提前交表的 RBRK 在 2026-12-15 依然不应误报
+        self.assertEqual(estimate_upcoming_catalysts(rbrk_bundle, as_of_date=date(2026, 12, 15)), [])
 
         # FTNT 负投入资本（净现金 $3.25B > 净资产 $2.25B）
         ftnt_bundle = {

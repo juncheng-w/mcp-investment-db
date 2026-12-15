@@ -92,6 +92,25 @@ class McpPromptRegistry:
                     },
                 ],
             },
+            {
+                "name": "opportunity-scout",
+                "description": (
+                    "Identify macro/Theme coverage gaps, exclude conflicting in-database names, and "
+                    "propose new out-of-database companies or sectors for investigation."
+                ),
+                "arguments": [
+                    {
+                        "name": "focus_theme",
+                        "description": "Optional Theme:<Slug> or macro angle to scout around.",
+                        "required": False,
+                    },
+                    {
+                        "name": "holding_horizon",
+                        "description": "Optional evaluation horizon: short, medium, or long.",
+                        "required": False,
+                    },
+                ],
+            },
         ]
 
     def get_prompt(
@@ -122,8 +141,9 @@ class McpPromptRegistry:
                 f"verification, call `search_raw_filings(ticker='{ticker}', keywords=[...])`.\n"
                 "4. Present a concise, neutral institutional memo covering: (a) financial trajectory & "
                 "valuation context with explicit period labels, (b) management commentary vs. financial "
-                "execution, (c) primary downside risks and falsification thresholds, and (d) explicit data gaps. "
-                "Do not provide buy/sell recommendations or price targets."
+                "execution, (c) primary downside risks and falsification thresholds, and (d) explicit data gaps "
+                "and any out-of-database peers worth benchmarking. Clearly separate verified database facts "
+                "from your independent analytical conclusions."
             )
             return {
                 "description": f"Structured fundamental deep dive for {ticker}.",
@@ -159,8 +179,9 @@ class McpPromptRegistry:
                 "and shared Theme links.\n"
                 "2. Compare relative margins of safety, capital intensity (CapEx/Depreciation, ex-SBC FCF "
                 "conversion), balance-sheet leverage, and management execution across peers.\n"
-                "3. Highlight shared sector exposures and where peers diverge. Do not issue buy/sell "
-                "recommendations or price targets."
+                "3. Highlight shared sector exposures and where peers diverge. Exclude tickers whose Theme "
+                "risks or red-team flags conflict with the thesis rather than forcing them in, note any "
+                "out-of-database peers worth adding, and clearly separate database facts from analytical views."
             )
             return {
                 "description": f"Cross-company comparison for {', '.join(parsed_tickers)}.",
@@ -231,6 +252,35 @@ class McpPromptRegistry:
             )
             return {
                 "description": f"Two-phase research note update ({scope}).",
+                "messages": [
+                    {"role": "user", "content": {"type": "text", "text": text}}
+                ],
+            }
+
+        if name == "opportunity-scout":
+            focus_theme = str(args.get("focus_theme") or "").strip()
+            horizon = str(args.get("holding_horizon") or "medium").strip().lower()
+            if horizon not in ("short", "medium", "long"):
+                horizon = "medium"
+            theme_clause = f" Focus theme/angle: {focus_theme}." if focus_theme else ""
+            text = (
+                f"Scout new investment research opportunities and database coverage gaps on a {horizon} horizon."
+                f"{theme_clause}\n\n"
+                "Workflow:\n"
+                "1. Call `get_owner_notes(scope='all')` and `list_companies()` to inspect the active macro "
+                "thesis, Theme judgments, and current database coverage.\n"
+                "2. Identify in-database companies whose Theme warnings, cycle stage, or red-team risks conflict "
+                "with the macro thesis and explicitly exclude them rather than forcing them into an idea.\n"
+                "3. Pinpoint investable sectors, value-chain links, or hedges demanded by the macro/Theme thesis "
+                "that are missing or under-covered in the current database.\n"
+                "4. Using external research alongside database context, propose 2-4 concrete out-of-database "
+                "candidates or research directions, stating for each: (a) thesis fit, (b) key falsification "
+                "questions to verify first, and (c) whether to ingest into the database. Ask for user approval "
+                "before calling `dispatch_ingest_and_metrics`. Clearly separate database facts from external "
+                "research hypotheses."
+            )
+            return {
+                "description": "Open-universe opportunity scouting and research backlog proposal.",
                 "messages": [
                     {"role": "user", "content": {"type": "text", "text": text}}
                 ],

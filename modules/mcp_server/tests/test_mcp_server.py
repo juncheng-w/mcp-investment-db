@@ -1280,6 +1280,8 @@ class McpServerTests(unittest.TestCase):
         self.assertIsNone(re.search(r"[\u4e00-\u9fff]", instructions))
         self.assertNotIn("QQ", instructions)
         self.assertIn("neutral", instructions.lower())
+        self.assertIn("Division of responsibilities", instructions)
+        self.assertIn("Open-universe", instructions)
 
         tools_resp = proto.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         assert tools_resp is not None
@@ -1316,7 +1318,13 @@ class McpServerTests(unittest.TestCase):
         prompt_names = {p["name"] for p in prompts}
         self.assertEqual(
             prompt_names,
-            {"deep-dive-ticker", "peer-comparison", "red-team-audit", "update-research-note"},
+            {
+                "deep-dive-ticker",
+                "peer-comparison",
+                "red-team-audit",
+                "update-research-note",
+                "opportunity-scout",
+            },
         )
 
         pget_resp = proto.handle_message(
@@ -1366,6 +1374,38 @@ class McpServerTests(unittest.TestCase):
         self.assertIn("get_owner_notes", note_prompt_text)
         self.assertIn("propose_owner_note_update", note_prompt_text)
         self.assertIn("diff_preview", note_prompt_text)
+
+        scout_default = proto.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 71,
+                "method": "prompts/get",
+                "params": {"name": "opportunity-scout"},
+            }
+        )
+        assert scout_default is not None
+        scout_txt = scout_default["result"]["messages"][0]["content"]["text"]
+        self.assertIn("get_owner_notes", scout_txt)
+        self.assertIn("dispatch_ingest_and_metrics", scout_txt)
+
+        scout_themed = proto.handle_message(
+            {
+                "jsonrpc": "2.0",
+                "id": 72,
+                "method": "prompts/get",
+                "params": {
+                    "name": "opportunity-scout",
+                    "arguments": {
+                        "focus_theme": "Theme:Real_Asset_Pricing_Power",
+                        "holding_horizon": "long",
+                    },
+                },
+            }
+        )
+        assert scout_themed is not None
+        scout_themed_txt = scout_themed["result"]["messages"][0]["content"]["text"]
+        self.assertIn("Theme:Real_Asset_Pricing_Power", scout_themed_txt)
+        self.assertIn("long horizon", scout_themed_txt)
 
         bad_name = proto.handle_message(
             {"jsonrpc": "2.0", "id": 8, "method": "prompts/get", "params": {"name": "nonexistent"}}
@@ -1709,6 +1749,70 @@ class McpServerTests(unittest.TestCase):
                 "ingest_market_event",
                 {"theme_id": "Theme:Enterprise_IT_Spend", "title": "Unlinked theme"},
             )
+
+    def test_doc_types_aliases_note_only_dossier_fallback_and_op_tool_guard(self) -> None:
+        from modules.mcp_server.jobs import JobManager
+        from modules.mcp_server.tools import McpToolRegistry, ToolExecutionError
+
+        jm = JobManager(self.app_cfg.data_dir / "_mcp_state" / "jobs_aliases_test.json")
+        reg = McpToolRegistry(self.app_cfg, jm)
+
+        # 1. Operational tools explicitly warn against invoking during general reviews
+        tools_by_name = {t["name"]: t for t in reg.list_tools()}
+        self.assertTrue(tools_by_name["get_job_status"]["description"].startswith("Operational tool"))
+        self.assertTrue(tools_by_name["get_api_cost_summary"]["description"].startswith("Operational tool"))
+
+        # 2. search_raw_filings accepts human-readable doc_types aliases & rejects unknown ones
+        tenk_hits = reg.call_tool(
+            "search_raw_filings",
+            {"ticker": "MU", "keywords": ["CHIPS", "Taiwan"], "doc_types": ["10-K"]},
+        )
+        self.assertGreaterEqual(tenk_hits["hits_count"], 1)
+        self.assertEqual(tenk_hits["hits"][0]["doc_type"], "sec_10k")
+
+        tenq_hits = reg.call_tool(
+            "search_raw_filings",
+            {"ticker": "MU", "keywords": ["CHIPS"], "doc_types": ["10-Q"]},
+        )
+        self.assertEqual(tenq_hits["hits_count"], 0)
+
+        with self.assertRaises(ToolExecutionError):
+            reg.call_tool(
+                "search_raw_filings",
+                {"ticker": "MU", "keywords": ["CHIPS"], "doc_types": ["UNKNOWN_FORM"]},
+            )
+
+        # 3. get_decision_dossier gracefully handles mixed note-only + DB tickers
+        themes_dir = self.app_cfg.owner_notes_dir / "_themes"
+        themes_dir.mkdir(parents=True, exist_ok=True)
+        (themes_dir / "Enterprise_IT_Spend.md").write_text(
+            "# Theme Owner Notes: Theme:Enterprise_IT_Spend\n- **主题定义**：Enterprise IT\n",
+            encoding="utf-8",
+        )
+        (self.app_cfg.owner_notes_dir / "ANT.md").write_text(
+            "# Owner Notes: ANT\n"
+            "- **挂载的行业/宏观主题（Themes）**：`Theme:Enterprise_IT_Spend`\n"
+            "## 我的投资逻辑、持有期与宏观/行业敞口\n- Frontier AI research anchor.\n",
+            encoding="utf-8",
+        )
+        mixed = reg.call_tool(
+            "get_decision_dossier",
+            {"tickers": ["ANT", "MU"], "detail_level": "compact"},
+        )
+        self.assertEqual(len(mixed["dossiers"]), 2)
+        ant_entry = mixed["dossiers"][0]
+        mu_entry = mixed["dossiers"][1]
+        self.assertEqual(ant_entry["ticker"], "ANT")
+        self.assertFalse(ant_entry["in_database"])
+        self.assertTrue(ant_entry["note_only"])
+        self.assertEqual(ant_entry["linked_themes"], ["Theme:Enterprise_IT_Spend"])
+        self.assertIn("Frontier AI research anchor.", ant_entry["owner_notes_L2"])
+        self.assertIn("Theme:Enterprise_IT_Spend", mixed["owner_theme_notes_L2"])
+        self.assertEqual(mu_entry["ticker"], "MU")
+        self.assertIn("latest_annual", mu_entry)
+
+        with self.assertRaises(ToolExecutionError):
+            reg.call_tool("get_decision_dossier", {"tickers": ["ZZZ"]})
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ from typing import Any, Callable
 from modules.briefing_engine import (
     build_confidence_audit,
     build_theme_hub_catalog,
+    extract_theme_mentions,
     gather_ticker_dossier_inputs,
     generate_briefing,
     load_evidence_links,
@@ -241,6 +242,39 @@ def _read_decision_dossier(
         try:
             bundle = gather_ticker_dossier_inputs(config, t)
         except ValueError as exc:
+            note_path = config.owner_notes_dir / f"{t}.md"
+            if note_path.is_file():
+                note_txt = note_path.read_text(encoding="utf-8")
+                t_themes = sorted(
+                    set(layered_notes["linked_themes_by_ticker"].get(t, []))
+                    | set(extract_theme_mentions(note_txt))
+                )
+                for tid in t_themes:
+                    if tid in layered_notes["relevant_theme_notes"]:
+                        continue
+                    try:
+                        _, slug = normalize_theme_id(tid)
+                    except ValueError:
+                        continue
+                    t_path = config.owner_notes_dir / "_themes" / f"{slug}.md"
+                    if t_path.is_file():
+                        layered_notes["relevant_theme_notes"][tid] = t_path.read_text(
+                            encoding="utf-8"
+                        )
+                dossiers.append(
+                    {
+                        "ticker": t,
+                        "in_database": False,
+                        "note_only": True,
+                        "linked_themes": t_themes,
+                        "owner_notes_L2": note_txt,
+                        "note": (
+                            "Owner research note only (not yet ingested into SQLite); "
+                            "request user approval before running dispatch_ingest_and_metrics."
+                        ),
+                    }
+                )
+                continue
             raise ToolExecutionError(str(exc)) from exc
         conf = build_confidence_audit(bundle)
         links = query_links_for_ticker(links_doc, t)
@@ -292,10 +326,11 @@ def _read_decision_dossier(
     return {
         "detail_level": level,
         "note": (
-            "Aggregated deterministically from local storage (0 LLM tokens): includes TTM/FY/Latest-Q "
+            "Aggregated deterministically from local storage (0 LLM tokens): includes objective TTM/FY/Latest-Q "
             "financials, through-cycle valuation percentiles, source coverage audit, citation-verified "
             "qualitative records, layered research notes (macro, theme, ticker), and deduplicated "
-            "evidence links. Do not provide buy/sell recommendations or price targets."
+            "evidence links. Use these facts alongside external research to form independent conclusions "
+            "and open-universe proposals, keeping verified database facts distinct from external assumptions."
         ),
         "owner_macro_context_L2": layered_notes["market_macro"],
         "owner_theme_notes_L2": layered_notes["relevant_theme_notes"],
@@ -476,6 +511,55 @@ def _score_snippet_relevance(
     return round(score, 2)
 
 
+_DEFAULT_DOC_TYPES = (
+    "sec_10k",
+    "sec_10q",
+    "sec_8k",
+    "sec_def14a",
+    "manual_transcript",
+)
+
+_DOC_TYPE_ALIASES: dict[str, str] = {
+    "sec10k": "sec_10k",
+    "10k": "sec_10k",
+    "20f": "sec_10k",
+    "annual": "sec_10k",
+    "sec10q": "sec_10q",
+    "10q": "sec_10q",
+    "quarterly": "sec_10q",
+    "sec8k": "sec_8k",
+    "8k": "sec_8k",
+    "6k": "sec_8k",
+    "current": "sec_8k",
+    "ex99": "sec_8k",
+    "ex991": "sec_8k",
+    "secdef14a": "sec_def14a",
+    "def14a": "sec_def14a",
+    "proxy": "sec_def14a",
+    "manualtranscript": "manual_transcript",
+    "transcript": "manual_transcript",
+    "transcripts": "manual_transcript",
+    "earningscall": "manual_transcript",
+    "call": "manual_transcript",
+}
+
+
+def _normalize_doc_types(doc_types: list[str] | None) -> set[str]:
+    if not doc_types:
+        return set(_DEFAULT_DOC_TYPES)
+    resolved: set[str] = set()
+    for raw in doc_types:
+        norm_key = re.sub(r"[^a-z0-9]+", "", str(raw or "").lower())
+        canonical = _DOC_TYPE_ALIASES.get(norm_key)
+        if canonical is None:
+            raise ToolExecutionError(
+                f"Unsupported doc_type {raw!r}; supported values include: "
+                "10-K/20-F/sec_10k, 10-Q/sec_10q, 8-K/6-K/sec_8k, DEF 14A/sec_def14a, transcript/manual_transcript"
+            )
+        resolved.add(canonical)
+    return resolved
+
+
 def _search_raw_filings(
     config: AppConfig,
     *,
@@ -507,10 +591,7 @@ def _search_raw_filings(
     if s_by not in ("relevance", "position"):
         raise ToolExecutionError(f"sort_by must be 'relevance' or 'position'; got: {sort_by!r}")
 
-    allowed_types = set(
-        doc_types
-        or ("sec_10k", "sec_10q", "sec_8k", "sec_def14a", "manual_transcript")
-    )
+    allowed_types = _normalize_doc_types(doc_types)
     manifest = load_manifest(config, norm_ticker)
     vault_dir = config.raw_vault_dir / norm_ticker
 
@@ -780,7 +861,11 @@ class McpToolRegistry:
                     "properties": {
                         "ticker": {"type": "string"},
                         "keywords": {"type": "array", "items": {"type": "string"}, "minItems": 1},
-                        "doc_types": {"type": "array", "items": {"type": "string"}},
+                        "doc_types": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Optional filing filter; accepts canonical IDs or aliases (10-K/20-F/sec_10k, 10-Q/sec_10q, 8-K/6-K/sec_8k, DEF 14A/sec_def14a, transcript/manual_transcript).",
+                        },
                         "max_hits_per_doc": {"type": "integer", "default": 3},
                         "window_chars": {
                             "type": "integer",
@@ -1067,9 +1152,11 @@ class McpToolRegistry:
             {
                 "name": "get_job_status",
                 "description": (
-                    "Synchronous lookup of background job status, progress percentage, ETA, and LLM cost summary "
-                    "(omit job_id to list recent jobs). If status is queued or running, report progress to the "
-                    "user and end your turn immediately—never poll in a loop."
+                    "Operational tool—call ONLY when the user explicitly asks about background jobs; do not "
+                    "invoke during general portfolio or research reviews. Synchronous lookup of background job "
+                    "status, progress percentage, ETA, and LLM cost summary (omit job_id to list recent jobs). "
+                    "If status is queued or running, report progress to the user and end your turn immediately—"
+                    "never poll in a loop."
                 ),
                 "annotations": dict(_ANNOT_READ_ONLY),
                 "inputSchema": {
@@ -1176,8 +1263,10 @@ class McpToolRegistry:
             {
                 "name": "get_api_cost_summary",
                 "description": (
-                    "Synchronous, 0-token query of the LLM API cost ledger: returns today, 7-day, month-to-date, "
-                    "and cumulative token usage, per-model breakdown, estimated cost, and recent run records."
+                    "Operational tool—call ONLY when the user explicitly asks about API costs; do not invoke "
+                    "during general portfolio or research reviews. Synchronous, 0-token query of the LLM API "
+                    "cost ledger: returns today, 7-day, month-to-date, and cumulative token usage, per-model "
+                    "breakdown, estimated cost, and recent run records."
                 ),
                 "annotations": dict(_ANNOT_READ_ONLY),
                 "inputSchema": {

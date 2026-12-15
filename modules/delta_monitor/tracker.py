@@ -401,14 +401,16 @@ def run_tracking_cycle(
 
     sync_res = sync_policy_with_db_companies(config)
     policy_doc = load_tracking_policy(config)
+    all_policy_tickers = sorted((policy_doc.get("tickers") or {}).keys())
 
     if tickers:
         norm_tickers = [validate_ticker(t) for t in tickers]
     else:
-        norm_tickers = sorted((policy_doc.get("tickers") or {}).keys())
+        norm_tickers = list(all_policy_tickers)
         if not norm_tickers:
             raise DeltaMonitorError("跟踪池为空：请先入库至少一家公司或显式传入 tickers")
 
+    is_subset_run = bool(tickers) and bool(all_policy_tickers) and (set(norm_tickers) < set(all_policy_tickers))
     run_ticker = norm_tickers[0] if len(norm_tickers) == 1 else None
     run_id = start_pipeline_run(config, "dynamic_tracker", ticker=run_ticker)
 
@@ -501,40 +503,66 @@ def run_tracking_cycle(
                 pol = policy_by_ticker[t]
                 bundle = bundles_by_ticker[t]
 
-                # 3A. 事件收件箱批量初筛（无 pending 事件时 0 Token 跳过）
-                tr_res = triage_pending_events_for_ticker(
-                    config,
-                    active_llm,
-                    ticker=t,
-                    bundle=bundle,
-                    policy_entry=pol,
-                    max_batch_size=max_events_per_ticker,
-                    force_no_escalate=force_no_escalate,
-                    output_lang=resolved_lang,
-                )
-                event_triage_by_ticker[t] = tr_res
-                usage_chunks.append(tr_res.get("llm_usage") or {})
+                # 3A. 事件收件箱批量初筛（无 pending 事件时 0 Token 跳过；单标的故障隔离）
+                try:
+                    tr_res = triage_pending_events_for_ticker(
+                        config,
+                        active_llm,
+                        ticker=t,
+                        bundle=bundle,
+                        policy_entry=pol,
+                        max_batch_size=max_events_per_ticker,
+                        force_no_escalate=force_no_escalate,
+                        output_lang=resolved_lang,
+                    )
+                    event_triage_by_ticker[t] = tr_res
+                    usage_chunks.append(tr_res.get("llm_usage") or {})
+                except Exception as exc:
+                    logger.warning("[tracker:event_triage] %s failed: %s: %s", t, type(exc).__name__, exc)
+                    refresh_issues.append(
+                        {"ticker": t, "stage": "event_triage", "reason": f"{type(exc).__name__}: {exc}"}
+                    )
+                    event_triage_by_ticker[t] = {
+                        "ticker": t,
+                        "tier": pol.get("tier", "watchlist"),
+                        "pending_before": 0,
+                        "triaged_count": 0,
+                        "remaining_pending": 0,
+                        "verdict_counts": {"NO_IMPACT": 0, "REINFORCES": 0, "CHALLENGES": 0},
+                        "challenges": [],
+                        "reinforces": [],
+                        "escalated": False,
+                        "escalation_gate_reason": f"Error: {type(exc).__name__}",
+                        "auditor_verdict": None,
+                        "llm_usage": {},
+                    }
 
-                # 3B. 财务/公告实质异动红线评估（同样受标的优先级门控约束！）
+                # 3B. 财务/公告实质异动红线评估（同样受标的优先级门控与单标的故障隔离约束）
                 if dr["has_material_delta"]:
                     allowed_esc, _ = should_escalate_ticker(pol, bundle.get("valuation_snapshot"))
                     do_esc = allowed_esc and not force_no_escalate
-                    if active_llm is None:
-                        req_creds = ["LLM_TRIAGE", "LLM_AUDITOR"] if do_esc else ["LLM_TRIAGE"]
-                        config.require_credentials(req_creds)
-                        active_llm = LlmClient(config)
-                    emit("kill_check", f"Checking kill criteria for {t} (allow_escalate={do_esc})")
-                    ke_res = evaluate_kill_criteria_with_llm(
-                        active_llm,
-                        ticker=t,
-                        archetype=dr["archetype"],
-                        delta_result=dr,
-                        knowledge=bundle.get("knowledge"),
-                        escalate_on_alert=do_esc,
-                        output_lang=resolved_lang,
-                    )
-                    kill_eval_by_ticker[t] = ke_res
-                    usage_chunks.append(ke_res.get("llm_usage") or {})
+                    try:
+                        if active_llm is None:
+                            req_creds = ["LLM_TRIAGE", "LLM_AUDITOR"] if do_esc else ["LLM_TRIAGE"]
+                            config.require_credentials(req_creds)
+                            active_llm = LlmClient(config)
+                        emit("kill_check", f"Checking kill criteria for {t} (allow_escalate={do_esc})")
+                        ke_res = evaluate_kill_criteria_with_llm(
+                            active_llm,
+                            ticker=t,
+                            archetype=dr["archetype"],
+                            delta_result=dr,
+                            knowledge=bundle.get("knowledge"),
+                            escalate_on_alert=do_esc,
+                            output_lang=resolved_lang,
+                        )
+                        kill_eval_by_ticker[t] = ke_res
+                        usage_chunks.append(ke_res.get("llm_usage") or {})
+                    except Exception as exc:
+                        logger.warning("[tracker:kill_eval] %s failed: %s: %s", t, type(exc).__name__, exc)
+                        refresh_issues.append(
+                            {"ticker": t, "stage": "kill_eval", "reason": f"{type(exc).__name__}: {exc}"}
+                        )
 
         # --- Phase 4: 合并财务异动与动态 CHALLENGES 事件沿 Theme 枢纽跨公司传导 ---
         combined_triggers: list[dict[str, Any]] = []
@@ -609,6 +637,7 @@ def run_tracking_cycle(
             "schema_version": "1.0.0",
             "generated_at": generated_at,
             "output_lang": resolved_lang,
+            "is_subset_run": is_subset_run,
             "tickers": norm_tickers,
             "policy_sync_added": sync_res["added_tickers"],
             "policy_by_ticker": policy_by_ticker,
@@ -629,7 +658,15 @@ def run_tracking_cycle(
             encoding="utf-8",
         )
 
-        obsidian_path = config.data_dir / "05_briefings" / "dynamic_tracker_latest.md"
+        if is_subset_run:
+            subset_name = (
+                f"dynamic_tracker_subset_{'_'.join(norm_tickers)}.md"
+                if len(norm_tickers) <= 3
+                else f"dynamic_tracker_subset_{len(norm_tickers)}tickers.md"
+            )
+            obsidian_path = config.data_dir / "05_briefings" / subset_name
+        else:
+            obsidian_path = config.data_dir / "05_briefings" / "dynamic_tracker_latest.md"
         _atomic_write_text(obsidian_path, report_md)
 
         total_noise = sum(
@@ -654,6 +691,7 @@ def run_tracking_cycle(
         return {
             "run_id": run_id,
             "status": "success",
+            "is_subset_run": is_subset_run,
             "tickers": norm_tickers,
             "triaged_events_total": total_triaged,
             "filtered_noise_total": total_noise,

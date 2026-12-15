@@ -1,0 +1,204 @@
+"""动态跟踪弹性隔离测试：单标的 AI 失败隔离与子集运行不覆写全库总览。"""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from modules.briefing_engine.links import save_evidence_links
+from modules.core_store import get_db_connection, init_workspace, load_config, upsert_company
+from modules.delta_monitor import ingest_manual_event, run_tracking_cycle
+from modules.qualitative_curator.llm_client import LlmClientError, LlmResponse
+
+
+class _PartiallyFailingTrackerLlm:
+    """模拟单只标的在 triage 时抛错，验证其余标的继续完成且报告正常生成。"""
+
+    def __init__(self, fail_ticker: str) -> None:
+        self.fail_ticker = fail_ticker
+        self.seen_tickers: list[str] = []
+
+    def chat_json(
+        self,
+        tier: str,
+        system_prompt: str,
+        user_prompt: str,
+        *,
+        max_tokens: int = 4096,
+    ) -> tuple[dict[str, Any], LlmResponse]:
+        payload = json.loads(user_prompt)
+        ticker = str((payload.get("active_thesis_context") or {}).get("ticker") or "")
+        self.seen_tickers.append(ticker)
+        if ticker == self.fail_ticker:
+            raise LlmClientError("simulated max_tokens truncation")
+        assessments = [
+            {
+                "event_id": ev["event_id"],
+                "verdict": "NO_IMPACT",
+                "severity": "NONE",
+                "matched_criterion": "",
+                "rationale": "Routine update.",
+            }
+            for ev in (payload.get("pending_events") or [])
+        ]
+        out = {"event_assessments": assessments}
+        return (
+            out,
+            LlmResponse(
+                tier=tier,
+                provider="mock",
+                model="mock-triage",
+                content=json.dumps(out),
+                prompt_tokens=100,
+                completion_tokens=40,
+            ),
+        )
+
+
+class TrackerResilienceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        src_contracts = Path(__file__).resolve().parents[3] / "contracts"
+        dst_contracts = self.root / "contracts"
+        dst_contracts.mkdir(parents=True, exist_ok=True)
+        for f in src_contracts.iterdir():
+            if f.is_file():
+                (dst_contracts / f.name).write_bytes(f.read_bytes())
+
+        self.config = load_config(project_root=self.root)
+        init_workspace(self.config)
+        self._seed_company("ORCL", "transition_capex")
+        self._seed_company("MU", "cyclical")
+        save_evidence_links(
+            self.config,
+            {"schema_version": "1.0.0", "updated_at": "2026-12-10T00:00:00Z", "links": []},
+        )
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def _seed_company(self, ticker: str, archetype: str) -> None:
+        conn = get_db_connection(self.config)
+        try:
+            with conn:
+                upsert_company(conn, self.config, ticker, company_name=f"{ticker} Corp", archetype=archetype)
+                conn.execute(
+                    """
+                    INSERT INTO financial_periods (
+                        ticker, period_type, fiscal_year, fiscal_period, period_end_date,
+                        revenue, gross_margin, operating_margin, capex, capex_to_dep,
+                        fcf_ex_sbc, roic, net_debt_to_ebitda, interest_coverage,
+                        dio, rpo_backlog, source, updated_at
+                    ) VALUES (?, 'annual', 2026, 'FY', '2026-08-31',
+                        50000000000, 0.50, 0.25, 8000000000, 1.5,
+                        9000000000, 0.22, 1.2, 8.0,
+                        80.0, 100000000000, 'sec_edgar', '2026-12-10T00:00:00Z')
+                    """,
+                    (ticker,),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO valuation_snapshots (
+                        ticker, snapshot_date, price, market_cap, enterprise_value,
+                        pb, pb_hist_percentile, ev_ebitda, ev_ebitda_hist_percentile,
+                        fcf_yield_ex_sbc, source, updated_at
+                    ) VALUES (?, '2026-12-10', 100.0, 200000000000, 210000000000,
+                        4.0, 0.5, 14.0, 0.5, 0.04, 'yahoo_finance', '2026-12-10T00:00:00Z')
+                    """,
+                    (ticker,),
+                )
+        finally:
+            conn.close()
+
+        kb_dir = self.config.curated_kb_dir / ticker
+        kb_dir.mkdir(parents=True, exist_ok=True)
+        kb = {
+            "schema_version": "1.0.0",
+            "ticker": ticker,
+            "archetype": archetype,
+            "updated_at": "2026-12-10T00:00:00Z",
+            "profile": {"business_model": f"{ticker} core", "moat_erosion_signs": ["Competition"]},
+            "cycle_timeline": [],
+            "promise_tracker": [],
+            "red_team": {"top_failure_paths": [], "kill_criteria": []},
+        }
+        (kb_dir / "knowledge.json").write_text(json.dumps(kb), encoding="utf-8")
+
+    def test_phase3_ticker_failure_isolation_and_subset_output_protection(self) -> None:
+        # 1. Full-pool run creates dynamic_tracker_latest.md containing both MU and ORCL
+        full_res = run_tracking_cycle(
+            self.config,
+            refresh_market=False,
+            refresh_sec=False,
+            refresh_rss=False,
+            with_ai=False,
+            as_of_date=date(2026, 12, 14),
+        )
+        self.assertFalse(full_res["is_subset_run"])
+        latest_path = self.config.data_dir / "05_briefings" / "dynamic_tracker_latest.md"
+        self.assertEqual(Path(full_res["obsidian_tracker_md"]), latest_path)
+        latest_before = latest_path.read_text(encoding="utf-8")
+        self.assertIn("MU", latest_before)
+        self.assertIn("ORCL", latest_before)
+
+        # 2. Subset run with single-ticker LLM failure isolates error & protects dynamic_tracker_latest.md
+        ingest_manual_event(
+            self.config,
+            "ORCL",
+            title="ORCL Event That Triggers Failure",
+            summary="Synthetic event for ORCL.",
+            published_at="2026-12-15T01:00:00Z",
+        )
+        ingest_manual_event(
+            self.config,
+            "MU",
+            title="MU Event That Succeeds",
+            summary="Synthetic event for MU.",
+            published_at="2026-12-15T01:05:00Z",
+        )
+
+        llm = _PartiallyFailingTrackerLlm(fail_ticker="MU")
+        full_with_fail = run_tracking_cycle(
+            self.config,
+            refresh_market=False,
+            refresh_sec=False,
+            refresh_rss=False,
+            with_ai=True,
+            llm_client=llm,  # type: ignore[arg-type]
+            as_of_date=date(2026, 12, 15),
+        )
+        self.assertEqual(full_with_fail["status"], "success")
+        self.assertEqual(sorted(llm.seen_tickers), ["MU", "ORCL"])
+        self.assertEqual(full_with_fail["triaged_events_total"], 1)
+        self.assertTrue(
+            any(
+                iss["ticker"] == "MU" and iss["stage"] == "event_triage"
+                for iss in full_with_fail["refresh_issues"]
+            )
+        )
+
+        # 3. Subset run writes dynamic_tracker_subset_ORCL.md and leaves dynamic_tracker_latest.md untouched
+        latest_snapshot = latest_path.read_text(encoding="utf-8")
+        sub_res = run_tracking_cycle(
+            self.config,
+            ["ORCL"],
+            refresh_market=False,
+            refresh_sec=False,
+            refresh_rss=False,
+            with_ai=False,
+            as_of_date=date(2026, 12, 15),
+        )
+        self.assertTrue(sub_res["is_subset_run"])
+        expected_sub_path = self.config.data_dir / "05_briefings" / "dynamic_tracker_subset_ORCL.md"
+        self.assertEqual(Path(sub_res["obsidian_tracker_md"]), expected_sub_path)
+        self.assertTrue(expected_sub_path.is_file())
+        self.assertEqual(latest_path.read_text(encoding="utf-8"), latest_snapshot)
+
+
+if __name__ == "__main__":
+    unittest.main()

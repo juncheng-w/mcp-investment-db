@@ -408,13 +408,13 @@ def estimate_upcoming_catalysts(
     events: list[dict[str, Any]] = []
     seen: set[str] = set()
     for form, fdate_s, fdate in parsed_rows:
-        # 仅用过去 1 年内（距今 320–380 天前）的同季报/年报日期做 +365 天年度节奏推算
+        # 仅用过去 1 年内（距今 320–385 天前）的同季报/年报日期做 +365 天年度节奏推算
         age = (today - fdate).days
-        if not (320 <= age <= 380):
+        if not (320 <= age <= 385):
             continue
         est_date = fdate + timedelta(days=365)
         days_until = (est_date - today).days
-        if not (-3 <= days_until <= window_days):
+        if not (-10 <= days_until <= window_days):
             continue
         # 若同表单本期实际披露日已落在推算日期的 ±25 天内，说明本期已披露，不再报过期催化
         already_filed = any(
@@ -428,11 +428,16 @@ def estimate_upcoming_catalysts(
         if key in seen:
             continue
         seen.add(key)
-        urgency = "IMMINENT" if days_until <= 10 else "UPCOMING"
+        if days_until < 0:
+            urgency = "AWAITING_FILING"
+            event_type = f"预期 {form} 窗口已过（待新披露入库，延迟 {abs(days_until)} 天）"
+        else:
+            urgency = "IMMINENT" if days_until <= 10 else "UPCOMING"
+            event_type = f"预计下期 {form} / 财报窗口（±3~5 交易日）"
         events.append(
             {
                 "ticker": bundle["ticker"],
-                "event_type": f"预计下期 {form} / 财报窗口（±3~5 交易日）",
+                "event_type": event_type,
                 "estimated_date": est_date.isoformat(),
                 "days_until": days_until,
                 "urgency": urgency,
