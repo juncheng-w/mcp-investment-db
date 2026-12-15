@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
+import xml.etree.ElementTree as ET
 from datetime import date
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger("metrics_engine")
 
 _VALID_FORMS = frozenset({"10-K", "10-Q", "10-K/A", "10-Q/A", "20-F", "20-F/A", "40-F", "40-F/A", "6-K"})
 _ANNUAL_FORMS = frozenset({"10-K", "10-K/A", "20-F", "20-F/A", "40-F", "40-F/A"})
@@ -763,6 +767,129 @@ def _derive_operating_income_fallback(
     return None
 
 
+def _merge_6k_xbrl_instances(facts_root: dict[str, Any], ticker_vault: Path) -> None:
+    """
+    部分外企/加拿大发行人（如 FNV）的 6-K 季报虽随附了原生 *_htm.xml 实例文件，
+    但 SEC companyfacts.json 聚合接口可能滞后或遗漏这些季度 XBRL 事实。
+    本函数无侵入地将 6-K XBRL 实例中的 USD/shares 事实按同构结构注入 facts_root，
+    复用既有 _dedupe_best_by_period 优先级与最新 filed 日期去重规则。
+    """
+    sec_6k_dir = ticker_vault / "sec" / "6-K"
+    if not sec_6k_dir.is_dir():
+        return
+    xml_files = sorted(sec_6k_dir.glob("*_xbrl.xml"))
+    if not xml_files:
+        return
+
+    wanted_tags = {tag for tags in FLOW_TAGS.values() for tag in tags} | {
+        tag for tags in INSTANT_TAGS.values() for tag in tags
+    }
+
+    for xml_path in xml_files:
+        m_date = re.match(r"^(\d{4}-\d{2}-\d{2})_", xml_path.name)
+        filed_date = m_date.group(1) if m_date else ""
+        try:
+            root = ET.fromstring(xml_path.read_bytes())
+        except Exception as exc:
+            logger.warning("跳过异常 6-K XBRL XML (%s): %s", xml_path.name, exc)
+            continue
+
+        contexts: dict[str, tuple[dict[str, str], bool]] = {}
+        units: dict[str, str] = {}
+        fp_focus = ""
+
+        for child in root:
+            local = child.tag.split("}")[-1]
+            if local == "context":
+                cid = child.attrib.get("id")
+                if not cid:
+                    continue
+                period: dict[str, str] = {}
+                has_dim = False
+                for sub in child.iter():
+                    st = sub.tag.split("}")[-1]
+                    if st in ("startDate", "endDate", "instant") and sub.text:
+                        period[st] = sub.text.strip()
+                    elif st in ("explicitMember", "typedMember"):
+                        has_dim = True
+                contexts[cid] = (period, has_dim)
+            elif local == "unit":
+                uid = child.attrib.get("id")
+                if not uid:
+                    continue
+                measures = [
+                    (m.text or "").strip()
+                    for m in child.iter()
+                    if m.tag.split("}")[-1] == "measure" and (m.text or "").strip()
+                ]
+                if measures == ["iso4217:USD"]:
+                    units[uid] = "USD"
+                elif measures == ["shares"]:
+                    units[uid] = "shares"
+                elif measures == ["iso4217:USD", "shares"]:
+                    units[uid] = "USD/shares"
+            elif local == "DocumentFiscalPeriodFocus" and child.text:
+                fp_focus = child.text.strip()
+
+        for child in root:
+            local = child.tag.split("}")[-1]
+            if local not in wanted_tags:
+                continue
+            ns = child.tag.split("}")[0].lstrip("{") if "}" in child.tag else ""
+            if "ifrs-full" in ns:
+                tax = "ifrs-full"
+            elif "us-gaap" in ns:
+                tax = "us-gaap"
+            elif "dei" in ns:
+                tax = "dei"
+            else:
+                continue
+
+            cref = child.attrib.get("contextRef")
+            uref = child.attrib.get("unitRef")
+            if not cref or not uref:
+                continue
+            ctx = contexts.get(cref)
+            unit_key = units.get(uref)
+            if ctx is None or unit_key is None:
+                continue
+            period, has_dim = ctx
+            if has_dim:
+                continue
+
+            raw_txt = (child.text or "").strip()
+            if not raw_txt:
+                continue
+            try:
+                val = float(raw_txt)
+            except ValueError:
+                continue
+
+            if "instant" in period:
+                entry: dict[str, Any] = {
+                    "end": period["instant"],
+                    "val": val,
+                    "filed": filed_date,
+                    "form": "6-K",
+                    "fp": fp_focus,
+                }
+            elif "startDate" in period and "endDate" in period:
+                entry = {
+                    "start": period["startDate"],
+                    "end": period["endDate"],
+                    "val": val,
+                    "filed": filed_date,
+                    "form": "6-K",
+                    "fp": fp_focus,
+                }
+            else:
+                continue
+
+            facts_root.setdefault(tax, {}).setdefault(local, {}).setdefault(
+                "units", {}
+            ).setdefault(unit_key, []).append(entry)
+
+
 def parse_company_facts(
     companyfacts_path: Path, ticker_vault: Path | None = None, *, min_year: int = 2014
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -772,6 +899,8 @@ def parse_company_facts(
     """
     data = json.loads(companyfacts_path.read_text(encoding="utf-8"))
     facts_root = data.get("facts") or {}
+    if ticker_vault is not None:
+        _merge_6k_xbrl_instances(facts_root, ticker_vault)
 
     flow_maps: dict[str, dict[tuple[str, str], dict[str, Any]]] = {
         field: _dedupe_best_by_period(facts_root, field, tags, is_instant=False)

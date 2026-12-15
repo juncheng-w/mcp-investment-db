@@ -415,6 +415,59 @@ class SecIngestorTestCase(unittest.TestCase):
         self.assertEqual(res2["downloaded"], 2)
         self.assertEqual(res2["skipped"], 4)
 
+    def test_6k_supplements_ex99_2_ex99_3_and_xbrl_xml(self) -> None:
+        from modules.sec_ingestor.ingestor import DEFAULT_FORM_LIMITS
+
+        self.assertGreaterEqual(DEFAULT_FORM_LIMITS["6-K"], 16)
+
+        class _Fake6KSuppsClient(_FakeSecClient):
+            def fetch_bytes(self, url: str) -> bytes:
+                if "000110465926135643/index.json" in url:
+                    return json.dumps(
+                        {
+                            "directory": {
+                                "item": [
+                                    {"name": "fnv-20261208x6k.htm", "size": "21000"},
+                                    {"name": "fnv-ex99d1.htm", "size": "18000"},
+                                    {"name": "fnv-ex99d2.htm", "size": "2500000"},
+                                    {"name": "fnv-ex99d3.htm", "size": "2200000"},
+                                    {"name": "fnv-ex99d4.htm", "size": "15000"},
+                                    {"name": "FilingSummary.xml", "size": "60000"},
+                                    {"name": "fnv-20260630_cal.xml", "size": "80000"},
+                                    {"name": "fnv-20260630x6k_htm.xml", "size": "4400000"},
+                                ]
+                            }
+                        }
+                    ).encode("utf-8")
+                if url.endswith("fnv-ex99d1.htm"):
+                    return b"<html><body><p>Quarterly earnings news release.</p></body></html>"
+                if url.endswith("fnv-ex99d2.htm"):
+                    return b"<html><body><h1>MD&A</h1><p>Full Q2 MD&A discussion.</p></body></html>"
+                if url.endswith("fnv-ex99d3.htm"):
+                    return b"<html><body><h1>Interim Financial Statements</h1><p>Condensed statements.</p></body></html>"
+                if url.endswith("fnv-20260630x6k_htm.xml"):
+                    return b"<xbrl><unit id='u1'><measure>iso4217:USD</measure></unit></xbrl>"
+                return super().fetch_bytes(url)
+
+        res = ingest_ticker(self.config, "FNV", client=_Fake6KSuppsClient())
+        self.assertEqual(res["status"], "success")
+        # submissions + companyfacts + 40-F(main+ex1+ex2) + 6-K(main+ex1+ex2+ex3+xbrl) = 10
+        self.assertEqual(res["downloaded"], 10)
+        sec_6k_dir = self.config.raw_vault_dir / "FNV" / "sec" / "6-K"
+        self.assertTrue((sec_6k_dir / "2026-12-08_0001104659-26-135643_ex99_1.txt").is_file())
+        self.assertTrue((sec_6k_dir / "2026-12-08_0001104659-26-135643_ex99_2.txt").is_file())
+        self.assertTrue((sec_6k_dir / "2026-12-08_0001104659-26-135643_ex99_3.txt").is_file())
+        self.assertTrue((sec_6k_dir / "2026-12-08_0001104659-26-135643_xbrl.xml").is_file())
+        manifest = load_manifest(self.config, "FNV")
+        xbrl_arts = [a for a in manifest["artifacts"] if a["relative_path"].endswith("_xbrl.xml")]
+        self.assertEqual(len(xbrl_arts), 1)
+        self.assertEqual(xbrl_arts[0]["doc_type"], "sec_company_facts")
+
+        # Idempotent re-run skips all 8 filing/exhibit/xml artifacts
+        res2 = ingest_ticker(self.config, "FNV", client=_Fake6KSuppsClient())
+        self.assertEqual(res2["downloaded"], 2)
+        self.assertEqual(res2["skipped"], 8)
+
 
 if __name__ == "__main__":
     unittest.main()

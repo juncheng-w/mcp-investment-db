@@ -266,8 +266,19 @@ def compute_ticker_metrics(
                 f"Raw Vault 中找不到 {norm_ticker} 的有效底稿，请先运行 sec_ingestor 与 market_ingestor"
             )
 
-        # 定位必需底稿：SEC companyfacts
-        facts_art = next((a for a in artifacts if a["doc_type"] == "sec_company_facts"), None)
+        # 定位必需底稿：SEC companyfacts.json 主事实库（跳过 6-K XBRL 补充附件）
+        facts_art = next(
+            (
+                a
+                for a in artifacts
+                if a["doc_type"] == "sec_company_facts"
+                and (
+                    a.get("artifact_id") == "sec_company_facts_latest"
+                    or str(a.get("relative_path") or "").endswith("companyfacts.json")
+                )
+            ),
+            None,
+        )
         if facts_art is None:
             raise MetricsEngineError(f"{norm_ticker} 缺少 SEC companyfacts.json，请先运行 sec_ingestor")
         facts_path = ticker_vault / facts_art["relative_path"]

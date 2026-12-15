@@ -32,7 +32,7 @@ DEFAULT_FORM_LIMITS: dict[str, int] = {
     "10-Q": 4,
     "DEF 14A": 1,
     "8-K": 5,
-    "6-K": 6,
+    "6-K": 16,
     "4": 15,
 }
 
@@ -311,10 +311,58 @@ def ingest_ticker(
                         verify_file_exists=False,
                     )
 
-            # ADR-010 / ADR-013: 针对 8-K 与外企 6-K 自动探测并增量下载 Exhibit 99.1 业绩/重大融资附件
-            if form in ("8-K", "6-K"):
-                ex_prefix = "sec_8k" if form == "8-K" else "sec_6k"
-                ex_aid = f"{ex_prefix}_ex99_1_{fdate}_{acc}"
+            def _ingest_text_exhibit(
+                *,
+                ex_aid: str,
+                ex_rel: str,
+                ex_doc: str,
+                doc_type_val: str,
+                form_label: str,
+            ) -> None:
+                nonlocal downloaded, skipped
+                ex_target = ticker_vault / ex_rel
+                if not force and ex_aid in existing_ok and ex_target.is_file():
+                    skipped += 1
+                    return
+                ex_url = client.build_filing_url(cik10, acc, ex_doc, is_form4=False)
+                emit("filings", f"[{idx}/{len(selected)}] 下载 {form_label} ({fdate}: {ex_doc})")
+                try:
+                    ex_bytes = client.fetch_bytes(ex_url)
+                    if ex_bytes.strip():
+                        ex_clean = extract_clean_text(
+                            ex_bytes,
+                            ticker=norm_ticker,
+                            form=form_label,
+                            filing_date=fdate,
+                            report_date=rdate,
+                            accession_number=acc,
+                            source_url=ex_url,
+                        )
+                        _atomic_write_bytes(ex_target, ex_clean.encode("utf-8"))
+                        record_artifact(
+                            config,
+                            norm_ticker,
+                            {
+                                "artifact_id": ex_aid,
+                                "source": "sec_edgar",
+                                "doc_type": doc_type_val,
+                                "period_end_date": rdate,
+                                "filing_date": item["filing_date"],
+                                "source_url": ex_url,
+                                "relative_path": ex_rel,
+                                "status": "ok",
+                            },
+                            cik=cik10,
+                        )
+                        downloaded += 1
+                except Exception as exc:
+                    err_msg = f"{type(exc).__name__}: {exc}"
+                    errors.append({"artifact_id": ex_aid, "url": ex_url, "error": err_msg})
+                    logger.warning("[%s] %s 拉取失败 (%s): %s", norm_ticker, form_label, ex_aid, err_msg)
+
+            # ADR-010 / ADR-013: 8-K 探测 Exhibit 99.1；外企 6-K 同时探测 EX-99.1~99.3（MD&A/中期财报）及 XBRL XML
+            if form == "8-K":
+                ex_aid = f"sec_8k_ex99_1_{fdate}_{acc}"
                 ex_rel = f"sec/{subdir}/{fdate}_{acc}_ex99_1.txt"
                 ex_target = ticker_vault / ex_rel
                 if not force and ex_aid in existing_ok and ex_target.is_file():
@@ -322,32 +370,50 @@ def ingest_ticker(
                 else:
                     ex_doc = client.find_exhibit_99_1(cik10, acc, item["primary_document"])
                     if ex_doc:
-                        ex_url = client.build_filing_url(cik10, acc, ex_doc, is_form4=False)
-                        emit("filings", f"[{idx}/{len(selected)}] 下载 {form} EX-99.1 ({fdate}: {ex_doc})")
+                        _ingest_text_exhibit(
+                            ex_aid=ex_aid,
+                            ex_rel=ex_rel,
+                            ex_doc=ex_doc,
+                            doc_type_val="sec_8k",
+                            form_label="8-K EX-99.1",
+                        )
+
+            if form == "6-K":
+                supps = client.find_6k_supplements(cik10, acc, item["primary_document"])
+                for ex_tag, ex_doc in supps["exhibits"]:
+                    slot_num = ex_tag.split("_")[-1]
+                    _ingest_text_exhibit(
+                        ex_aid=f"sec_6k_{ex_tag}_{fdate}_{acc}",
+                        ex_rel=f"sec/{subdir}/{fdate}_{acc}_{ex_tag}.txt",
+                        ex_doc=ex_doc,
+                        doc_type_val="sec_8k",
+                        form_label=f"6-K EX-99.{slot_num}",
+                    )
+                xbrl_doc = supps.get("xbrl_xml")
+                if xbrl_doc:
+                    xml_aid = f"sec_6k_xbrl_{fdate}_{acc}"
+                    xml_rel = f"sec/{subdir}/{fdate}_{acc}_xbrl.xml"
+                    xml_target = ticker_vault / xml_rel
+                    if not force and xml_aid in existing_ok and xml_target.is_file():
+                        skipped += 1
+                    else:
+                        xml_url = client.build_filing_url(cik10, acc, xbrl_doc, is_form4=False)
+                        emit("filings", f"[{idx}/{len(selected)}] 下载 6-K XBRL ({fdate}: {xbrl_doc})")
                         try:
-                            ex_bytes = client.fetch_bytes(ex_url)
-                            if ex_bytes.strip():
-                                ex_clean = extract_clean_text(
-                                    ex_bytes,
-                                    ticker=norm_ticker,
-                                    form=f"{form} EX-99.1",
-                                    filing_date=fdate,
-                                    report_date=rdate,
-                                    accession_number=acc,
-                                    source_url=ex_url,
-                                )
-                                _atomic_write_bytes(ex_target, ex_clean.encode("utf-8"))
+                            xml_bytes = client.fetch_bytes(xml_url)
+                            if xml_bytes.strip():
+                                _atomic_write_bytes(xml_target, xml_bytes)
                                 record_artifact(
                                     config,
                                     norm_ticker,
                                     {
-                                        "artifact_id": ex_aid,
+                                        "artifact_id": xml_aid,
                                         "source": "sec_edgar",
-                                        "doc_type": "sec_8k",
+                                        "doc_type": "sec_company_facts",
                                         "period_end_date": rdate,
                                         "filing_date": item["filing_date"],
-                                        "source_url": ex_url,
-                                        "relative_path": ex_rel,
+                                        "source_url": xml_url,
+                                        "relative_path": xml_rel,
                                         "status": "ok",
                                     },
                                     cik=cik10,
@@ -355,58 +421,21 @@ def ingest_ticker(
                                 downloaded += 1
                         except Exception as exc:
                             err_msg = f"{type(exc).__name__}: {exc}"
-                            errors.append({"artifact_id": ex_aid, "url": ex_url, "error": err_msg})
-                            logger.warning("[%s] %s EX-99.1 拉取失败 (%s): %s", norm_ticker, form, ex_aid, err_msg)
+                            errors.append({"artifact_id": xml_aid, "url": xml_url, "error": err_msg})
+                            logger.warning("[%s] 6-K XBRL 拉取失败 (%s): %s", norm_ticker, xml_aid, err_msg)
 
             # 加拿大 MJDS 40-F 正文通常仅为封面，实质 AIF / 财务报表 / MD&A 在 Exhibit 99.1–99.3
             if form == "40-F":
                 for ex_tag, ex_doc in client.find_40f_exhibits(
                     cik10, acc, item["primary_document"]
                 ):
-                    ex_aid = f"sec_40f_{ex_tag}_{fdate}_{acc}"
-                    ex_rel = f"sec/{subdir}/{fdate}_{acc}_{ex_tag}.txt"
-                    ex_target = ticker_vault / ex_rel
-                    if not force and ex_aid in existing_ok and ex_target.is_file():
-                        skipped += 1
-                        continue
-                    ex_url = client.build_filing_url(cik10, acc, ex_doc, is_form4=False)
-                    emit(
-                        "filings",
-                        f"[{idx}/{len(selected)}] 下载 40-F {ex_tag.upper()} ({fdate}: {ex_doc})",
+                    _ingest_text_exhibit(
+                        ex_aid=f"sec_40f_{ex_tag}_{fdate}_{acc}",
+                        ex_rel=f"sec/{subdir}/{fdate}_{acc}_{ex_tag}.txt",
+                        ex_doc=ex_doc,
+                        doc_type_val="sec_10k",
+                        form_label=f"40-F {ex_tag.upper()}",
                     )
-                    try:
-                        ex_bytes = client.fetch_bytes(ex_url)
-                        if ex_bytes.strip():
-                            ex_clean = extract_clean_text(
-                                ex_bytes,
-                                ticker=norm_ticker,
-                                form=f"40-F {ex_tag.upper()}",
-                                filing_date=fdate,
-                                report_date=rdate,
-                                accession_number=acc,
-                                source_url=ex_url,
-                            )
-                            _atomic_write_bytes(ex_target, ex_clean.encode("utf-8"))
-                            record_artifact(
-                                config,
-                                norm_ticker,
-                                {
-                                    "artifact_id": ex_aid,
-                                    "source": "sec_edgar",
-                                    "doc_type": "sec_10k",
-                                    "period_end_date": rdate,
-                                    "filing_date": item["filing_date"],
-                                    "source_url": ex_url,
-                                    "relative_path": ex_rel,
-                                    "status": "ok",
-                                },
-                                cik=cik10,
-                            )
-                            downloaded += 1
-                    except Exception as exc:
-                        err_msg = f"{type(exc).__name__}: {exc}"
-                        errors.append({"artifact_id": ex_aid, "url": ex_url, "error": err_msg})
-                        logger.warning("[%s] 40-F %s 拉取失败 (%s): %s", norm_ticker, ex_tag, ex_aid, err_msg)
 
         final_status = "partial" if errors else "success"
         summary_msg = f"downloaded={downloaded}, skipped={skipped}, errors={len(errors)}"

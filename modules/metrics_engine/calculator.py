@@ -270,13 +270,26 @@ def compute_valuation_snapshot(
     ):
         latest_bs = latest_quarter
 
-    # 计算 TTM 流量：优先取最新连续 4 个完整单季；若最新年报与最新季报同截止日或季度缺失，回退到最新年报
-    use_quarterly_ttm = (
-        len(sorted_quarterly) >= 4
-        and latest_annual is not None
-        and sorted_quarterly[-1]["period_end_date"] > latest_annual["period_end_date"]
-    )
+    # 计算 TTM 流量：优先取最新连续 4 个完整单季；若最新年报与最新季报同截止日、或外企仅披露半年度 Q2 导致季度不连续，回退到最新年报
     last_4q = sorted_quarterly[-4:] if len(sorted_quarterly) >= 4 else []
+
+    def _are_consecutive_quarters(quarters: list[dict[str, Any]]) -> bool:
+        if len(quarters) != 4:
+            return False
+        try:
+            dates = [date.fromisoformat(q["period_end_date"]) for q in quarters]
+        except (TypeError, ValueError):
+            return False
+        if not (240 <= (dates[-1] - dates[0]).days <= 305):
+            return False
+        return all(65 <= (dates[i + 1] - dates[i]).days <= 120 for i in range(3))
+
+    use_quarterly_ttm = (
+        latest_annual is not None
+        and bool(last_4q)
+        and sorted_quarterly[-1]["period_end_date"] > latest_annual["period_end_date"]
+        and _are_consecutive_quarters(last_4q)
+    )
 
     def ttm_val(field: str) -> float | None:
         if use_quarterly_ttm:

@@ -213,3 +213,19 @@
      - `qualitative_curator/gate.py` 与 `locale.py` 扩展 `ALLOWED_ARCHETYPES` 及纯净中性英文 `ARCHETYPE_GUIDANCE_EN`。
      - `mcp_server/owner_notes.py` 与 `tools.py` 改为动态读取 `load_archetypes`，并在 `propose_owner_note_update` 新增可选 `archetype` 参数（仅 `scope='ticker'`），使公司随经营阶段切换主原型（如 `compounder ↔ transition_capex`）走严格两段式预览、`_history/` 快照与 `companies.archetype` 同步确认。
   4. **验收与重锁**：生产库 `metrics.sqlite` 事先冷备至 `.backups/20261215_082432/` 后安全迁移通过（`companies=17`、`financial_periods=915`、`valuation_snapshots=37`、`insider_trades=767`、`pipeline_runs=320` 零行丢失），全量 8 模块 88 项单元测试 100% 通过，`core_store` 与 `contracts/` 立即恢复 `locked` 状态。
+
+---
+
+## ADR-022：临时解锁 `sec_ingestor` 与 `metrics_engine` 补齐外企 `6-K` 季报全附件配额与内联 XBRL XML 回退解析（已重新锁定）
+- **日期**：2026-12-15
+- **状态**：Accepted（Owner 明确授权解锁 `sec_ingestor` 与 `metrics_engine`，验收与重算完毕后立即恢复 `locked`；`core_store` 与 `contracts/` 零变更）
+- **背景**：实盘排查 `FNV` 数据时发现：① 财年截止 12 月 31 日故年报至 `FY2025` 属正常，但外企高频将分红/并购新闻稿均作 `6-K` 提交（2026 年逾 20 份），旧 `DEFAULT_FORM_LIMITS["6-K"]=6` 把 `2026-08-12`（Q2）与 `2026-05-12`（Q1）季报挤出配额，且未抓取 `6-K` 中存放 MD&A（`EX-99.2`）与中期财报（`EX-99.3`）的大体积附件；② SEC `companyfacts.json` 未聚合 `FNV` `2026-08-12`（Q2 半年报）随附的 `fnv-20260630x6k_htm.xml` 原生 XBRL 实例文件，导致 `FNV` 季度表停滞在 `2025 Q2`。
+- **决策内容**：
+  1. **`sec_ingestor` `6-K` 全附件与 XBRL 实例采集（`client.py`、`ingestor.py`）**：
+     - 将 `DEFAULT_FORM_LIMITS["6-K"]` 由 `6` 扩至 `16`（本土美股 0 额外请求）。
+     - 新增 `find_6k_supplements`（单次请求 `index.json`），对 `6-K` 同时抓取 `EX-99.1`、`>=20 KB` 的 `EX-99.2` / `EX-99.3`（过滤同意书等小文件），以及 `>=50 KB` 的 `*_htm.xml` XBRL 实例文件（登记为 `sec_company_facts`，不混入文本切片与关键词检索）。
+  2. **`metrics_engine` `6-K` XBRL XML 回退与连续四季度 TTM 门禁（`engine.py`、`xbrl_parser.py`、`calculator.py`）**：
+     - `engine.py` 定位主 `companyfacts.json` 时跳过 `6-K` `_xbrl.xml` 补充文件。
+     - `xbrl_parser.py` 新增 `_merge_6k_xbrl_instances`：读取 `sec/6-K/*_xbrl.xml` 中无维度、`USD`/`shares`/`USD/shares` 事实注入 `facts_root`，复用既定标签优先级与最新 `filed` 日期去重。
+     - `calculator.py` 为季度 TTM 求和增加 `_are_consecutive_quarters` 校验（4 季跨度 `240–305` 天且相邻间隔 `65–120` 天），防止仅披露半年度 Q2 的外企将跨年非连续季报误相加成假 TTM；同时最新资产负债表与 `net_buyback_yield` 正常采用 `2026 Q2` 最新基准。
+  3. **验收与重锁**：全量 8 模块单元测试 100% 通过，`FNV` 实盘补齐下载 30 份新底稿（含 Q1/Q2/Q3 完整 `EX-99.1~99.3` 与 Q2 XBRL XML）并重算入库（`2026 Q2` 营收 `$580.9M`、营业利润 `$445.7M`、净利 `$354.0M`、OCF `$482.5M`、净现金 `$1,014.2M`），黄金样本 `V`/`MU`/`ORCL` 零回归；`sec_ingestor` 与 `metrics_engine` 立即恢复 `locked`。

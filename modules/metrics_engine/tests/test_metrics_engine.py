@@ -17,6 +17,7 @@ from modules.core_store import (
     load_config,
     record_artifact,
     seed_golden_samples,
+    upsert_company,
 )
 from modules.metrics_engine import MetricsEngineError, compute_ticker_metrics
 from modules.metrics_engine.calculator import compute_valuation_snapshot, enrich_financial_period
@@ -985,6 +986,193 @@ class MetricsEngineTestCase(unittest.TestCase):
         self.assertEqual(row["total_debt"], 0.0)
         self.assertAlmostEqual(row["net_debt"], -670_900_000.0)
         self.assertEqual(row["common_shares_out"], 192_798_692.0)
+
+    def test_6k_xbrl_xml_fallback_and_non_consecutive_ttm_guard(self) -> None:
+        init_workspace(self.config)
+        conn = get_db_connection(self.config)
+        try:
+            upsert_company(conn, self.config, "FNV", company_name="Franco-Nevada", archetype="real_asset_royalty")
+        finally:
+            conn.close()
+
+        vault = self.config.raw_vault_dir / "FNV"
+        (vault / "sec" / "6-K").mkdir(parents=True, exist_ok=True)
+        (vault / "market").mkdir(parents=True, exist_ok=True)
+
+        # companyfacts ends at FY2025 & 2025 Q2 (like real EDGAR FNV)
+        (vault / "sec" / "companyfacts.json").write_text(
+            json.dumps(
+                {
+                    "cik": 1456346,
+                    "entityName": "FRANCO NEVADA Corp",
+                    "facts": {
+                        "ifrs-full": {
+                            "RevenueFromContractsWithCustomers": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2024-04-01", "end": "2024-06-30", "val": 260_100_000, "form": "6-K", "filed": "2024-08-14"},
+                                        {"start": "2025-04-01", "end": "2025-06-30", "val": 369_400_000, "form": "6-K", "filed": "2025-08-11"},
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 1_822_800_000, "form": "40-F", "filed": "2026-03-19"},
+                                    ]
+                                }
+                            },
+                            "ProfitLossFromOperatingActivities": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 1_354_200_000, "form": "40-F", "filed": "2026-03-19"}
+                                    ]
+                                }
+                            },
+                            "ProfitLoss": {
+                                "units": {
+                                    "USD": [
+                                        {"start": "2025-01-01", "end": "2025-12-31", "val": 1_112_100_000, "form": "40-F", "filed": "2026-03-19"}
+                                    ]
+                                }
+                            },
+                            "Assets": {
+                                "units": {
+                                    "USD": [
+                                        {"end": "2025-12-31", "val": 8_241_400_000, "form": "40-F", "filed": "2026-03-19"}
+                                    ]
+                                }
+                            },
+                            "Liabilities": {
+                                "units": {
+                                    "USD": [
+                                        {"end": "2025-12-31", "val": 606_100_000, "form": "40-F", "filed": "2026-03-19"}
+                                    ]
+                                }
+                            },
+                            "Equity": {
+                                "units": {
+                                    "USD": [
+                                        {"end": "2025-12-31", "val": 7_635_300_000, "form": "40-F", "filed": "2026-03-19"}
+                                    ]
+                                }
+                            },
+                            "CashAndCashEquivalents": {
+                                "units": {
+                                    "USD": [
+                                        {"end": "2025-12-31", "val": 670_900_000, "form": "40-F", "filed": "2026-03-19"}
+                                    ]
+                                }
+                            },
+                        },
+                        "dei": {
+                            "EntityCommonStockSharesOutstanding": {
+                                "units": {
+                                    "shares": [
+                                        {"end": "2025-12-31", "val": 192_800_000, "form": "40-F", "filed": "2026-03-19"}
+                                    ]
+                                }
+                            }
+                        },
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # Synthetic 2026 Q2 6-K inline XBRL XML (placed BEFORE companyfacts in manifest to also verify engine.py filter)
+        (vault / "sec" / "6-K" / "2026-08-12_0001104659-26-094181_xbrl.xml").write_text(
+            """<?xml version="1.0" encoding="utf-8"?>
+<xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance"
+            xmlns:xbrldi="http://xbrl.org/2006/xbrldi"
+            xmlns:ifrs-full="http://xbrl.ifrs.org/taxonomy/2024-03-27/ifrs-full"
+            xmlns:dei="http://xbrl.sec.gov/dei/2025">
+  <xbrli:context id="c_q2_2026">
+    <xbrli:entity><xbrli:identifier scheme="http://www.sec.gov/CIK">0001456346</xbrli:identifier></xbrli:entity>
+    <xbrli:period><xbrli:startDate>2026-04-01</xbrli:startDate><xbrli:endDate>2026-06-30</xbrli:endDate></xbrli:period>
+  </xbrli:context>
+  <xbrli:context id="c_q2_2026_dim">
+    <xbrli:entity>
+      <xbrli:identifier scheme="http://www.sec.gov/CIK">0001456346</xbrli:identifier>
+      <xbrli:segment><xbrldi:explicitMember dimension="ifrs-full:SegmentsAxis">fnv:GoldMember</xbrldi:explicitMember></xbrli:segment>
+    </xbrli:entity>
+    <xbrli:period><xbrli:startDate>2026-04-01</xbrli:startDate><xbrli:endDate>2026-06-30</xbrli:endDate></xbrli:period>
+  </xbrli:context>
+  <xbrli:context id="c_inst_2026">
+    <xbrli:entity><xbrli:identifier scheme="http://www.sec.gov/CIK">0001456346</xbrli:identifier></xbrli:entity>
+    <xbrli:period><xbrli:instant>2026-06-30</xbrli:instant></xbrli:period>
+  </xbrli:context>
+  <xbrli:unit id="u_usd"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>
+  <xbrli:unit id="u_cad"><xbrli:measure>iso4217:CAD</xbrli:measure></xbrli:unit>
+  <xbrli:unit id="u_sh"><xbrli:measure>shares</xbrli:measure></xbrli:unit>
+  <dei:DocumentFiscalPeriodFocus contextRef="c_q2_2026">Q2</dei:DocumentFiscalPeriodFocus>
+  <ifrs-full:RevenueFromContractsWithCustomers contextRef="c_q2_2026" unitRef="u_usd">580900000</ifrs-full:RevenueFromContractsWithCustomers>
+  <ifrs-full:RevenueFromContractsWithCustomers contextRef="c_q2_2026_dim" unitRef="u_usd">400000000</ifrs-full:RevenueFromContractsWithCustomers>
+  <ifrs-full:RevenueFromContractsWithCustomers contextRef="c_q2_2026" unitRef="u_cad">999999999</ifrs-full:RevenueFromContractsWithCustomers>
+  <ifrs-full:ProfitLossFromOperatingActivities contextRef="c_q2_2026" unitRef="u_usd">445700000</ifrs-full:ProfitLossFromOperatingActivities>
+  <ifrs-full:ProfitLoss contextRef="c_q2_2026" unitRef="u_usd">354000000</ifrs-full:ProfitLoss>
+  <ifrs-full:CashFlowsFromUsedInOperatingActivities contextRef="c_q2_2026" unitRef="u_usd">482500000</ifrs-full:CashFlowsFromUsedInOperatingActivities>
+  <ifrs-full:PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities contextRef="c_q2_2026" unitRef="u_usd">100000</ifrs-full:PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities>
+  <ifrs-full:AdjustedWeightedAverageShares contextRef="c_q2_2026" unitRef="u_sh">193300000</ifrs-full:AdjustedWeightedAverageShares>
+  <ifrs-full:Assets contextRef="c_inst_2026" unitRef="u_usd">8922200000</ifrs-full:Assets>
+  <ifrs-full:Liabilities contextRef="c_inst_2026" unitRef="u_usd">681500000</ifrs-full:Liabilities>
+  <ifrs-full:Equity contextRef="c_inst_2026" unitRef="u_usd">8240700000</ifrs-full:Equity>
+  <ifrs-full:CashAndCashEquivalents contextRef="c_inst_2026" unitRef="u_usd">1014200000</ifrs-full:CashAndCashEquivalents>
+</xbrli:xbrl>
+""",
+            encoding="utf-8",
+        )
+        record_artifact(
+            self.config,
+            "FNV",
+            {
+                "artifact_id": "sec_6k_xbrl_2026-08-12_0001104659-26-094181",
+                "source": "sec_edgar",
+                "doc_type": "sec_company_facts",
+                "relative_path": "sec/6-K/2026-08-12_0001104659-26-094181_xbrl.xml",
+                "status": "ok",
+            },
+        )
+        record_artifact(
+            self.config,
+            "FNV",
+            {
+                "artifact_id": "sec_company_facts_latest",
+                "source": "sec_edgar",
+                "doc_type": "sec_company_facts",
+                "relative_path": "sec/companyfacts.json",
+                "status": "ok",
+            },
+        )
+
+        res = compute_ticker_metrics(self.config, "FNV")
+        self.assertEqual(res["status"], "success")
+        self.assertEqual(res["quarterly_periods"], 3)
+
+        conn = get_db_connection(self.config)
+        try:
+            q2_row = conn.execute(
+                "SELECT * FROM financial_periods WHERE ticker='FNV' AND period_type='quarterly' AND period_end_date='2026-06-30'"
+            ).fetchone()
+            self.assertIsNotNone(q2_row)
+            self.assertEqual(q2_row["fiscal_year"], 2026)
+            self.assertEqual(q2_row["fiscal_period"], "Q2")
+            self.assertEqual(q2_row["revenue"], 580_900_000.0)
+            self.assertEqual(q2_row["operating_income"], 445_700_000.0)
+            self.assertEqual(q2_row["net_income"], 354_000_000.0)
+            self.assertEqual(q2_row["ocf"], 482_500_000.0)
+            self.assertEqual(q2_row["capex"], 100_000.0)
+            self.assertEqual(q2_row["total_debt"], 0.0)
+            self.assertAlmostEqual(q2_row["net_debt"], -1_014_200_000.0)
+        finally:
+            conn.close()
+
+        # Verify non-consecutive quarters do NOT get summed as fake TTM
+        ann, qtrs = parse_company_facts(vault / "sec" / "companyfacts.json", ticker_vault=vault)
+        snap = compute_valuation_snapshot(
+            ticker="FNV",
+            annual_rows=[enrich_financial_period(r) for r in ann],
+            quarterly_rows=[enrich_financial_period(r) for r in qtrs],
+            market_history={"daily_bars": [{"date": "2026-12-14", "close": 246.63}], "splits": [], "dividends": []},
+            market_snapshot={"price": 246.63, "snapshot_date": "2026-12-14"},
+        )
+        # market_cap = 246.63 * 193.3M = ~47.6736B; rev_ttm must fall back to FY2025 1.8228B (ev_sales ~ 25.6x), NOT 2024Q2+2025Q2+2026Q2 sum
+        self.assertIsNotNone(snap["ev_sales"])
+        self.assertGreater(snap["ev_sales"], 20.0)
 
 
 if __name__ == "__main__":

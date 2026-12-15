@@ -172,20 +172,20 @@ class SecClient:
         doc_name = strip_xslt_prefix(primary_document) if is_form4 else primary_document.strip().lstrip("/")
         return SEC_ARCHIVE_DOC_URL.format(cik_int=cik_int, acc_nodash=acc_nodash, doc_name=doc_name)
 
-    def find_exhibit_99_1(
-        self, cik10: str, accession_number: str, primary_document: str
-    ) -> str | None:
-        """查询 8-K 目录 index.json，定位 Exhibit 99.1 新闻稿/融资附件文件名。"""
+    def _fetch_index_items(self, cik10: str, accession_number: str) -> list[dict[str, Any]]:
+        """拉取单次披露目录 index.json 中的文件列表，失败时返回空列表。"""
         cik_int = int(cik10)
         acc_nodash = accession_number.replace("-", "")
         idx_url = SEC_ARCHIVE_INDEX_URL.format(cik_int=cik_int, acc_nodash=acc_nodash)
         try:
             idx_data = self.fetch_json(idx_url)
         except Exception:
-            return None
-
+            return []
         items = (idx_data.get("directory") or {}).get("item") or []
-        primary_l = primary_document.strip().lower()
+        return [it for it in items if isinstance(it, dict)]
+
+    @staticmethod
+    def _match_exhibit_99_1(items: list[dict[str, Any]], primary_l: str) -> str | None:
         candidates: list[tuple[int, str]] = []
         for it in items:
             name = str(it.get("name") or "").strip()
@@ -198,7 +198,6 @@ class SecClient:
             if re.match(r"^r\d+\.htm", low):
                 continue
             if "99" in low and ("1" in low or "01" in low):
-                # 优先精确匹配 99.1 / 99-1 / 991
                 prio = 0 if re.search(r"99[-_.]?0?1(?:\D|$)", low) else 1
                 candidates.append((prio, name))
             elif _EX99_1_RE.search(low):
@@ -209,26 +208,16 @@ class SecClient:
         candidates.sort(key=lambda x: (x[0], len(x[1]), x[1]))
         return candidates[0][1]
 
-    def find_40f_exhibits(
-        self,
-        cik10: str,
-        accession_number: str,
-        primary_document: str,
+    @staticmethod
+    def _match_numbered_exhibits(
+        items: list[dict[str, Any]],
+        primary_l: str,
         *,
-        max_exhibits: int = 3,
-    ) -> list[tuple[str, str]]:
-        """查询加拿大 40-F 目录 index.json，定位主要 Exhibit 99.1/99.2/99.3（AIF/财务报表/MD&A）。"""
-        cik_int = int(cik10)
-        acc_nodash = accession_number.replace("-", "")
-        idx_url = SEC_ARCHIVE_INDEX_URL.format(cik_int=cik_int, acc_nodash=acc_nodash)
-        try:
-            idx_data = self.fetch_json(idx_url)
-        except Exception:
-            return []
-
-        items = (idx_data.get("directory") or {}).get("item") or []
-        primary_l = primary_document.strip().lower()
+        slots: tuple[int, ...] = (1, 2, 3),
+        min_bytes: int = 20_000,
+    ) -> dict[int, str]:
         best_by_slot: dict[int, tuple[int, str]] = {}
+        slot_set = set(slots)
         for it in items:
             name = str(it.get("name") or "").strip()
             low = name.lower()
@@ -240,17 +229,88 @@ class SecClient:
                 continue
             raw_size = it.get("size")
             if raw_size is not None and str(raw_size).strip().isdigit():
-                if int(str(raw_size).strip()) < 20_000:
+                if int(str(raw_size).strip()) < min_bytes:
                     continue
             m = re.search(r"99[-_.d]?0?([123])(?:\D|$)", low)
             if not m:
                 continue
             slot = int(m.group(1))
+            if slot not in slot_set:
+                continue
             cand = (len(name), name)
             if slot not in best_by_slot or cand < best_by_slot[slot]:
                 best_by_slot[slot] = cand
+        return {slot: val[1] for slot, val in best_by_slot.items()}
 
-        out: list[tuple[str, str]] = []
-        for slot in sorted(best_by_slot)[:max_exhibits]:
-            out.append((f"ex99_{slot}", best_by_slot[slot][1]))
-        return out
+    def find_exhibit_99_1(
+        self, cik10: str, accession_number: str, primary_document: str
+    ) -> str | None:
+        """查询 8-K 目录 index.json，定位 Exhibit 99.1 新闻稿/融资附件文件名。"""
+        items = self._fetch_index_items(cik10, accession_number)
+        return self._match_exhibit_99_1(items, primary_document.strip().lower())
+
+    def find_40f_exhibits(
+        self,
+        cik10: str,
+        accession_number: str,
+        primary_document: str,
+        *,
+        max_exhibits: int = 3,
+    ) -> list[tuple[str, str]]:
+        """查询加拿大 40-F 目录 index.json，定位主要 Exhibit 99.1/99.2/99.3（AIF/财务报表/MD&A）。"""
+        items = self._fetch_index_items(cik10, accession_number)
+        matched = self._match_numbered_exhibits(
+            items, primary_document.strip().lower(), slots=(1, 2, 3), min_bytes=20_000
+        )
+        return [(f"ex99_{slot}", matched[slot]) for slot in sorted(matched)[:max_exhibits]]
+
+    def find_6k_supplements(
+        self,
+        cik10: str,
+        accession_number: str,
+        primary_document: str,
+        *,
+        min_secondary_bytes: int = 20_000,
+        min_xbrl_bytes: int = 50_000,
+    ) -> dict[str, Any]:
+        """单次读取 6-K 目录 index.json，提取 EX-99.1、大体积 EX-99.2/99.3（MD&A/财报）与 XBRL 实例文件。"""
+        items = self._fetch_index_items(cik10, accession_number)
+        primary_l = primary_document.strip().lower()
+        exhibits_map: dict[int, str] = {}
+
+        ex1 = self._match_exhibit_99_1(items, primary_l)
+        if ex1:
+            exhibits_map[1] = ex1
+        for slot, fname in self._match_numbered_exhibits(
+            items, primary_l, slots=(2, 3), min_bytes=min_secondary_bytes
+        ).items():
+            exhibits_map[slot] = fname
+
+        xbrl_candidates: list[tuple[int, int, str]] = []
+        for it in items:
+            name = str(it.get("name") or "").strip()
+            low = name.lower()
+            if not low.endswith(".xml"):
+                continue
+            if (
+                low == "filingsummary.xml"
+                or low.endswith(("_cal.xml", "_def.xml", "_lab.xml", "_pre.xml"))
+                or "index" in low
+                or "xsl" in low
+                or re.match(r"^r\d+\.xml", low)
+            ):
+                continue
+            raw_size = it.get("size")
+            size_int = int(str(raw_size).strip()) if (raw_size is not None and str(raw_size).strip().isdigit()) else None
+            if size_int is not None and size_int < min_xbrl_bytes:
+                continue
+            if low.endswith("_htm.xml"):
+                xbrl_candidates.append((0, len(name), name))
+            elif size_int is not None and size_int >= min_xbrl_bytes:
+                xbrl_candidates.append((1, len(name), name))
+
+        xbrl_xml = min(xbrl_candidates)[2] if xbrl_candidates else None
+        return {
+            "exhibits": [(f"ex99_{slot}", exhibits_map[slot]) for slot in sorted(exhibits_map)],
+            "xbrl_xml": xbrl_xml,
+        }
