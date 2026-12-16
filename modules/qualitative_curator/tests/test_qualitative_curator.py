@@ -849,6 +849,106 @@ class QualitativeCuratorTestCase(unittest.TestCase):
         summary = summarize_cost_ledger(state_dir)
         self.assertFalse(summary["by_model_this_month"]["custom:model-x"]["priced"])
 
+    def test_gate_repair_surgical_citation_patches_and_sparse_merge(self) -> None:
+        # 1. 纯引文报错时走 surgical citation_patches：只修坏引文，不丢 period/location 或正文
+        bad_facts = _make_facts_payload(
+            "MU", "cyclical", self.doc_rel, "FY2026Q4", "2026-09-03", "Fabricated quote one."
+        )
+        bad_facts["cycle_timeline"][0]["citations"][0]["quote_snippet"] = "Fabricated quote two."
+        bad_facts["promise_tracker"][0]["citations"][0]["quote_snippet"] = "Fabricated quote three."
+        good_rt = _make_red_team_payload(self.doc_rel, "FY2026Q4", self.real_quote)
+
+        surgical_patch = {
+            "citation_patches": {
+                "profile.citations[0]": {
+                    "source_doc": self.doc_rel,
+                    "quote_snippet": self.real_quote,
+                },
+                "cycle_timeline[0].citations[0]": {
+                    "source_doc": self.doc_rel,
+                    "quote_snippet": self.real_quote,
+                },
+                "promise_tracker[0].citations[0]": {
+                    "source_doc": self.doc_rel,
+                    "quote_snippet": self.real_quote,
+                },
+            }
+        }
+        fake1 = _FakeLlmClient(self.config, [bad_facts, good_rt, surgical_patch])
+        res1 = curate_ticker(
+            self.config,
+            "MU",
+            llm_client=fake1,
+            enable_fast_triage=False,
+            force_overwrite_timeline=True,
+        )
+        self.assertEqual(res1["status"], "success")
+        self.assertTrue(res1["repair_attempted"])
+        self.assertIn("citation_patches", fake1.prompts[2])
+        saved1 = json.loads(Path(res1["knowledge_json_path"]).read_text(encoding="utf-8"))
+        self.assertTrue(saved1["profile"]["business_model"])
+        self.assertEqual(saved1["profile"]["citations"][0]["period"], "FY2026Q4")
+        self.assertEqual(saved1["cycle_timeline"][0]["fiscal_period"], "FY2026Q4")
+        self.assertEqual(saved1["promise_tracker"][0]["made_in_period"], "FY2025")
+
+        # 2. 复现 CME 场景：即使 Repair 返回省略大量未改字段的残缺区块，非破坏性合并仍能保住全部有效字段并过门
+        sparse_section_patch = {
+            "profile": {
+                "business_model": "",
+                "citations": [{"source_doc": self.doc_rel, "quote_snippet": self.real_quote}],
+            },
+            "cycle_timeline": [
+                {
+                    "citations": [{"source_doc": self.doc_rel, "quote_snippet": self.real_quote}],
+                }
+            ],
+            "promise_tracker": [
+                {
+                    "commitment": bad_facts["promise_tracker"][0]["commitment"],
+                    "status": "kept",
+                    "citations": [{"source_doc": self.doc_rel, "quote_snippet": self.real_quote}],
+                }
+            ],
+        }
+        fake2 = _FakeLlmClient(self.config, [bad_facts, good_rt, sparse_section_patch])
+        res2 = curate_ticker(
+            self.config,
+            "MU",
+            llm_client=fake2,
+            enable_fast_triage=False,
+            force_overwrite_timeline=True,
+        )
+        self.assertEqual(res2["status"], "success")
+        saved2 = json.loads(Path(res2["knowledge_json_path"]).read_text(encoding="utf-8"))
+        self.assertEqual(saved2["profile"]["business_model"], bad_facts["profile"]["business_model"])
+        self.assertEqual(saved2["profile"]["citations"][0]["location"], "Item 7 MD&A")
+        self.assertEqual(saved2["cycle_timeline"][0]["demand_tone"], bad_facts["cycle_timeline"][0]["demand_tone"])
+        self.assertEqual(saved2["promise_tracker"][0]["target_window"], "FY2026")
+
+    def test_gate_repair_degradation_guard_preserves_original_errors(self) -> None:
+        bad_facts = _make_facts_payload(
+            "MU", "cyclical", self.doc_rel, "FY2026Q4", "2026-09-03", "Fabricated quote only once."
+        )
+        good_rt = _make_red_team_payload(self.doc_rel, "FY2026Q4", self.real_quote)
+        worse_patch = {
+            "profile": {
+                "business_model": "replaced",
+                "revenue_drivers": ["only_one"],
+                "moat_sources": ["only_one"],
+                "capital_allocation_incentives": "replaced",
+                "citations": [
+                    {"source_doc": "bad/path.txt", "period": "X", "location": "Y", "quote_snippet": "bad1"},
+                    {"source_doc": "bad/path2.txt", "period": "X", "location": "Y", "quote_snippet": "bad2"},
+                ],
+            }
+        }
+        fake = _FakeLlmClient(self.config, [bad_facts, good_rt, worse_patch])
+        with self.assertRaises(ValidationGateError) as ctx:
+            curate_ticker(self.config, "MU", llm_client=fake, enable_fast_triage=False)
+        # 报错数增加（3 -> 4）时自动回滚保底，最终报错仍反映初版 3 条错误而非被放大的错误
+        self.assertEqual(len(ctx.exception.errors), 3)
+        self.assertFalse((self.config.curated_kb_dir / "MU" / "knowledge.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

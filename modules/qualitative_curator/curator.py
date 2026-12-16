@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import copy
 import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -437,6 +439,14 @@ def _build_auditor_prompts(
     return system_prompt, "\n".join(parts)
 
 
+_CIT_ERROR_PATH_RE = re.compile(
+    r"^((?:profile|red_team|cycle_timeline\[\d+\]|promise_tracker\[\d+\])\.citations\[\d+\])(?::|\.)"
+)
+_CIT_PATH_PARSE_RE = re.compile(
+    r"^(profile|red_team|cycle_timeline|promise_tracker)(?:\[(\d+)\])?\.citations\[(\d+)\]$"
+)
+
+
 def _identify_failing_sections(gate_errors: list[str]) -> list[str]:
     """根据门禁报错前缀定位需要局部修复的顶层区块，避免整包重写。"""
     order = ("profile", "cycle_timeline", "promise_tracker", "red_team")
@@ -450,6 +460,163 @@ def _identify_failing_sections(gate_errors: list[str]) -> list[str]:
     return found or list(order)
 
 
+def _extract_citation_error_paths(gate_errors: list[str]) -> list[str] | None:
+    """若全部门禁报错均精确落到单个 citations[i] 条目，则返回去重路径列表，否则返回 None。"""
+    if not gate_errors:
+        return None
+    paths: list[str] = []
+    for err in gate_errors:
+        m = _CIT_ERROR_PATH_RE.match(err.strip())
+        if not m:
+            return None
+        p = m.group(1)
+        if p not in paths:
+            paths.append(p)
+    return paths or None
+
+
+def _get_citation_at_path(candidate: dict[str, Any], path: str) -> dict[str, Any] | None:
+    m = _CIT_PATH_PARSE_RE.match(path)
+    if not m:
+        return None
+    sec, item_idx_s, cit_idx_s = m.group(1), m.group(2), m.group(3)
+    cit_idx = int(cit_idx_s)
+    container: Any = candidate.get(sec)
+    if item_idx_s is not None:
+        item_idx = int(item_idx_s)
+        if not isinstance(container, list) or not (0 <= item_idx < len(container)):
+            return None
+        container = container[item_idx]
+    if not isinstance(container, dict):
+        return None
+    cits = container.get("citations")
+    if not isinstance(cits, list) or not (0 <= cit_idx < len(cits)):
+        return None
+    return cits[cit_idx] if isinstance(cits[cit_idx], dict) else None
+
+
+def _non_empty_key_count(obj: dict[str, Any]) -> int:
+    cnt = 0
+    for v in obj.values():
+        if isinstance(v, str) and v.strip():
+            cnt += 1
+        elif isinstance(v, list) and len(v) > 0:
+            cnt += 1
+        elif isinstance(v, dict) and len(v) > 0:
+            cnt += 1
+    return cnt
+
+
+def _non_destructive_merge_dict(orig: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
+    """合并修复补丁：绝不用空串、空列表或缺失键覆盖初版已通过校验的有效内容。"""
+    merged = copy.deepcopy(orig)
+    for k, pv in patch.items():
+        ov = merged.get(k)
+        if pv is None:
+            continue
+        if isinstance(pv, str):
+            if pv.strip():
+                merged[k] = pv
+            elif not (isinstance(ov, str) and ov.strip()):
+                merged[k] = pv
+        elif isinstance(pv, dict) and isinstance(ov, dict):
+            merged[k] = _non_destructive_merge_dict(ov, pv)
+        elif isinstance(pv, list) and isinstance(ov, list):
+            merged[k] = _non_destructive_merge_list(ov, pv)
+        else:
+            merged[k] = copy.deepcopy(pv)
+    return merged
+
+
+def _non_destructive_merge_list(orig: list[Any], patch: list[Any]) -> list[Any]:
+    if not patch:
+        return copy.deepcopy(orig)
+    if not orig:
+        return copy.deepcopy(patch)
+
+    if all(isinstance(x, str) for x in patch):
+        if any(x.strip() for x in patch):
+            return copy.deepcopy(patch)
+        return copy.deepcopy(orig)
+
+    if all(isinstance(x, dict) for x in patch) and all(isinstance(x, dict) for x in orig):
+        if len(patch) == len(orig):
+            return [_non_destructive_merge_dict(o, p) for o, p in zip(orig, patch)]
+
+        # 周期时间线等带 period 标识的列表：按期间按键更新，保留未触及的历史期间
+        if all("fiscal_period" in x for x in orig) and any(
+            isinstance(x.get("fiscal_period"), str) and x.get("fiscal_period", "").strip()
+            for x in patch
+        ):
+            out = copy.deepcopy(orig)
+            idx_by_key = {
+                (
+                    str(item.get("fiscal_period") or "").strip().upper(),
+                    str(item.get("period_end_date") or "").strip(),
+                ): i
+                for i, item in enumerate(out)
+            }
+            for p_item in patch:
+                key = (
+                    str(p_item.get("fiscal_period") or "").strip().upper(),
+                    str(p_item.get("period_end_date") or "").strip(),
+                )
+                if key in idx_by_key:
+                    out[idx_by_key[key]] = _non_destructive_merge_dict(
+                        out[idx_by_key[key]], p_item
+                    )
+                else:
+                    out.append(copy.deepcopy(p_item))
+            return out
+
+        # 若 patch 为较短且稀疏的子集，按索引局部合并并保留其余原有元素，防止列表截断丢失
+        orig_avg_keys = sum(_non_empty_key_count(x) for x in orig) / len(orig)
+        patch_avg_keys = sum(_non_empty_key_count(x) for x in patch) / len(patch)
+        if len(patch) < len(orig) and patch_avg_keys < orig_avg_keys * 0.8:
+            out = copy.deepcopy(orig)
+            for i, p_item in enumerate(patch):
+                out[i] = _non_destructive_merge_dict(out[i], p_item)
+            return out
+
+    return copy.deepcopy(patch)
+
+
+def _non_destructive_merge_value(orig: Any, patch: Any) -> Any:
+    if isinstance(orig, dict) and isinstance(patch, dict):
+        return _non_destructive_merge_dict(orig, patch)
+    if isinstance(orig, list) and isinstance(patch, list):
+        return _non_destructive_merge_list(orig, patch)
+    return copy.deepcopy(patch)
+
+
+def _apply_repair_patch(
+    candidate: dict[str, Any],
+    patched: dict[str, Any],
+    failing_sections: list[str],
+) -> dict[str, Any]:
+    """将 Repair 模型返回的补丁安全合并回 candidate（同时兼容 citation_patches 与整区块补丁）。"""
+    repaired = copy.deepcopy(candidate)
+
+    cit_patches = patched.get("citation_patches")
+    if isinstance(cit_patches, dict):
+        for path, patch_cit in cit_patches.items():
+            if not isinstance(patch_cit, dict):
+                continue
+            target_cit = _get_citation_at_path(repaired, str(path).strip())
+            if target_cit is not None:
+                merged_cit = _non_destructive_merge_dict(target_cit, patch_cit)
+                target_cit.clear()
+                target_cit.update(merged_cit)
+
+    for sec in failing_sections:
+        if sec in patched:
+            repaired[sec] = _non_destructive_merge_value(repaired.get(sec), patched[sec])
+        elif sec == "red_team" and "top_failure_paths" in patched:
+            repaired["red_team"] = _non_destructive_merge_value(repaired.get("red_team"), patched)
+
+    return repaired
+
+
 def _build_localized_repair_prompts(
     *,
     candidate: dict[str, Any],
@@ -458,17 +625,9 @@ def _build_localized_repair_prompts(
     packet: list[dict[str, Any]],
     output_lang: str = "en",
 ) -> tuple[str, str]:
-    """构造仅包含出错区块与必要底稿片段的轻量修复 Prompt（路由至 repair -> fast）。"""
+    """构造局部修复 Prompt：纯引文错误走精确 citation_patches 手术修补，结构缺失才发完整区块并禁止省略字段。"""
     lang_directive = narrative_language_instruction(output_lang)
-    sys_prompt = (
-        "You are a JSON validation-gate repair specialist.\n"
-        "Fix only the failing sections listed below according to the gate errors (in particular, "
-        "replace invalid `quote_snippet` values with exact verbatim English substrings from the "
-        "source documents and ensure `source_doc` matches an allowed path). Preserve all valid prose.\n"
-        f"{lang_directive}\n"
-        "Output strictly a valid JSON object containing only the failing top-level section keys."
-    )
-    failing_subset = {sec: candidate.get(sec) for sec in failing_sections}
+    cit_paths = _extract_citation_error_paths(gate_errors)
     valid_docs = [str(p["source_doc"]) for p in packet]
     err_blob = "\n".join(gate_errors)
     risk_focus = "red_team" in failing_sections
@@ -487,11 +646,49 @@ def _build_localized_repair_prompts(
             snippet_txt = excerpt[:budget]
         doc_refs_parts.append(f"=== SOURCE_DOC: {sdoc} ===\n{snippet_txt}")
     doc_refs = "\n\n".join(doc_refs_parts)
+
+    if cit_paths:
+        failing_citations = {
+            path: _get_citation_at_path(candidate, path) for path in cit_paths
+        }
+        sys_prompt = (
+            "You are a JSON citation validation-gate repair specialist.\n"
+            "Fix ONLY the failing citation objects listed below by replacing invalid "
+            "`quote_snippet` values with exact verbatim English substrings from the source "
+            "documents and ensuring `source_doc` matches an allowed path.\n"
+            "Preserve valid `period` and `location` values on every citation.\n"
+            'Output strictly one valid JSON object: {"citation_patches": {"<citation_path>": '
+            '{"source_doc": "...", "period": "...", "location": "...", "quote_snippet": "..."}}}.'
+        )
+        user_prompt = (
+            "The following citations failed verbatim-citation or field validation:\n"
+            + "\n".join(f"- {e}" for e in gate_errors)
+            + f"\n\nFailing top-level sections: {json.dumps(failing_sections, ensure_ascii=False)}"
+            + f"\nAllowed exact SOURCE_DOC paths: {json.dumps(valid_docs, ensure_ascii=False)}"
+            + "\n\nFailing citations to repair (return ONLY `citation_patches` keyed by these exact paths):\n"
+            + json.dumps(failing_citations, ensure_ascii=False, indent=2)
+            + "\n\nSource document excerpts for verbatim citation verification:\n"
+            + doc_refs
+        )
+        return sys_prompt, user_prompt
+
+    sys_prompt = (
+        "You are a JSON validation-gate repair specialist.\n"
+        "Fix the failing sections listed below according to the gate errors (in particular, "
+        "replace invalid `quote_snippet` values with exact verbatim English substrings from the "
+        "source documents and ensure `source_doc` matches an allowed path).\n"
+        "CRITICAL: Return the COMPLETE JSON object for each failing top-level section key with ALL "
+        "required fields and prose preserved—NEVER omit unchanged fields or replace valid text with "
+        "empty strings or empty lists.\n"
+        f"{lang_directive}\n"
+        "Output strictly a valid JSON object containing only the failing top-level section keys."
+    )
+    failing_subset = {sec: candidate.get(sec) for sec in failing_sections}
     user_prompt = (
         "The following sections failed schema or verbatim-citation validation:\n"
         + "\n".join(f"- {e}" for e in gate_errors)
         + f"\n\nAllowed exact SOURCE_DOC paths: {json.dumps(valid_docs, ensure_ascii=False)}"
-        + f"\n\nReturn a JSON object containing only these top-level keys {json.dumps(failing_sections, ensure_ascii=False)}:\n"
+        + f"\n\nReturn a COMPLETE JSON object containing these top-level keys {json.dumps(failing_sections, ensure_ascii=False)} (keep all existing valid fields intact):\n"
         + json.dumps(failing_subset, ensure_ascii=False, indent=2)
         + "\n\nSource document excerpts for verbatim citation verification:\n"
         + doc_refs
@@ -793,10 +990,13 @@ def curate_ticker(
         if gate_errors:
             repair_attempted = True
             failing_sections = _identify_failing_sections(gate_errors)
+            err_preview = "; ".join(e.splitlines()[0] for e in gate_errors[:5])
+            if len(gate_errors) > 5:
+                err_preview += f" ... (+{len(gate_errors) - 5} more)"
             emit(
                 "gate_repair",
                 f"初版触发 {len(gate_errors)} 条门禁拦截（区块 {failing_sections}），"
-                f"调用 Repair 模型发起 1 次局部修正",
+                f"调用 Repair 模型发起 1 次局部修正 | 明细: {err_preview}",
             )
             rep_sys, rep_user = _build_localized_repair_prompts(
                 candidate=candidate,
@@ -808,12 +1008,18 @@ def curate_ticker(
             patched, rep_resp = llm_client.chat_json("repair", rep_sys, rep_user, max_tokens=16384)
             responses.append(rep_resp)
             repaired_by_model = rep_resp.model_tag
-            for sec in failing_sections:
-                if sec in patched:
-                    candidate[sec] = patched[sec]
-                elif sec == "red_team" and "top_failure_paths" in patched:
-                    candidate["red_team"] = patched
-            gate_errors, verified_cnt = run_gate(candidate)
+            repaired_candidate = _apply_repair_patch(candidate, patched, failing_sections)
+            new_errors, new_verified_cnt = run_gate(repaired_candidate)
+            if not new_errors or len(new_errors) <= len(gate_errors):
+                candidate = repaired_candidate
+                gate_errors, verified_cnt = new_errors, new_verified_cnt
+            else:
+                logger.warning(
+                    "[%s] gate_repair 未能减少报错（修复前 %d 条 -> 修复后 %d 条），保留初版结果以防二次破坏",
+                    norm_ticker,
+                    len(gate_errors),
+                    len(new_errors),
+                )
 
         if gate_errors:
             raise ValidationGateError(gate_errors)
