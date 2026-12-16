@@ -371,7 +371,13 @@ def _list_companies(config: AppConfig) -> dict[str, Any]:
         conn.close()
 
     policy_doc = load_tracking_policy(config)
-    tier_counts: dict[str, int] = {"core": 0, "strike_zone": 0, "watchlist": 0, "excluded": 0}
+    tier_counts: dict[str, int] = {
+        "core": 0,
+        "strike_zone": 0,
+        "watchlist": 0,
+        "archived": 0,
+        "excluded": 0,
+    }
     items: list[dict[str, Any]] = []
     for r in rows:
         t = r["ticker"]
@@ -818,7 +824,8 @@ class McpToolRegistry:
                 "name": "list_companies",
                 "description": (
                     "Synchronous, 0-token read of all tracked US equities: archetype, latest price/market cap/"
-                    "valuation percentiles, source coverage status, and upcoming 30-day earnings calendar. "
+                    "valuation percentiles, tracking_tier (core/strike_zone/watchlist/archived/excluded), "
+                    "source coverage status, and upcoming 30-day earnings calendar. "
                     "Also reports owner_context_summary including note_only_tickers present in 04_owner_notes/ "
                     "without a database record yet."
                 ),
@@ -1229,7 +1236,9 @@ class McpToolRegistry:
                     "Synchronous, 0-token management of per-ticker dynamic tracking priority and escalation "
                     "budget gates (core=always auto-escalate; strike_zone=strictly unlocks escalation only when "
                     "valuation percentile falls below strike_zone_val_pctile; watchlist=triage tier only by default; "
-                    "excluded=archived or ruled-out tickers with RSS and automated tracking disabled)."
+                    "archived=cold-stored/dormant with RSS and scheduled tracking paused while keeping the thesis "
+                    "non-rejected for on-demand reads; excluded=ruled-out or falsified tickers with RSS and "
+                    "automated tracking disabled)."
                 ),
                 "annotations": dict(_ANNOT_LOCAL_IDEMPOTENT),
                 "inputSchema": {
@@ -1243,7 +1252,7 @@ class McpToolRegistry:
                         "ticker": {"type": "string", "description": "Required when action='set'."},
                         "tier": {
                             "type": "string",
-                            "enum": ["core", "strike_zone", "watchlist", "excluded"],
+                            "enum": ["core", "strike_zone", "watchlist", "archived", "excluded"],
                         },
                         "auto_escalate": {"type": "boolean"},
                         "rss_enabled": {"type": "boolean"},

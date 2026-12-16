@@ -11,7 +11,8 @@ from modules.core_store import AppConfig, get_db_connection, validate_ticker
 from modules.core_store.logging_utils import utc_now_iso
 from modules.core_store.manifest import atomic_write_text, file_lock
 
-ALLOWED_TRACKING_TIERS = frozenset({"core", "strike_zone", "watchlist", "excluded"})
+ALLOWED_TRACKING_TIERS = frozenset({"core", "strike_zone", "watchlist", "archived", "excluded"})
+INACTIVE_TRACKING_TIERS = frozenset({"archived", "excluded"})
 
 _DEFAULT_ENTRY_BY_TIER: dict[str, dict[str, Any]] = {
     "core": {
@@ -31,6 +32,13 @@ _DEFAULT_ENTRY_BY_TIER: dict[str, dict[str, Any]] = {
     "watchlist": {
         "tier": "watchlist",
         "rss_enabled": True,
+        "auto_escalate": False,
+        "strike_zone_val_pctile": None,
+        "notes": "",
+    },
+    "archived": {
+        "tier": "archived",
+        "rss_enabled": False,
         "auto_escalate": False,
         "strike_zone_val_pctile": None,
         "notes": "",
@@ -64,7 +72,7 @@ def _normalize_entry(raw: dict[str, Any] | None) -> dict[str, Any]:
     tier = str(raw.get("tier") or "watchlist").strip().lower()
     if tier not in ALLOWED_TRACKING_TIERS:
         raise TrackingPolicyError(
-            f"未知跟踪级别 {tier!r}（仅支持 core / strike_zone / watchlist / excluded）"
+            f"未知跟踪级别 {tier!r}（仅支持 core / strike_zone / watchlist / archived / excluded）"
         )
     base = dict(_DEFAULT_ENTRY_BY_TIER[tier])
     if "rss_enabled" in raw and raw["rss_enabled"] is not None:
@@ -164,7 +172,7 @@ def set_ticker_policy(
             t_low = tier.strip().lower()
             if t_low not in ALLOWED_TRACKING_TIERS:
                 raise TrackingPolicyError(
-                    f"未知跟踪级别 {tier!r}（仅支持 core / strike_zone / watchlist / excluded）"
+                    f"未知跟踪级别 {tier!r}（仅支持 core / strike_zone / watchlist / archived / excluded）"
                 )
             curr["tier"] = t_low
             # 若调用方未显式指定 auto_escalate / rss_enabled，切换级别时自动同步该级别的默认门控
@@ -234,7 +242,8 @@ def should_escalate_ticker(
 ) -> tuple[bool, str]:
     """
     确定性高阶模型预算门控：
-      - excluded -> 永远拦截（停投预算，默认亦关闭 RSS 与定时巡检）
+      - archived -> 永远拦截（冷处理冻存：停投日常巡检预算，保留资产供按需单点读取）
+      - excluded -> 永远拦截（已排除/淘汰：停投预算，默认亦关闭 RSS 与定时巡检）
       - core -> 按 auto_escalate=True 无条件放行
       - strike_zone -> 若配置了 strike_zone_val_pctile，严格以 P/B 或 EV/EBITDA 分位落入阈值为门控开关；否则看 auto_escalate
       - watchlist -> 若显式开启 auto_escalate 或命中 strike_zone_val_pctile 阈值则放行，其余停留在轻量 Triage
@@ -243,8 +252,11 @@ def should_escalate_ticker(
     auto_esc = bool(policy_entry.get("auto_escalate", False))
     sz_thresh = policy_entry.get("strike_zone_val_pctile")
 
+    if tier == "archived":
+        return False, "tier=archived (冷处理归档：停投日常巡检预算，保留按需读取)"
+
     if tier == "excluded":
-        return False, "tier=excluded (已归档/停投预算：不自动调用高阶 Auditor)"
+        return False, "tier=excluded (已排除淘汰：停投预算且不作为候选标的)"
 
     if tier == "core":
         if auto_esc:

@@ -97,7 +97,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     # 3. 跟踪优先级与预算门控 policy 子命令
-    p_pol = subparsers.add_parser("policy", help="管理各标的的跟踪优先级与预算门控（core/strike_zone/watchlist）")
+    p_pol = subparsers.add_parser("policy", help="管理各标的的跟踪优先级与预算门控（core/strike_zone/watchlist/archived/excluded）")
     pol_sub = p_pol.add_subparsers(dest="policy_action", required=True)
     pol_sub.add_parser("list", help="列出当前全部标的跟踪优先级")
     pol_sub.add_parser("sync", help="同步 Metrics DB 中全部公司至 tracking_policy.json（新标的默认 watchlist）")

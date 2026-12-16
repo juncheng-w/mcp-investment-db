@@ -488,12 +488,14 @@ class DynamicTrackerTests(unittest.TestCase):
             with self.assertRaises(EventInboxError):
                 fetch_yahoo_rss_events("ORCL")
 
-        # 2. Policy demotion clears strike_zone_val_pctile; CLI accepts --tier excluded
+        # 2. Policy demotion clears strike_zone_val_pctile; CLI accepts --tier archived and --tier excluded
         set_ticker_policy(self.config, "ORCL", tier="strike_zone", strike_zone_val_pctile=0.25)
         demoted = set_ticker_policy(self.config, "ORCL", tier="watchlist")
         self.assertIsNone(demoted["policy"]["strike_zone_val_pctile"])
         parsed = build_parser().parse_args(["policy", "set", "ORCL", "--tier", "excluded"])
         self.assertEqual(parsed.tier, "excluded")
+        parsed_ar = build_parser().parse_args(["policy", "set", "ORCL", "--tier", "archived"])
+        self.assertEqual(parsed_ar.tier, "archived")
         self.assertEqual(load_tracking_policy(self.config)["tickers"]["ORCL"]["tier"], "watchlist")
 
         # 3. 40-F exhibit treated as HIGH priority (WARNING); missing trade_uid ignored; ripple tolerates missing relation

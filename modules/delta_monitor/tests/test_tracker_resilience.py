@@ -223,16 +223,41 @@ class TrackerResilienceTests(unittest.TestCase):
         self.assertTrue(ok_lo)
         self.assertIn("击球区", reason_lo)
 
-        # 2. excluded 级别自动关闭 RSS、拦截升级并在全库巡检中被自动跳过
-        set_ticker_policy(self.config, "ORCL", tier="excluded", notes="价值陷阱归档")
+        # 2. archived 与 excluded 均自动关闭 RSS、拦截升级并在全库巡检中被自动跳过（且报告字段各自区分）
+        set_ticker_policy(self.config, "ORCL", tier="excluded", notes="价值陷阱淘汰")
         orcl_ex = get_ticker_policy(load_tracking_policy(self.config), "ORCL")
         self.assertFalse(orcl_ex["rss_enabled"])
         self.assertFalse(orcl_ex["auto_escalate"])
-        ok_ex, _ = should_escalate_ticker(
+        ok_ex, reason_ex = should_escalate_ticker(
             orcl_ex, {"pb_hist_percentile": 0.0, "ev_ebitda_hist_percentile": 0.0}
         )
         self.assertFalse(ok_ex)
+        self.assertIn("已排除", reason_ex)
 
+        set_ticker_policy(self.config, "MU", tier="archived", notes="好公司暂冷处理归档")
+        mu_ar = get_ticker_policy(load_tracking_policy(self.config), "MU")
+        self.assertFalse(mu_ar["rss_enabled"])
+        self.assertFalse(mu_ar["auto_escalate"])
+        ok_ar, reason_ar = should_escalate_ticker(
+            mu_ar, {"pb_hist_percentile": 0.0, "ev_ebitda_hist_percentile": 0.0}
+        )
+        self.assertFalse(ok_ar)
+        self.assertIn("冷处理归档", reason_ar)
+
+        # 全库均为非活跃级别时报错提示 archived/excluded
+        with self.assertRaises(Exception):
+            run_tracking_cycle(
+                self.config,
+                refresh_market=False,
+                refresh_sec=False,
+                refresh_rss=False,
+                with_ai=False,
+                as_of_date=date(2026, 12, 15),
+            )
+
+        # 恢复 MU 为 watchlist，并将 ORCL 设为 archived、新建一个 excluded 对照，或分别验证：
+        # 先验证 MU=watchlist + ORCL=excluded
+        set_ticker_policy(self.config, "MU", tier="watchlist")
         res = run_tracking_cycle(
             self.config,
             refresh_market=False,
@@ -243,7 +268,33 @@ class TrackerResilienceTests(unittest.TestCase):
         )
         self.assertEqual(res["tickers"], ["MU"])
         self.assertEqual(res["excluded_tickers_skipped"], ["ORCL"])
+        self.assertEqual(res["archived_tickers_skipped"], [])
         self.assertFalse(res["is_subset_run"])
+
+        # 再验证 ORCL=archived 时由 archived_tickers_skipped 单独报告，且手动传 tickers=['ORCL'] 仍可按需懒加载运行
+        set_ticker_policy(self.config, "ORCL", tier="archived", notes="暂冷存等待周期")
+        res_ar = run_tracking_cycle(
+            self.config,
+            refresh_market=False,
+            refresh_sec=False,
+            refresh_rss=False,
+            with_ai=False,
+            as_of_date=date(2026, 12, 15),
+        )
+        self.assertEqual(res_ar["tickers"], ["MU"])
+        self.assertEqual(res_ar["archived_tickers_skipped"], ["ORCL"])
+        self.assertEqual(res_ar["excluded_tickers_skipped"], [])
+
+        res_wakeup = run_tracking_cycle(
+            self.config,
+            tickers=["ORCL"],
+            refresh_market=False,
+            refresh_sec=False,
+            refresh_rss=False,
+            with_ai=False,
+            as_of_date=date(2026, 12, 15),
+        )
+        self.assertEqual(res_wakeup["tickers"], ["ORCL"])
 
 
 if __name__ == "__main__":

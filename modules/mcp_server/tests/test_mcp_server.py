@@ -1848,7 +1848,19 @@ class McpServerTests(unittest.TestCase):
         jm = JobManager(self.app_cfg.data_dir / "_mcp_state" / "jobs_tiers_traits_test.json")
         reg = McpToolRegistry(self.app_cfg, jm)
 
-        # 1. manage_tracking_policy(tier='excluded') + list_companies surfaces tracking_tier & counts
+        # 1. manage_tracking_policy(tier='archived'/'excluded') + list_companies surfaces tracking_tier & counts
+        set_ar = reg.call_tool(
+            "manage_tracking_policy",
+            {"action": "set", "ticker": "MU", "tier": "archived", "notes": "Cold-stored quality anchor"},
+        )
+        self.assertEqual(set_ar["policy"]["tier"], "archived")
+        self.assertFalse(set_ar["policy"]["rss_enabled"])
+        self.assertFalse(set_ar["policy"]["auto_escalate"])
+        listed_ar = reg.call_tool("list_companies", {})
+        self.assertEqual(listed_ar["companies"][0]["tracking_tier"], "archived")
+        self.assertEqual(listed_ar["tracking_tier_counts"]["archived"], 1)
+        self.assertEqual(listed_ar["tracking_tier_counts"]["excluded"], 0)
+
         set_ex = reg.call_tool(
             "manage_tracking_policy",
             {"action": "set", "ticker": "MU", "tier": "excluded", "notes": "Ruled out for cycle peak"},
@@ -1858,6 +1870,7 @@ class McpServerTests(unittest.TestCase):
         listed = reg.call_tool("list_companies", {})
         self.assertEqual(listed["companies"][0]["tracking_tier"], "excluded")
         self.assertEqual(listed["tracking_tier_counts"]["excluded"], 1)
+        self.assertEqual(listed["tracking_tier_counts"]["archived"], 0)
 
         # 2. propose_owner_note_update(risk_traits=...) + get_owner_notes + get_decision_dossier
         prop_rt = reg.call_tool(
