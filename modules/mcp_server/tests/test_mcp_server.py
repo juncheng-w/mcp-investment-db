@@ -2235,13 +2235,15 @@ class McpServerTests(unittest.TestCase):
         self.assertIn("unfiltered", instructions)
         self.assertIn("overriding earlier-turn assumptions", instructions)
         self.assertIn("two independent tracks", instructions)
+        self.assertIn("second-order mechanisms", instructions)
+        self.assertIn("`get_owner_notes(scope='all')` ONCE", instructions)
         self.assertIsNone(re.search(r"[\u4e00-\u9fff]", instructions))
 
         ev_tool = next(t for t in reg.list_tools() if t["name"] == "get_evidence_links")
         self.assertIn("out-of-database", ev_tool["description"])
         self.assertIsNone(re.search(r"[\u4e00-\u9fff]", ev_tool["description"]))
 
-        # 3. scope='all' theme summaries expose core judgment & exclusion previews directly.
+        # 3. scope='all' returns both theme summaries and full theme_contents in one call.
         p_paradigm = propose_owner_note_update(
             self.app_cfg,
             scope="theme",
@@ -2253,6 +2255,12 @@ class McpServerTests(unittest.TestCase):
         )
         commit_owner_note_update(self.app_cfg, proposal_id=p_paradigm["proposal_id"], confirmed=True)
         all_notes = read_owner_notes(self.app_cfg, scope="all")
+        self.assertIn("theme_contents", all_notes)
+        self.assertIn("Theme:AI_Open_Weight_And_Harness", all_notes["theme_contents"])
+        self.assertIn(
+            "Open-weight parity + Harness engineering replaces brute-force compute.",
+            all_notes["theme_contents"]["Theme:AI_Open_Weight_And_Harness"],
+        )
         par_summary = next(
             t for t in all_notes["themes"] if t["theme_id"] == "Theme:AI_Open_Weight_And_Harness"
         )

@@ -736,6 +736,23 @@ def _build_unified_diff(
     return "\n".join(diff_lines), {"added_lines": added, "removed_lines": removed}
 
 
+def _read_all_theme_contents(config: AppConfig) -> dict[str, str]:
+    themes_content: dict[str, str] = {}
+    themes_dir = config.owner_notes_dir / "_themes"
+    if not themes_dir.is_dir():
+        return themes_content
+    for md_path in sorted(themes_dir.glob("*.md")):
+        try:
+            canonical_tid, _ = normalize_theme_id(md_path.stem)
+        except ValueError:
+            continue
+        try:
+            themes_content[canonical_tid] = md_path.read_text(encoding="utf-8")
+        except OSError:
+            continue
+    return themes_content
+
+
 def read_owner_notes(
     config: AppConfig,
     *,
@@ -792,21 +809,9 @@ def read_owner_notes(
             )
             pending_target_id = target["target_id"]
         else:
-            themes_content: dict[str, str] = {}
-            themes_dir = config.owner_notes_dir / "_themes"
-            if themes_dir.is_dir():
-                for md_path in sorted(themes_dir.glob("*.md")):
-                    try:
-                        canonical_tid, _ = normalize_theme_id(md_path.stem)
-                    except ValueError:
-                        continue
-                    try:
-                        themes_content[canonical_tid] = md_path.read_text(encoding="utf-8")
-                    except OSError:
-                        continue
             out.update(
                 {
-                    "themes": themes_content,
+                    "themes": _read_all_theme_contents(config),
                     "theme_notes_summary": build_theme_notes_summary(config),
                     "theme_hub_catalog": build_theme_hub_catalog(config),
                 }
@@ -885,6 +890,7 @@ def read_owner_notes(
                     "content": macro_path.read_text(encoding="utf-8") if macro_exists else None,
                 },
                 "themes": build_theme_notes_summary(config),
+                "theme_contents": _read_all_theme_contents(config),
                 "theme_hub_catalog": build_theme_hub_catalog(config),
                 "tickers": ticker_summaries,
                 "note_only_tickers": note_only,

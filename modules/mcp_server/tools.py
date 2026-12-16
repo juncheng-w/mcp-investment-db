@@ -862,10 +862,10 @@ class McpToolRegistry:
                 "description": (
                     "Synchronous, 0-token direct reader for scoped research notes (04_owner_notes/). "
                     "Use this directly before proposing note edits instead of chaining list_companies, "
-                    "get_evidence_links, and get_decision_dossier. Supports scope='all' (index with "
-                    "theme paradigm/exclusion previews + macro content), 'macro' (global market note + "
-                    "theme summaries), 'theme' (specific or all full theme notes), and 'ticker' (reads "
-                    "disk markdown directly, including note-only tickers without a database record)."
+                    "get_evidence_links, and get_decision_dossier. Call scope='all' ONCE for full macro "
+                    "context, all full theme texts (theme_contents), theme summaries, and tracked/note-only "
+                    "ticker summaries—no need to follow up with scope='macro' or scope='theme'. Also supports "
+                    "'macro', 'theme', and 'ticker' (reads disk markdown directly, including note-only tickers)."
                 ),
                 "annotations": dict(_ANNOT_READ_ONLY),
                 "inputSchema": {
