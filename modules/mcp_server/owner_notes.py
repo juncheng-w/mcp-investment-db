@@ -577,6 +577,40 @@ def _list_pending_proposals(
     return pending[:20]
 
 
+def _supersede_pending_proposals(
+    config: AppConfig,
+    *,
+    scope: str,
+    target_id: str,
+    superseded_by: str,
+    exclude_proposal_id: str | None = None,
+) -> list[str]:
+    """将同一目标下更早的 pending 提案自动标为 superseded，防止多轮修改后误提交旧 proposal_id。"""
+    p_dir = _proposals_dir(config)
+    if not p_dir.is_dir():
+        return []
+    superseded_ids: list[str] = []
+    now_iso = utc_now_iso()
+    for p_path in sorted(p_dir.glob("prop_*.json")):
+        try:
+            doc = json.loads(p_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(doc, dict) or doc.get("status") != "pending":
+            continue
+        pid = str(doc.get("proposal_id") or "")
+        if not pid or pid == exclude_proposal_id:
+            continue
+        if doc.get("scope") != scope or doc.get("target_id") != target_id:
+            continue
+        doc["status"] = "superseded"
+        doc["superseded_by"] = superseded_by
+        doc["superseded_at"] = now_iso
+        _atomic_write(p_path, json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
+        superseded_ids.append(pid)
+    return superseded_ids
+
+
 def _extract_scope_section_bodies(
     existing_md: str | None, scope: str
 ) -> tuple[str, str]:
@@ -1023,7 +1057,15 @@ def propose_owner_note_update(
         "proposed_content": proposed_md,
     }
     p_path = _proposals_dir(config) / f"{proposal_id}.json"
-    _atomic_write(p_path, json.dumps(proposal, ensure_ascii=False, indent=2) + "\n")
+    with file_lock(config.owner_notes_dir / f".{target['history_prefix']}lock"):
+        _atomic_write(p_path, json.dumps(proposal, ensure_ascii=False, indent=2) + "\n")
+        superseded_ids = _supersede_pending_proposals(
+            config,
+            scope=target["scope"],
+            target_id=target["target_id"],
+            superseded_by=proposal_id,
+            exclude_proposal_id=proposal_id,
+        )
 
     resp: dict[str, Any] = {
         "status": "pending_owner_confirmation",
@@ -1045,6 +1087,8 @@ def propose_owner_note_update(
             "并征求明确同意；仅当 Owner 明确回复确认后，再调用 commit_owner_note_update(proposal_id, confirmed=True) 落盘。"
         ),
     }
+    if superseded_ids:
+        resp["superseded_proposals"] = superseded_ids
     if target["scope"] in ("macro", "theme"):
         resp["affected_tickers"] = find_affected_tickers_for_scope(
             config, scope=target["scope"], theme_id=target["theme_id"]
@@ -1078,6 +1122,10 @@ def commit_owner_note_update(
 
     proposal = json.loads(p_path.read_text(encoding="utf-8"))
     if proposal.get("status") != "pending":
+        if proposal.get("status") == "superseded" and proposal.get("superseded_by"):
+            raise OwnerNotesError(
+                f"提案 {proposal_id} 已被更新提案 {proposal['superseded_by']} 取代（superseded），请改用最新提案提交"
+            )
         raise OwnerNotesError(f"提案 {proposal_id} 状态为 {proposal.get('status')!r}，不可重复提交")
 
     target = _resolve_note_target(
@@ -1090,6 +1138,10 @@ def commit_owner_note_update(
     with file_lock(config.owner_notes_dir / f".{target['history_prefix']}lock"):
         proposal = json.loads(p_path.read_text(encoding="utf-8"))
         if proposal.get("status") != "pending":
+            if proposal.get("status") == "superseded" and proposal.get("superseded_by"):
+                raise OwnerNotesError(
+                    f"提案 {proposal_id} 已被更新提案 {proposal['superseded_by']} 取代（superseded），请改用最新提案提交"
+                )
             raise OwnerNotesError(f"提案 {proposal_id} 状态为 {proposal.get('status')!r}，不可重复提交")
 
         current_md = note_path.read_text(encoding="utf-8") if note_path.is_file() else None
@@ -1124,6 +1176,13 @@ def commit_owner_note_update(
         proposal["committed_at"] = utc_now_iso()
         proposal["backup_snapshot"] = backup_path_str
         _atomic_write(p_path, json.dumps(proposal, ensure_ascii=False, indent=2) + "\n")
+        _supersede_pending_proposals(
+            config,
+            scope=target["scope"],
+            target_id=target["target_id"],
+            superseded_by=pid_clean,
+            exclude_proposal_id=pid_clean,
+        )
 
     resp: dict[str, Any] = {
         "status": "committed",

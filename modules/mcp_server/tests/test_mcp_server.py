@@ -2130,6 +2130,102 @@ class McpServerTests(unittest.TestCase):
         self.assertTrue(escape_res["truncated"])
         self.assertEqual(len(McpToolRegistry(self.app_cfg, jm).list_tools()) > 0, True)
 
+    def test_supersede_older_pending_proposals_and_framework_guidance(self) -> None:
+        from modules.mcp_server.owner_notes import (
+            OwnerNotesError,
+            commit_owner_note_update,
+            propose_owner_note_update,
+            read_owner_notes,
+        )
+
+        # 1. Re-proposing the same target automatically supersedes earlier pending proposals
+        # without touching pending proposals on unrelated targets.
+        p_macro = propose_owner_note_update(
+            self.app_cfg,
+            scope="macro",
+            action_type="add",
+            reason_summary="Initial macro draft",
+            investment_thesis_and_horizon="- Macro v1",
+        )
+        p_theme_v1 = propose_owner_note_update(
+            self.app_cfg,
+            scope="theme",
+            theme_id="Theme:Hyperscaler_AI_CapEx",
+            action_type="add",
+            reason_summary="Theme draft v1 (stale)",
+            investment_thesis_and_horizon="- Draft v1",
+        )
+        p_theme_v2 = propose_owner_note_update(
+            self.app_cfg,
+            scope="theme",
+            theme_id="Theme:Hyperscaler_AI_CapEx",
+            action_type="add",
+            reason_summary="Theme draft v2 (corrected)",
+            investment_thesis_and_horizon="- Draft v2",
+        )
+        self.assertEqual(p_theme_v2.get("superseded_proposals"), [p_theme_v1["proposal_id"]])
+
+        # Only v2 remains pending for the theme; macro draft remains pending untouched.
+        theme_pending = read_owner_notes(
+            self.app_cfg,
+            scope="theme",
+            theme_id="Theme:Hyperscaler_AI_CapEx",
+            include_pending_proposals=True,
+        )["pending_proposals"]
+        self.assertEqual([p["proposal_id"] for p in theme_pending], [p_theme_v2["proposal_id"]])
+
+        macro_pending = read_owner_notes(
+            self.app_cfg,
+            scope="macro",
+            include_pending_proposals=True,
+        )["pending_proposals"]
+        self.assertEqual([p["proposal_id"] for p in macro_pending], [p_macro["proposal_id"]])
+
+        # Attempting to commit the superseded v1 proposal is blocked with clear pointer to v2.
+        with self.assertRaises(OwnerNotesError) as ctx:
+            commit_owner_note_update(
+                self.app_cfg,
+                proposal_id=p_theme_v1["proposal_id"],
+                confirmed=True,
+            )
+        self.assertIn("superseded", str(ctx.exception))
+        self.assertIn(p_theme_v2["proposal_id"], str(ctx.exception))
+
+        # Committing v2 succeeds cleanly.
+        committed = commit_owner_note_update(
+            self.app_cfg,
+            proposal_id=p_theme_v2["proposal_id"],
+            confirmed=True,
+        )
+        self.assertEqual(committed["status"], "committed")
+        self.assertIn(
+            "Draft v2",
+            read_owner_notes(
+                self.app_cfg,
+                scope="theme",
+                theme_id="Theme:Hyperscaler_AI_CapEx",
+            )["content"],
+        )
+
+        # 2. Server instructions and get_evidence_links tool description guide clean framework reads.
+        from modules.mcp_server.jobs import JobManager
+        from modules.mcp_server.server import McpProtocolHandler
+        from modules.mcp_server.tools import McpToolRegistry
+
+        jm = JobManager(self.mcp_cfg.state_dir / "_guide_jobs", notifier=None)
+        reg = McpToolRegistry(self.app_cfg, jm)
+        proto = McpProtocolHandler(reg)
+        init_resp = proto.handle_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        assert init_resp is not None
+        instructions = init_resp["result"]["instructions"]
+        self.assertIn("industry-paradigm", instructions)
+        self.assertIn("unfiltered", instructions)
+        self.assertIsNone(re.search(r"[\u4e00-\u9fff]", instructions))
+
+        ev_tool = next(t for t in reg.list_tools() if t["name"] == "get_evidence_links")
+        self.assertIn("out-of-database", ev_tool["description"])
+        self.assertIsNone(re.search(r"[\u4e00-\u9fff]", ev_tool["description"]))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -950,7 +950,9 @@ class McpToolRegistry:
                 "name": "get_evidence_links",
                 "description": (
                     "Synchronous query returning the Theme hub catalog and bi-directional evidence links "
-                    "(supports/contradicts/depends_on/falsifies), optionally filtered by ticker."
+                    "(supports/contradicts/depends_on/falsifies), optionally filtered by ticker. Prefer passing "
+                    "ticker for single-company checks; avoid calling unfiltered during macro/theme framework "
+                    "reviews or out-of-database company evaluations (use get_owner_notes(scope='macro'/'theme') instead)."
                 ),
                 "annotations": dict(_ANNOT_READ_ONLY),
                 "inputSchema": {
