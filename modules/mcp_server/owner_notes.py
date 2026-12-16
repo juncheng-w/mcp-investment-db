@@ -458,8 +458,32 @@ def find_affected_tickers_for_scope(
 _find_affected_tickers_for_scope = find_affected_tickers_for_scope
 
 
+def _summarize_section_bullets(body: str, *, max_items: int = 2, max_chars: int = 260) -> list[str]:
+    """提取区块内前若干条核心判断/红线摘要，供 scope='all' 索引快速暴露底层范式与排除规则。"""
+    if not body or body.strip() == _PLACEHOLDER_BODY:
+        return []
+    items: list[str] = []
+    used = 0
+    for raw_line in body.splitlines():
+        line = raw_line.strip()
+        if not line.startswith("- "):
+            continue
+        cleaned = re.sub(r"\s+", " ", line[2:].strip())
+        if not cleaned or cleaned == "（待补充）":
+            continue
+        if len(cleaned) > 150:
+            cleaned = cleaned[:147] + "..."
+        if used + len(cleaned) > max_chars and items:
+            break
+        items.append(cleaned)
+        used += len(cleaned)
+        if len(items) >= max_items:
+            break
+    return items
+
+
 def build_theme_notes_summary(config: AppConfig) -> list[dict[str, Any]]:
-    """列出 04_owner_notes/_themes/*.md 摘要、更新时间及反查关联标的。"""
+    """列出 04_owner_notes/_themes/*.md 摘要、核心判断/排除预览、更新时间及反查关联标的。"""
     themes_dir = config.owner_notes_dir / "_themes"
     if not themes_dir.is_dir():
         return []
@@ -480,6 +504,7 @@ def build_theme_notes_summary(config: AppConfig) -> list[dict[str, Any]]:
             else STANDARD_THEME_HUBS.get(canonical_tid, "")
         )
         m_upd = _LAST_UPDATED_RE.search(txt)
+        judg_body, kill_body = _extract_scope_section_bodies(txt, "theme")
         summaries.append(
             {
                 "theme_id": canonical_tid,
@@ -488,6 +513,8 @@ def build_theme_notes_summary(config: AppConfig) -> list[dict[str, Any]]:
                 "affected_tickers": find_affected_tickers_for_scope(
                     config, scope="theme", theme_id=canonical_tid
                 ),
+                "core_judgments_preview": _summarize_section_bullets(judg_body),
+                "kill_and_exclusion_preview": _summarize_section_bullets(kill_body),
                 "size_bytes": len(txt.encode("utf-8")),
             }
         )

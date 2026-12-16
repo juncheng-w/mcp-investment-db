@@ -2220,11 +2220,35 @@ class McpServerTests(unittest.TestCase):
         instructions = init_resp["result"]["instructions"]
         self.assertIn("industry-paradigm", instructions)
         self.assertIn("unfiltered", instructions)
+        self.assertIn("overriding earlier-turn assumptions", instructions)
+        self.assertIn("two independent tracks", instructions)
         self.assertIsNone(re.search(r"[\u4e00-\u9fff]", instructions))
 
         ev_tool = next(t for t in reg.list_tools() if t["name"] == "get_evidence_links")
         self.assertIn("out-of-database", ev_tool["description"])
         self.assertIsNone(re.search(r"[\u4e00-\u9fff]", ev_tool["description"]))
+
+        # 3. scope='all' theme summaries expose core judgment & exclusion previews directly.
+        p_paradigm = propose_owner_note_update(
+            self.app_cfg,
+            scope="theme",
+            theme_id="Theme:AI_Open_Weight_And_Harness",
+            action_type="add",
+            reason_summary="Add paradigm theme for preview check",
+            investment_thesis_and_horizon="- Open-weight parity + Harness engineering replaces brute-force compute.",
+            valuation_anchor_and_kill_criteria="- Rejected narrative: high-latency orbital compute clusters.",
+        )
+        commit_owner_note_update(self.app_cfg, proposal_id=p_paradigm["proposal_id"], confirmed=True)
+        all_notes = read_owner_notes(self.app_cfg, scope="all")
+        par_summary = next(
+            t for t in all_notes["themes"] if t["theme_id"] == "Theme:AI_Open_Weight_And_Harness"
+        )
+        self.assertTrue(
+            any("Open-weight parity" in line for line in par_summary["core_judgments_preview"])
+        )
+        self.assertTrue(
+            any("orbital compute" in line for line in par_summary["kill_and_exclusion_preview"])
+        )
 
 
 if __name__ == "__main__":

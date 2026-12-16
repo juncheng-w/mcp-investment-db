@@ -12,6 +12,7 @@ from modules.core_store import AppConfig, get_db_connection, load_manifest, vali
 # ADR-010/016: 标准行业与主题中继枢纽节点（消除跨公司 O(N^2) 边爆炸；全市场宏观独立存于 04_owner_notes/_macro/MARKET.md）
 STANDARD_THEME_HUBS: dict[str, str] = {
     "Theme:Hyperscaler_AI_CapEx": "超大规模云厂与 AI 算力基础设施资本开支周期",
+    "Theme:AI_Open_Weight_And_Harness": "AI 技术范式转移：开源权重平权与 Agent/Harness 系统工程（排斥闭源堆算力）",
     "Theme:Memory_Supply_Discipline": "存储芯片行业供给纪律、晶圆厂扩产与价格周期",
     "Theme:Geopolitical_Taiwan_Fab_Risk": "台湾半导体晶圆制造地缘集中度与供应链风险",
     "Theme:Credit_Refinancing_Cycle": "高杠杆企业债券再融资窗口与信用利差传导周期",

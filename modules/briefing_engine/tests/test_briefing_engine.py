@@ -1008,6 +1008,13 @@ class BriefingEngineTestCase(unittest.TestCase):
         sync_res = sync_obsidian_views(self.config)
         self.assertEqual(sync_res["status"], "success")
 
+    def test_standard_theme_hubs_include_ai_paradigm(self) -> None:
+        from modules.briefing_engine import build_theme_hub_catalog
+
+        cat = build_theme_hub_catalog()
+        self.assertIn("Theme:AI_Open_Weight_And_Harness", cat)
+        self.assertIn("开源权重", cat["Theme:AI_Open_Weight_And_Harness"]["label"])
+
 
 if __name__ == "__main__":
     unittest.main()
