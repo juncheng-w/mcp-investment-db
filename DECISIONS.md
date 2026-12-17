@@ -22,7 +22,7 @@
 
 ## ADR-003：极简本地技术栈（Python + SQLite + Markdown/CSV）
 - **日期**：2026-12-10
-- **状态**：Accepted
+- **状态**：Superseded for V2.0 by ADR-024（1.0 最简 MVP 已按本决策完工，2.0 阶段正式放开该约束）
 - **决策内容**：V1 全部采用本地 Python 脚本、SQLite 数据库与纯文本 Markdown/CSV，不引入网页前端、微服务、Docker 或复杂 Agent 编排框架。
 - **原因**：降低非技术背景 Owner 的管理、审计与维护成本，保证所有中间结果肉眼可读、随时可用 Excel 或文本编辑器核对。
 
@@ -244,3 +244,21 @@
   - 全量 8 模块离线单元测试 **104/104**（`core_store` 13、`sec_ingestor` 11、`market_ingestor` 7、`metrics_engine` 15、`qualitative_curator` 14、`briefing_engine` 13、`delta_monitor` 12、`mcp_server` 19）100% 通过。
   - 线上全库 **20 家公司** 0 LLM Token 重算全部成功（`issues=[]`），`PRAGMA integrity_check == ok`、`foreign_key_check == []`、`summary_comparison.csv` 完整覆盖 20 行，`PANW`/`ETN`/`ORCL`/`KLAC`/`CME`/`GEN`/`CHKP` 异常指标全部修复，黄金样本 `V`/`MU`/`ORCL` 零回归，`FNV` `40-F EX-99.1~99.3` 正常入包。
   - `core_store`、`contracts/`、`sec_ingestor`、`market_ingestor`、`metrics_engine` 恢复 `locked` 锁定状态。
+
+---
+
+## ADR-024：1.0 最简 MVP 完工归档，取消“保持轻量”全局限制并正式转入 2.0 阶段（修订 ADR-003）
+- **日期**：2026-12-17
+- **状态**：Accepted（Owner 明确指令：删除“保持轻量”工作原则，标记 1.0 最简 MVP 完工并转入 2.0 阶段）
+- **背景**：
+  1. **1.0 最简 MVP 交付完成**：项目已完整交付 8 大模块（`core_store`、`sec_ingestor`、`market_ingestor`、`metrics_engine`、`qualitative_curator`、`briefing_engine`、`delta_monitor`、`mcp_server`），实现纯标准库部署、20 家实盘标的采集算账与 L1 盲审、`evidence_links` 双链证据网、动态巡检漏斗与远程 Streamable HTTP + OAuth 2.1 MCP 网关闭环；
+  2. **1.0 架构天花板暴露**：在真实投研与压力测试中暴露出两类核心问题——① **财务分析 vs. 逻辑分析失衡**（系统高度偏重确定性财务审计，而对跨行业技术范式、商业模式逻辑门及“逻辑评级 vs. 调度档位”正交分离缺少一等公民级建模）；② **逻辑的时间维度缺失**（财务是不可篡改、Append-Only 的历史时间序列，而逻辑随现实不断演化、推翻与失效；仅靠纯文本覆盖 + 静态双链合并无法优雅支撑逻辑版本号、上游变更级联标脏、到期检视点、演变复盘与证据边失效）。
+- **决策内容**：
+  1. **标记 1.0 最简 MVP 正式完工（V1.0 Baseline Complete）**：现有 8 模块及既有契约作为稳定可运行的 1.0 基线归档，锁区模块（`core_store`、`contracts/`、`sec_ingestor`、`market_ingestor`、`metrics_engine`）在未发起 2.0 契约升级 RFC 前维持锁定，确保在役研究流水线零中断。
+  2. **废除“保持轻量 / 极简优先”全局约束（修订 `ADR-003` 与 `STANDARDS.md`）**：
+     - 从 `STANDARDS.md` 删除“极简优先（KISS & Plain-Text First）”及“严禁引入 Web 前端、微服务、消息队列、Docker、外部数据库或复杂编排框架”等 V1 限制条款；
+     - 2.0 阶段不再以“零第三方依赖”或“纯手工文本凑合”为教条：在遵守“确定性与 AI 边界严格隔离”“数据可溯源可审计”“第三方依赖需说明理由并锁定版本”“尊重当前宿主服务器物理资源上限（`AGENTS.local.md`）”的前提下，允许按需引入合适的存储引擎、状态机模型、可视化界面或外部依赖。
+  3. **2.0 阶段核心演进主线（待分步立项）**：
+     - 独立建模**逻辑分析层**（先过逻辑门再进财务重库，正交分离逻辑定性结论与财务调度状态）；
+     - 为全部研究逻辑建立**时间维度模型**（逻辑有效期/检视时间点、上游宏观/主题变更对下游的级联标脏、逻辑演变与证伪复盘账本、以及双链证据网的生命周期失效机制）。
+- **原因**：1.0 的使命是“低成本验证四层隔离与确定性财务底座是否跑通”，该使命已达成；进入 2.0 后，工程约束应服从于解决真实的投研认知痛点（逻辑建模与时间维度），而非被过时的“轻量教条”绑住手脚。

@@ -33,7 +33,7 @@
 | `modules/mcp_server/` | `verified` | 最小化修复，改后必须跑全量测试并重启服务 |
 
 ### 2.2 六条硬红线
-1. **零第三方依赖**：全部 8 个模块严格使用 **Python 标准库**（服务器 Python 3.13+）。未经 Owner 明确批准，**严禁 `pip install` 任何第三方包**（如 `yfinance`、`pandas`、`fastapi`、`requests`、`docker` 等）。
+1. **依赖受控管理（V1 基线为纯标准库；2.0 按需审批引入）**：V1（1.0 MVP）既有的 8 个模块基于 Python 标准库实现；进入 2.0 后（见 `DECISIONS.md` `ADR-024`），不再受“强行保持轻量”约束，但新增任何第三方依赖或重型组件仍须经 Owner 明确批准，并在依赖清单中锁定版本。
 2. **数据真实性红线**：严禁静默 `except: pass`、严禁编造数字、严禁给缺失字段瞎填 `0`（唯一例外：`metrics_engine` 已严格约束“同期 `Assets/Liabilities + Equity + Cash` 锚点齐全且金融负债标签全为空”才判 `total_debt = 0.0`）。
 3. **保留中国内地云端 Yahoo 429 兜底**：`market_ingestor` 内置了 `urllib` 遇 429 时自动回退系统 `curl --http2` 的机制，**严禁删改或退回纯 `urllib`**。
 4. **绝不泄露密钥与隐私**：严禁把 `.env` 里的 API Key、OAuth 密钥、PIN 码或公网域名打印到对话、日志、代码或 Git 提交中。
@@ -44,7 +44,7 @@
 
 ## 3. 云服务器运行环境与资源约束（部署主机必读）
 
-- **低内存共享主机适配**：默认面向低内存 Linux VPS（如 2–4 GiB RAM、同机可能共存其他高内存服务的环境），要求 Python 3.12+，零第三方依赖。
+- **低内存共享主机适配**：当前生产主机规格与共存服务边界以 `AGENTS.local.md` 为准（现役为低内存共享 Linux VPS，Python 3.13+），任何 2.0 组件上线至该主机前必须评估内存占用与进程边界。
 - **端口与服务纪律**：
   - 若工作区存在本地私有文件 `AGENTS.local.md`（已加入 `.gitignore`），运维前**必须先阅读其中声明的本机避让端口与共存服务约束**。
   - **本服务默认监听端口**：`127.0.0.1:28080`（由 `systemd` 服务 `harness-mcp.service` 托管，默认设置 `MemoryMax=512M`、`OOMScoreAdjust=300`、`Nice=10`，对外仅经由反向代理或 `cloudflared` 暴露 HTTPS）。
@@ -78,7 +78,7 @@ journalctl -u harness-mcp -n 40 --no-pager
 1. **改动前保底**：
    - 若服务器已安装 `git` 且 `/opt/harness` 为 Git 仓库：先确认 `git status` 干净；
    - 若未装 `git`：动手前把将要修改的文件备份至 `/opt/harness/.backups/<YYYYMMDD_HHMMSS>/`（严禁覆盖原始 `data/01_raw_vault/`）。
-2. **编写代码**：遵循极简、直白、关键业务规则写“为什么”注释的原则，不顺手重构无关文件。
+2. **编写代码**：遵循清晰、可维护、关键业务规则写“为什么”注释的原则，不顺手重构无关文件。
 3. **补齐测试**：每修一个 Bug 或新增一条边界规则，必须在对应 `modules/<module>/tests/` 新增可离线运行的单元测试（覆盖正常路径 + 异常/防回归边界）。
 
 ### Step 3：强制验收门禁（全部通过才算改完）
