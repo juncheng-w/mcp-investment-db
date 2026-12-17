@@ -391,7 +391,12 @@ class LlmClient:
         first_chunk_emitted = False
 
         while True:
-            raw_line = resp.readline()
+            try:
+                raw_line = resp.readline()
+            except TimeoutError as exc:
+                raise TimeoutError(
+                    f"{exc} (SSE 流式读取超时，已接收正文 {content_chars} 字 / 思考 {reasoning_chars} 字)"
+                ) from exc
             if not raw_line:
                 break
             now_mono = time.monotonic()
@@ -440,7 +445,11 @@ class LlmClient:
                     if isinstance(piece, str) and piece:
                         content_parts.append(piece)
                         content_chars += len(piece)
-                    r_piece = delta.get("reasoning_content") or delta.get("reasoning")
+                    r_piece = (
+                        delta.get("reasoning_content")
+                        or delta.get("reasoning")
+                        or delta.get("thought")
+                    )
                     if isinstance(r_piece, str) and r_piece:
                         reasoning_chars += len(r_piece)
 
@@ -476,6 +485,26 @@ class LlmClient:
             "usage": final_usage,
         }
 
+    @staticmethod
+    def _apply_timeout_retry_downgrade(
+        endpoint: LlmEndpoint,
+        payload: dict[str, Any],
+    ) -> bool:
+        """Google 端点首次读超时重试时，将思考强度降为 medium 以缩短首包等待（避免与 reasoning_effort 并存）。"""
+        if endpoint.provider != "google":
+            return False
+        google_cfg = payload.get("google")
+        if isinstance(google_cfg, dict):
+            tc = google_cfg.setdefault("thinking_config", {})
+            if isinstance(tc, dict) and "thinking_level" not in tc and "thinking_budget" not in tc:
+                tc["thinking_level"] = "medium"
+                return True
+            return False
+        if "reasoning_effort" not in payload:
+            payload["reasoning_effort"] = "medium"
+            return True
+        return False
+
     def _post_chat(
         self,
         endpoint: LlmEndpoint,
@@ -491,14 +520,15 @@ class LlmClient:
             "Accept-Encoding": "identity" if is_stream else "gzip, deflate",
             "User-Agent": "USValueResearchDB/1.0",
         }
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         last_err: Exception | None = None
         timeout_failures = 0
 
         logger = get_logger("qualitative_curator")
         for attempt in range(self.max_retries + 1):
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             req = urllib.request.Request(url, data=body, headers=headers, method="POST")
             retry_after_sec: float | None = None
+            downgrade_note = ""
             started_mono = time.monotonic()
             try:
                 with urlopen_with_proxy_fallback(
@@ -552,6 +582,8 @@ class LlmClient:
                     # 读超时不再盲目重试 3 次浪费 10 分钟，严格限制在 max_timeout_retries 次以内
                     if timeout_failures > self.max_timeout_retries or attempt >= self.max_retries:
                         raise last_err from exc
+                    if self._apply_timeout_retry_downgrade(endpoint, payload):
+                        downgrade_note = "（已自动降档推理强度至 medium）"
                 elif attempt >= self.max_retries:
                     raise last_err from exc
 
@@ -561,10 +593,11 @@ class LlmClient:
                 else self.backoff_base_sec * (2**attempt)
             )
             logger.warning(
-                "LLM 请求失败，%.1fs 后进行第 %d/%d 次重试: %s",
+                "LLM 请求失败，%.1fs 后进行第 %d/%d 次重试%s: %s",
                 sleep_sec,
                 attempt + 1,
                 self.max_retries,
+                downgrade_note,
                 last_err,
             )
             time.sleep(sleep_sec)
@@ -601,6 +634,9 @@ class LlmClient:
         if use_stream:
             payload["stream"] = True
             payload["stream_options"] = {"include_usage": True}
+            if endpoint.provider == "google":
+                # 开启 Google 思考流透传保活，避免长思考阶段 0 字节静默触发代理或客户端读超时
+                payload["google"] = {"thinking_config": {"include_thoughts": True}}
 
         def _invoke_with_compat_fallbacks() -> dict[str, Any]:
             try:
@@ -621,10 +657,27 @@ class LlmClient:
                     if "temperature" in payload and "temperature" in err_low:
                         payload.pop("temperature", None)
                         return _invoke_with_compat_fallbacks()
-                    # 4. 若端点不支持 stream，自动降级为非流式重试
+                    # 4. 若 Google 思考配置字段不被支持，逐级剥离后重试
+                    google_cfg = payload.get("google")
+                    if isinstance(google_cfg, dict):
+                        tc = google_cfg.get("thinking_config")
+                        if isinstance(tc, dict) and "thinking_level" in tc and "thinking_level" in err_low:
+                            tc.pop("thinking_level", None)
+                            return _invoke_with_compat_fallbacks()
+                        if any(k in err_low for k in ("google", "thinking_config", "include_thoughts", "extra_body")):
+                            payload.pop("google", None)
+                            return _invoke_with_compat_fallbacks()
+                    # 5. 若端点不支持 reasoning_effort，移除后重试
+                    if "reasoning_effort" in payload and (
+                        "reasoning_effort" in err_low or "reasoning" in err_low
+                    ):
+                        payload.pop("reasoning_effort", None)
+                        return _invoke_with_compat_fallbacks()
+                    # 6. 若端点不支持 stream，自动降级为非流式重试
                     if payload.get("stream") and "stream" in err_low:
                         payload.pop("stream", None)
                         payload.pop("stream_options", None)
+                        payload.pop("google", None)
                         return _invoke_with_compat_fallbacks()
                 raise
 

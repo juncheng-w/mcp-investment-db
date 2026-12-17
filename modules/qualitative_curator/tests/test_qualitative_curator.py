@@ -949,6 +949,151 @@ class QualitativeCuratorTestCase(unittest.TestCase):
         self.assertEqual(len(ctx.exception.errors), 3)
         self.assertFalse((self.config.curated_kb_dir / "MU" / "knowledge.json").exists())
 
+    def test_google_thought_streaming_and_timeout_effort_downgrade(self) -> None:
+        import io
+        import urllib.error
+        from unittest import mock
+
+        from modules.core_store import LlmEndpoint
+        from modules.qualitative_curator.llm_client import LlmClient, LlmClientError
+
+        ep = LlmEndpoint(
+            tier="reasoner",
+            provider="google",
+            model="gemini-4-neon",
+            api_key="test_secret_key",
+            base_url="https://example.invalid/v1beta/openai",
+        )
+        client = LlmClient(
+            self.config,
+            timeout_sec=30.0,
+            max_retries=3,
+            max_timeout_retries=1,
+            backoff_base_sec=0.01,
+            stream_by_default=True,
+        )
+
+        class _FakeSseResp:
+            headers = {"Content-Type": "text/event-stream; charset=utf-8"}
+
+            def __init__(self, lines: list[bytes]) -> None:
+                self._buf = io.BytesIO(b"".join(lines))
+
+            def __enter__(self) -> "_FakeSseResp":
+                return self
+
+            def __exit__(self, *args: Any) -> None:
+                return None
+
+            def readline(self) -> bytes:
+                return self._buf.readline()
+
+        # 1. 首次超时后自动将 thinking_level 降为 medium（保持 include_thoughts=True 且不与 reasoning_effort 并存）
+        seen_payloads: list[dict[str, Any]] = []
+
+        def _timeout_then_succeed(req: Any, **kwargs: Any) -> Any:
+            seen_payloads.append(json.loads(req.data.decode("utf-8")))
+            if len(seen_payloads) == 1:
+                raise TimeoutError("The read operation timed out")
+            return _FakeSseResp(
+                [
+                    b'data: {"choices":[{"delta":{"thought":"step 1"}}]}\n',
+                    b'data: {"choices":[{"delta":{"content":"{\\"ok\\": true}"},"finish_reason":"stop"}]}\n',
+                    b'data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":20}}\n',
+                    b"data: [DONE]\n",
+                ]
+            )
+
+        with (
+            mock.patch.object(type(self.config), "resolve_llm_tier", return_value=ep),
+            mock.patch(
+                "modules.qualitative_curator.llm_client.urlopen_with_proxy_fallback",
+                side_effect=_timeout_then_succeed,
+            ),
+        ):
+            parsed, resp = client.chat_json("reasoner", "sys", "user", max_tokens=2048)
+
+        self.assertEqual(parsed, {"ok": True})
+        self.assertEqual(resp.completion_tokens, 20)
+        self.assertEqual(len(seen_payloads), 2)
+        self.assertEqual(
+            seen_payloads[0].get("google"),
+            {"thinking_config": {"include_thoughts": True}},
+        )
+        self.assertNotIn("reasoning_effort", seen_payloads[0])
+        self.assertEqual(
+            seen_payloads[1].get("google"),
+            {"thinking_config": {"include_thoughts": True, "thinking_level": "medium"}},
+        )
+        self.assertNotIn("reasoning_effort", seen_payloads[1])
+
+        # 2. 若端点返回 HTTP 400 不支持 google.thinking_config，自动剥离并在后续超时重试时回退 reasoning_effort=medium
+        compat_payloads: list[dict[str, Any]] = []
+
+        def _reject_google_then_timeout(req: Any, **kwargs: Any) -> Any:
+            body = json.loads(req.data.decode("utf-8"))
+            compat_payloads.append(body)
+            if "google" in body:
+                raise urllib.error.HTTPError(
+                    req.full_url,
+                    400,
+                    "Bad Request",
+                    hdrs=None,  # type: ignore[arg-type]
+                    fp=io.BytesIO(b'{"error":"Unknown field google.thinking_config"}'),
+                )
+            if "reasoning_effort" not in body:
+                raise TimeoutError("The read operation timed out")
+            return _FakeSseResp(
+                [
+                    b'data: {"choices":[{"delta":{"content":"{\\"fallback\\": 1}"},"finish_reason":"stop"}]}\n',
+                    b"data: [DONE]\n",
+                ]
+            )
+
+        with (
+            mock.patch.object(type(self.config), "resolve_llm_tier", return_value=ep),
+            mock.patch(
+                "modules.qualitative_curator.llm_client.urlopen_with_proxy_fallback",
+                side_effect=_reject_google_then_timeout,
+            ),
+        ):
+            parsed2, _ = client.chat_json("reasoner", "sys", "user", max_tokens=2048)
+
+        self.assertEqual(parsed2, {"fallback": 1})
+        self.assertIn("google", compat_payloads[0])
+        self.assertNotIn("google", compat_payloads[1])
+        self.assertEqual(compat_payloads[2].get("reasoning_effort"), "medium")
+
+        # 3. 流式读取中途超时时，报错附带已接收字符进度
+        class _MidStreamTimeoutResp:
+            headers = {"Content-Type": "text/event-stream; charset=utf-8"}
+
+            def __init__(self) -> None:
+                self._step = 0
+
+            def __enter__(self) -> "_MidStreamTimeoutResp":
+                return self
+
+            def __exit__(self, *args: Any) -> None:
+                return None
+
+            def readline(self) -> bytes:
+                self._step += 1
+                if self._step == 1:
+                    return b'data: {"choices":[{"delta":{"reasoning_content":"abcde"}}]}\n'
+                raise TimeoutError("The read operation timed out")
+
+        with (
+            mock.patch.object(type(self.config), "resolve_llm_tier", return_value=ep),
+            mock.patch(
+                "modules.qualitative_curator.llm_client.urlopen_with_proxy_fallback",
+                side_effect=lambda *a, **kw: _MidStreamTimeoutResp(),
+            ),
+        ):
+            with self.assertRaises(LlmClientError) as mid_ctx:
+                client.chat("reasoner", "sys", "user")
+        self.assertIn("思考 5 字", str(mid_ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -634,6 +634,13 @@ def _build_reduce_prompts(
         snap = b.get("valuation_snapshot") or {}
         ann = (b.get("annuals") or [{}])[0]
         pa = b.get("period_alignment") or {}
+        raw_stage_a = stage_a_by_ticker.get(b["ticker"])
+        # evidence_links 已在下方单独段集中汇总，此处剔除以避免 Reduce 上下文重复膨胀
+        compact_stage_a = (
+            {k: v for k, v in raw_stage_a.items() if k != "evidence_links"}
+            if isinstance(raw_stage_a, dict)
+            else raw_stage_a
+        )
         peer_compact.append(
             {
                 "ticker": b["ticker"],
@@ -654,7 +661,7 @@ def _build_reduce_prompts(
                 "fy_net_debt_to_ebitda": ann.get("net_debt_to_ebitda"),
                 "latest_q_dio": pa.get("latest_q_dio"),
                 "latest_q_capex_to_dep": pa.get("latest_q_capex_to_dep"),
-                "stage_a_audit": stage_a_by_ticker.get(b["ticker"]),
+                "stage_a_audit": compact_stage_a,
             }
         )
 
@@ -1297,8 +1304,8 @@ def generate_briefing(
             else ["LLM_REASONER", "LLM_REPAIR"]
         )
         config.require_credentials(req_tiers)
-        # 为强推理模型首包思考/排队留足窗口（240s），同时仍受 600s 总墙钟上限约束
-        llm_client = LlmClient(config, timeout_sec=240.0)
+        # 为强推理模型首包思考/排队留足窗口（360s），同时仍受 600s 总墙钟上限约束
+        llm_client = LlmClient(config, timeout_sec=360.0)
 
     run_ticker = mandate["tickers"][0] if len(mandate["tickers"]) == 1 else None
     run_id = start_pipeline_run(config, "briefing_engine", ticker=run_ticker)

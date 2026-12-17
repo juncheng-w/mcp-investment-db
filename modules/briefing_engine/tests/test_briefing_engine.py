@@ -883,7 +883,7 @@ class BriefingEngineTestCase(unittest.TestCase):
                 generate_briefing(self.config, mandate)
 
         self.assertEqual(len(created_clients), 1)
-        self.assertEqual(created_clients[0].get("timeout_sec"), 240.0)
+        self.assertEqual(created_clients[0].get("timeout_sec"), 360.0)
 
     def test_period_alignment_ttm_guards_owner_note_isolation_catalysts_and_mandate_nan(self) -> None:
         from datetime import date, timedelta
@@ -1014,6 +1014,56 @@ class BriefingEngineTestCase(unittest.TestCase):
         cat = build_theme_hub_catalog()
         self.assertIn("Theme:AI_Open_Weight_And_Harness", cat)
         self.assertIn("开源权重", cat["Theme:AI_Open_Weight_And_Harness"]["label"])
+
+    def test_reduce_prompt_deduplicates_stage_a_evidence_links(self) -> None:
+        from modules.briefing_engine.briefing import _build_reduce_prompts
+
+        packet = [
+            {
+                "ticker": "MU",
+                "bundle": {
+                    "ticker": "MU",
+                    "company": {"archetype": "cyclical"},
+                    "valuation_snapshot": {"price": 100.0},
+                    "annuals": [{"roic": 0.15}],
+                    "period_alignment": {},
+                },
+                "exclusion": {"status": "PASS"},
+                "confidence": {"overall_coverage": "HIGH"},
+            }
+        ]
+        mandate = {
+            "mandate_id": "dedup_links_test",
+            "domain": "Semiconductors",
+            "tickers": ["MU"],
+            "holding_horizon": "medium",
+            "cycle_thesis": "Test reduce dedup",
+            "focus_questions": ["Q1"],
+        }
+        unique_link = {
+            "source_id": "MU:metric:FY2026:roic",
+            "relation": "supports",
+            "target_id": "Theme:AI_Open_Weight_And_Harness",
+            "rationale": "UNIQUE_LINK_MARKER_RATIONALE",
+        }
+        stage_a_by_ticker = {
+            "MU": {
+                "horizon_consistency_check": {"ticker": "MU", "alignment": "ALIGNED"},
+                "words_vs_numbers_audit": {"ticker": "MU", "verdict": "ALIGNED"},
+                "per_ticker_brief": {"ticker": "MU", "zone_a_hard_facts": "ok"},
+                "evidence_links": [unique_link],
+            }
+        }
+        anchors = {"MU:metric:FY2026:roic": {"grade": "A", "ticker": "MU", "label": "ROIC"}}
+        _, rd_usr = _build_reduce_prompts(
+            mandate,
+            packet,
+            stage_a_by_ticker,
+            [unique_link],
+            anchors,
+            output_lang="en",
+        )
+        self.assertEqual(rd_usr.count("UNIQUE_LINK_MARKER_RATIONALE"), 1)
 
 
 if __name__ == "__main__":
