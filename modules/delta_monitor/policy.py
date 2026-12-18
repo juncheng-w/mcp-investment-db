@@ -17,6 +17,7 @@ INACTIVE_TRACKING_TIERS = frozenset({"archived", "excluded"})
 _DEFAULT_ENTRY_BY_TIER: dict[str, dict[str, Any]] = {
     "core": {
         "tier": "core",
+        "patrol_enabled": True,
         "rss_enabled": True,
         "auto_escalate": True,
         "strike_zone_val_pctile": None,
@@ -24,6 +25,7 @@ _DEFAULT_ENTRY_BY_TIER: dict[str, dict[str, Any]] = {
     },
     "strike_zone": {
         "tier": "strike_zone",
+        "patrol_enabled": True,
         "rss_enabled": True,
         "auto_escalate": False,
         "strike_zone_val_pctile": 0.30,
@@ -31,6 +33,7 @@ _DEFAULT_ENTRY_BY_TIER: dict[str, dict[str, Any]] = {
     },
     "watchlist": {
         "tier": "watchlist",
+        "patrol_enabled": True,
         "rss_enabled": True,
         "auto_escalate": False,
         "strike_zone_val_pctile": None,
@@ -38,6 +41,7 @@ _DEFAULT_ENTRY_BY_TIER: dict[str, dict[str, Any]] = {
     },
     "archived": {
         "tier": "archived",
+        "patrol_enabled": False,
         "rss_enabled": False,
         "auto_escalate": False,
         "strike_zone_val_pctile": None,
@@ -45,6 +49,7 @@ _DEFAULT_ENTRY_BY_TIER: dict[str, dict[str, Any]] = {
     },
     "excluded": {
         "tier": "excluded",
+        "patrol_enabled": False,
         "rss_enabled": False,
         "auto_escalate": False,
         "strike_zone_val_pctile": None,
@@ -75,6 +80,8 @@ def _normalize_entry(raw: dict[str, Any] | None) -> dict[str, Any]:
             f"未知跟踪级别 {tier!r}（仅支持 core / strike_zone / watchlist / archived / excluded）"
         )
     base = dict(_DEFAULT_ENTRY_BY_TIER[tier])
+    if "patrol_enabled" in raw and raw["patrol_enabled"] is not None:
+        base["patrol_enabled"] = False if tier in INACTIVE_TRACKING_TIERS else bool(raw["patrol_enabled"])
     if "rss_enabled" in raw and raw["rss_enabled"] is not None:
         base["rss_enabled"] = bool(raw["rss_enabled"])
     if "auto_escalate" in raw and raw["auto_escalate"] is not None:
@@ -151,11 +158,77 @@ def get_ticker_policy(policy_doc: dict[str, Any], ticker: str) -> dict[str, Any]
     return _normalize_entry(raw)
 
 
+def _apply_policy_patch(
+    curr: dict[str, Any],
+    *,
+    tier: str | None = None,
+    patrol_enabled: bool | None = None,
+    auto_escalate: bool | None = None,
+    rss_enabled: bool | None = None,
+    strike_zone_val_pctile: float | None = None,
+    clear_strike_zone_pctile: bool = False,
+    notes: str | None = None,
+) -> dict[str, Any]:
+    """对单条标的策略应用增量变更并返回规范化结果（不直接写盘）。"""
+    updated = dict(curr)
+    prev_tier = str(updated.get("tier") or "watchlist")
+
+    if tier is not None:
+        t_low = tier.strip().lower()
+        if t_low not in ALLOWED_TRACKING_TIERS:
+            raise TrackingPolicyError(
+                f"未知跟踪级别 {tier!r}（仅支持 core / strike_zone / watchlist / archived / excluded）"
+            )
+        updated["tier"] = t_low
+        # 若调用方未显式指定 patrol_enabled：进入/退出非活跃档位时同步开关，活跃档位间切换则保留原巡检开关
+        if patrol_enabled is None:
+            if t_low in INACTIVE_TRACKING_TIERS:
+                updated["patrol_enabled"] = False
+            elif prev_tier in INACTIVE_TRACKING_TIERS:
+                updated["patrol_enabled"] = True
+            else:
+                updated["patrol_enabled"] = bool(updated.get("patrol_enabled", True))
+        # 若调用方未显式指定 auto_escalate / rss_enabled，切换级别时自动同步该级别的默认门控
+        if auto_escalate is None:
+            updated["auto_escalate"] = bool(_DEFAULT_ENTRY_BY_TIER[t_low]["auto_escalate"])
+        if rss_enabled is None:
+            updated["rss_enabled"] = bool(_DEFAULT_ENTRY_BY_TIER[t_low]["rss_enabled"])
+        if t_low != "strike_zone" and strike_zone_val_pctile is None:
+            updated["strike_zone_val_pctile"] = None
+        elif (
+            t_low == "strike_zone"
+            and updated.get("strike_zone_val_pctile") is None
+            and strike_zone_val_pctile is None
+            and not clear_strike_zone_pctile
+        ):
+            updated["strike_zone_val_pctile"] = _DEFAULT_ENTRY_BY_TIER["strike_zone"]["strike_zone_val_pctile"]
+
+    if patrol_enabled is not None:
+        if updated["tier"] in INACTIVE_TRACKING_TIERS and bool(patrol_enabled):
+            raise TrackingPolicyError(
+                f"tier={updated['tier']} 时不可开启每日巡检，请先将分类切换为 core / strike_zone / watchlist"
+            )
+        updated["patrol_enabled"] = bool(patrol_enabled)
+    if auto_escalate is not None:
+        updated["auto_escalate"] = bool(auto_escalate)
+    if rss_enabled is not None:
+        updated["rss_enabled"] = bool(rss_enabled)
+    if clear_strike_zone_pctile:
+        updated["strike_zone_val_pctile"] = None
+    elif strike_zone_val_pctile is not None:
+        updated["strike_zone_val_pctile"] = strike_zone_val_pctile
+    if notes is not None:
+        updated["notes"] = notes.strip()
+
+    return _normalize_entry(updated)
+
+
 def set_ticker_policy(
     config: AppConfig,
     ticker: str,
     *,
     tier: str | None = None,
+    patrol_enabled: bool | None = None,
     auto_escalate: bool | None = None,
     rss_enabled: bool | None = None,
     strike_zone_val_pctile: float | None = None,
@@ -167,46 +240,63 @@ def set_ticker_policy(
     with file_lock(config.curated_kb_dir / ".tracking_policy.lock"):
         doc = load_tracking_policy(config)
         curr = get_ticker_policy(doc, norm_t)
-
-        if tier is not None:
-            t_low = tier.strip().lower()
-            if t_low not in ALLOWED_TRACKING_TIERS:
-                raise TrackingPolicyError(
-                    f"未知跟踪级别 {tier!r}（仅支持 core / strike_zone / watchlist / archived / excluded）"
-                )
-            curr["tier"] = t_low
-            # 若调用方未显式指定 auto_escalate / rss_enabled，切换级别时自动同步该级别的默认门控
-            if auto_escalate is None:
-                curr["auto_escalate"] = bool(_DEFAULT_ENTRY_BY_TIER[t_low]["auto_escalate"])
-            if rss_enabled is None:
-                curr["rss_enabled"] = bool(_DEFAULT_ENTRY_BY_TIER[t_low]["rss_enabled"])
-            if t_low != "strike_zone" and strike_zone_val_pctile is None:
-                curr["strike_zone_val_pctile"] = None
-            elif (
-                t_low == "strike_zone"
-                and curr.get("strike_zone_val_pctile") is None
-                and strike_zone_val_pctile is None
-                and not clear_strike_zone_pctile
-            ):
-                curr["strike_zone_val_pctile"] = _DEFAULT_ENTRY_BY_TIER["strike_zone"]["strike_zone_val_pctile"]
-
-        if auto_escalate is not None:
-            curr["auto_escalate"] = bool(auto_escalate)
-        if rss_enabled is not None:
-            curr["rss_enabled"] = bool(rss_enabled)
-        if clear_strike_zone_pctile:
-            curr["strike_zone_val_pctile"] = None
-        elif strike_zone_val_pctile is not None:
-            curr["strike_zone_val_pctile"] = strike_zone_val_pctile
-        if notes is not None:
-            curr["notes"] = notes.strip()
-
-        normalized = _normalize_entry(curr)
+        normalized = _apply_policy_patch(
+            curr,
+            tier=tier,
+            patrol_enabled=patrol_enabled,
+            auto_escalate=auto_escalate,
+            rss_enabled=rss_enabled,
+            strike_zone_val_pctile=strike_zone_val_pctile,
+            clear_strike_zone_pctile=clear_strike_zone_pctile,
+            notes=notes,
+        )
         doc["tickers"][norm_t] = normalized
         path = _save_tracking_policy_unlocked(config, doc)
     return {
         "ticker": norm_t,
         "policy": normalized,
+        "policy_path": str(path),
+    }
+
+
+def set_tickers_policy_batch(
+    config: AppConfig,
+    tickers: list[str],
+    *,
+    tier: str | None = None,
+    patrol_enabled: bool | None = None,
+    auto_escalate: bool | None = None,
+    rss_enabled: bool | None = None,
+    strike_zone_val_pctile: float | None = None,
+    clear_strike_zone_pctile: bool = False,
+    notes: str | None = None,
+) -> dict[str, Any]:
+    """在同一文件锁内批量更新多家标的的分类或巡检开关，保证原子性。"""
+    if not tickers:
+        raise TrackingPolicyError("批量更新需要至少 1 家标的")
+    norm_tickers = list(dict.fromkeys(validate_ticker(t) for t in tickers))
+    updated_policies: dict[str, dict[str, Any]] = {}
+    with file_lock(config.curated_kb_dir / ".tracking_policy.lock"):
+        doc = load_tracking_policy(config)
+        for norm_t in norm_tickers:
+            curr = get_ticker_policy(doc, norm_t)
+            normalized = _apply_policy_patch(
+                curr,
+                tier=tier,
+                patrol_enabled=patrol_enabled,
+                auto_escalate=auto_escalate,
+                rss_enabled=rss_enabled,
+                strike_zone_val_pctile=strike_zone_val_pctile,
+                clear_strike_zone_pctile=clear_strike_zone_pctile,
+                notes=notes,
+            )
+            doc["tickers"][norm_t] = normalized
+            updated_policies[norm_t] = normalized
+        path = _save_tracking_policy_unlocked(config, doc)
+    return {
+        "updated_count": len(norm_tickers),
+        "tickers": norm_tickers,
+        "policies": updated_policies,
         "policy_path": str(path),
     }
 

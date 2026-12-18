@@ -28,6 +28,7 @@ from .policy import (
     get_ticker_policy,
     load_tracking_policy,
     set_ticker_policy,
+    set_tickers_policy_batch,
     should_escalate_ticker,
     sync_policy_with_db_companies,
 )
@@ -56,6 +57,7 @@ __all__ = [
     "run_tracking_cycle",
     "save_baseline",
     "set_ticker_policy",
+    "set_tickers_policy_batch",
     "should_escalate_ticker",
     "sync_policy_with_db_companies",
     "triage_pending_events_for_ticker",

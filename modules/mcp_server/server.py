@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hmac
 import json
 import re
 import secrets
@@ -20,9 +21,19 @@ from modules.core_store import get_logger, init_workspace
 from .config import McpServerConfig
 from .jobs import JobManager
 from .notifier import EmailNotifier
-from .oauth import OAuthError, OAuthManager
+from .oauth import ACCESS_TOKEN_TTL_SEC, OAuthError, OAuthManager
 from .prompts import McpPromptRegistry, PromptError
 from .tools import McpToolRegistry
+from .web_ui import (
+    WebUiError,
+    build_dashboard_payload,
+    handle_dispatch_tracking,
+    handle_policy_batch,
+    handle_policy_sync,
+    handle_policy_update,
+    render_ui_app_page,
+    render_ui_login_page,
+)
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-11-25", "2025-03-26", "2024-11-05")
 
@@ -474,6 +485,7 @@ def create_http_server(
             data: Any,
             *,
             extra_headers: dict[str, str] | None = None,
+            allow_cors: bool = True,
         ) -> None:
             body = json.dumps(data, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
@@ -482,12 +494,49 @@ def create_http_server(
             self.send_header("Cache-Control", "no-store")
             if self.close_connection:
                 self.send_header("Connection", "close")
-            self._write_cors_headers()
+            if allow_cors:
+                self._write_cors_headers()
             if extra_headers:
                 for k, v in extra_headers.items():
                     self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
+
+        def _require_ui_api_auth(self, *, require_csrf: bool = False) -> bool:
+            if config.allow_insecure_local:
+                return True
+            if oauth.verify_bearer_header(self.headers.get("Authorization")):
+                return True
+            sess = oauth.verify_ui_session(self.headers.get("Cookie"))
+            if sess is None:
+                self._send_json(
+                    HTTPStatus.UNAUTHORIZED,
+                    {"error": "unauthorized", "error_description": "Login required"},
+                    allow_cors=False,
+                )
+                return False
+            if require_csrf:
+                hdr_tok = self.headers.get("X-CSRF-Token") or ""
+                if not hmac.compare_digest(hdr_tok, str(sess.get("csrf_secret") or "")):
+                    self._send_json(
+                        HTTPStatus.FORBIDDEN,
+                        {"error": "forbidden", "error_description": "Invalid or missing X-CSRF-Token"},
+                        allow_cors=False,
+                    )
+                    return False
+            return True
+
+        def _ui_cookie_header(self, value: str, *, max_age: int) -> str:
+            parts = [
+                f"harness_ui_session={value}",
+                "Path=/",
+                f"Max-Age={max_age}",
+                "HttpOnly",
+                "SameSite=Lax",
+            ]
+            if self._base_url().startswith("https://"):
+                parts.append("Secure")
+            return "; ".join(parts)
 
         def _send_html(self, status: int, page: str) -> None:
             body = page.encode("utf-8")
@@ -538,6 +587,51 @@ def create_http_server(
 
             if path == "/health":
                 self._send_json(HTTPStatus.OK, {"status": "ok", "service": "harness-mcp"})
+                return
+
+            if path in ("/ui", "/ui/"):
+                if config.allow_insecure_local:
+                    self._send_html(HTTPStatus.OK, render_ui_app_page(csrf_secret="", auth_required=False))
+                    return
+                sess = oauth.verify_ui_session(self.headers.get("Cookie"))
+                if sess is None:
+                    self._send_html(HTTPStatus.OK, render_ui_login_page(oauth.issue_ui_csrf_token()))
+                else:
+                    self._send_html(
+                        HTTPStatus.OK,
+                        render_ui_app_page(
+                            csrf_secret=str(sess.get("csrf_secret") or ""),
+                            auth_required=True,
+                        ),
+                    )
+                return
+
+            if path == "/api/ui/dashboard":
+                if not self._require_ui_api_auth(require_csrf=False):
+                    return
+                try:
+                    self._send_json(HTTPStatus.OK, build_dashboard_payload(config, jobs), allow_cors=False)
+                except Exception as exc:
+                    self._send_json(
+                        HTTPStatus.INTERNAL_SERVER_ERROR,
+                        {"error": "dashboard_error", "error_description": f"{type(exc).__name__}: {exc}"},
+                        allow_cors=False,
+                    )
+                return
+
+            if path == "/api/ui/jobs":
+                if not self._require_ui_api_auth(require_csrf=False):
+                    return
+                recent_jobs = jobs.list_jobs(limit=12)
+                active_job = next(
+                    (j for j in recent_jobs if j.get("status") in ("queued", "running")),
+                    None,
+                )
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"jobs": recent_jobs, "active_job": active_job},
+                    allow_cors=False,
+                )
                 return
 
             if path in (
@@ -602,6 +696,91 @@ def create_http_server(
             parsed = urlparse(self.path)
             path = parsed.path
 
+            if path == "/ui/login":
+                try:
+                    raw = self._read_body().decode("utf-8", errors="replace")
+                except ValueError as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_request", "error_description": str(exc)}, allow_cors=False)
+                    return
+                form = {k: v[0] for k, v in parse_qs(raw, keep_blank_values=True).items()}
+                try:
+                    sid, _ = oauth.create_ui_session(
+                        form.get("owner_password", ""),
+                        form.get("csrf_token", ""),
+                    )
+                    self.send_response(HTTPStatus.SEE_OTHER)
+                    self.send_header("Set-Cookie", self._ui_cookie_header(sid, max_age=ACCESS_TOKEN_TTL_SEC))
+                    self.send_header("Location", "/ui")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                except OAuthError as exc:
+                    if exc.code == "invalid_password":
+                        page = render_ui_login_page(oauth.issue_ui_csrf_token(), error_msg=exc.description)
+                        self._send_html(HTTPStatus.UNAUTHORIZED, page)
+                    else:
+                        page = render_ui_login_page(oauth.issue_ui_csrf_token(), error_msg=exc.description)
+                        self._send_html(exc.status_code, page)
+                return
+
+            if path == "/ui/logout":
+                try:
+                    raw = self._read_body().decode("utf-8", errors="replace")
+                except ValueError:
+                    raw = ""
+                form = {k: v[0] for k, v in parse_qs(raw, keep_blank_values=True).items()}
+                sess = oauth.verify_ui_session(self.headers.get("Cookie"))
+                if sess is not None:
+                    tok = form.get("csrf_token", "")
+                    if not hmac.compare_digest(tok, str(sess.get("csrf_secret") or "")):
+                        self._send_json(
+                            HTTPStatus.FORBIDDEN,
+                            {"error": "forbidden", "error_description": "Invalid CSRF token"},
+                            allow_cors=False,
+                        )
+                        return
+                    oauth.revoke_ui_session(self.headers.get("Cookie"))
+                self.send_response(HTTPStatus.SEE_OTHER)
+                self.send_header("Set-Cookie", self._ui_cookie_header("", max_age=0))
+                self.send_header("Location", "/ui")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+
+            if path.startswith("/api/ui/"):
+                if not self._require_ui_api_auth(require_csrf=True):
+                    self._drain_request_body_safely()
+                    return
+                try:
+                    raw_body = self._read_body().decode("utf-8")
+                    body = json.loads(raw_body or "{}")
+                    if not isinstance(body, dict):
+                        raise WebUiError("请求体必须为 JSON 对象")
+                    if path == "/api/ui/policy/update":
+                        res = handle_policy_update(config, body)
+                    elif path == "/api/ui/policy/batch":
+                        res = handle_policy_batch(config, body)
+                    elif path == "/api/ui/policy/sync":
+                        res = handle_policy_sync(config)
+                    elif path == "/api/ui/tracking/run":
+                        res = handle_dispatch_tracking(config, jobs, body)
+                    else:
+                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"}, allow_cors=False)
+                        return
+                    self._send_json(HTTPStatus.OK, res, allow_cors=False)
+                except WebUiError as exc:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "invalid_request", "error_description": str(exc)},
+                        allow_cors=False,
+                    )
+                except Exception as exc:
+                    self._send_json(
+                        HTTPStatus.INTERNAL_SERVER_ERROR,
+                        {"error": "internal_error", "error_description": f"{type(exc).__name__}: {exc}"},
+                        allow_cors=False,
+                    )
+                return
+
             if path == "/oauth/register":
                 try:
                     body = json.loads(self._read_body().decode("utf-8") or "{}")
@@ -657,6 +836,7 @@ def create_http_server(
                     else:
                         form = {k: v[0] for k, v in parse_qs(raw, keep_blank_values=True).items()}
                 except (ValueError, json.JSONDecodeError) as exc:
+                    logger.warning("oauth_token_parse_error desc=%s", exc)
                     self._send_json(
                         HTTPStatus.BAD_REQUEST,
                         {"error": "invalid_request", "error_description": str(exc)},
@@ -667,6 +847,12 @@ def create_http_server(
                     tok = oauth.exchange_token(form, basic_auth=basic)
                     self._send_json(HTTPStatus.OK, tok)
                 except OAuthError as exc:
+                    logger.warning(
+                        "oauth_token_error status=%d code=%s desc=%s",
+                        exc.status_code,
+                        exc.code,
+                        exc.description,
+                    )
                     self._send_json(
                         exc.status_code,
                         {"error": exc.code, "error_description": exc.description},

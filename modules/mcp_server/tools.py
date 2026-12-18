@@ -36,6 +36,7 @@ from modules.delta_monitor import (
     run_delta_monitor,
     run_tracking_cycle,
     set_ticker_policy,
+    set_tickers_policy_batch,
     sync_policy_with_db_companies,
     triage_pending_events_for_ticker,
 )
@@ -395,6 +396,8 @@ def _list_companies(config: AppConfig) -> dict[str, Any]:
                 "archetype": r["archetype"],
                 "archetype_confirmed_by_owner": bool(r["archetype_confirmed_by_owner"]),
                 "tracking_tier": tier_val,
+                "patrol_enabled": bool(pol.get("patrol_enabled", True)),
+                "rss_enabled": bool(pol.get("rss_enabled", True)),
                 "strike_zone_val_pctile": pol.get("strike_zone_val_pctile"),
                 "auto_escalate": bool(pol.get("auto_escalate", False)),
                 "tracking_notes": pol.get("notes") or "",
@@ -1246,13 +1249,22 @@ class McpToolRegistry:
                     "properties": {
                         "action": {
                             "type": "string",
-                            "enum": ["list", "sync", "set"],
+                            "enum": ["list", "sync", "set", "set_batch"],
                             "default": "list",
                         },
                         "ticker": {"type": "string", "description": "Required when action='set'."},
+                        "tickers": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Required when action='set_batch'.",
+                        },
                         "tier": {
                             "type": "string",
                             "enum": ["core", "strike_zone", "watchlist", "archived", "excluded"],
+                        },
+                        "patrol_enabled": {
+                            "type": "boolean",
+                            "description": "Independent daily scheduled patrol switch (keeps tier intact when false).",
                         },
                         "auto_escalate": {"type": "boolean"},
                         "rss_enabled": {"type": "boolean"},
@@ -1763,6 +1775,20 @@ class McpToolRegistry:
                     self.config,
                     ticker_raw,
                     tier=args.get("tier"),
+                    patrol_enabled=args.get("patrol_enabled"),
+                    auto_escalate=args.get("auto_escalate"),
+                    rss_enabled=args.get("rss_enabled"),
+                    strike_zone_val_pctile=args.get("strike_zone_val_pctile"),
+                    clear_strike_zone_pctile=bool(args.get("clear_strike_zone_pctile", False)),
+                    notes=args.get("notes"),
+                )
+            if action == "set_batch":
+                tickers_raw = _safe_tickers(args.get("tickers"))
+                return set_tickers_policy_batch(
+                    self.config,
+                    tickers_raw,
+                    tier=args.get("tier"),
+                    patrol_enabled=args.get("patrol_enabled"),
                     auto_escalate=args.get("auto_escalate"),
                     rss_enabled=args.get("rss_enabled"),
                     strike_zone_val_pctile=args.get("strike_zone_val_pctile"),

@@ -103,6 +103,7 @@ def render_tracking_report_markdown(
     refresh_issues: list[dict[str, str]],
     llm_usage: dict[str, Any],
     output_lang: str = "en",
+    paused_tickers_skipped: list[str] | None = None,
 ) -> str:
     """Render dynamic market tracking & thesis triage report in Markdown (en/zh)."""
     lang = normalize_output_lang(output_lang)
@@ -140,6 +141,10 @@ def render_tracking_report_markdown(
                 for k, v in llm_usage["by_tier"].items()
             ]
             lines.append(f"- **分层模型明细**：{' | '.join(tier_parts)}")
+        if paused_tickers_skipped:
+            lines.append(
+                f"- **已暂停巡检跳过**：{', '.join(paused_tickers_skipped)}（`patrol_enabled=false`）"
+            )
         lines.extend(["", "---", "", "## 1. 跟踪池总览看板", ""])
         lines.append(
             "| 标的 | 优先级 | 财务/公告异动 | 新增事件 (滤噪) | 事件初筛 (挑战/印证/无关) | 高阶复核 | 导航 |"
@@ -251,6 +256,10 @@ def render_tracking_report_markdown(
             for k, v in llm_usage["by_tier"].items()
         ]
         lines.append(f"- **Model Tiers**: {' | '.join(tier_parts)}")
+    if paused_tickers_skipped:
+        lines.append(
+            f"- **Paused Tickers Skipped**: {', '.join(paused_tickers_skipped)} (`patrol_enabled=false`)"
+        )
     lines.extend(["", "---", "", "## 1. Tracking Overview Matrix", ""])
     lines.append(
         "| Ticker | Tier | Delta Severity | New Events (Filtered) | Triage (Challenges / Reinforces / No Impact) | Escalation | Links |"
@@ -384,6 +393,13 @@ def run_tracking_cycle(
         t
         for t in all_policy_tickers
         if get_ticker_policy(policy_doc, t).get("tier") not in INACTIVE_TRACKING_TIERS
+        and bool(get_ticker_policy(policy_doc, t).get("patrol_enabled", True))
+    ]
+    paused_tickers_skipped = [
+        t
+        for t in all_policy_tickers
+        if get_ticker_policy(policy_doc, t).get("tier") not in INACTIVE_TRACKING_TIERS
+        and not bool(get_ticker_policy(policy_doc, t).get("patrol_enabled", True))
     ]
     archived_tickers_skipped = [
         t
@@ -403,7 +419,7 @@ def run_tracking_cycle(
         if not all_policy_tickers:
             raise DeltaMonitorError("跟踪池为空：请先入库至少一家公司或显式传入 tickers")
         if not all_active_tickers:
-            raise DeltaMonitorError("所有已登记标的均为 archived/excluded，无活跃跟踪标的")
+            raise DeltaMonitorError("所有标的均已暂停巡检或处于 archived/excluded，无活跃巡检标的")
         norm_tickers = list(all_active_tickers)
         is_subset_run = False
 
@@ -612,6 +628,7 @@ def run_tracking_cycle(
             refresh_issues=refresh_issues,
             llm_usage=llm_usage,
             output_lang=resolved_lang,
+            paused_tickers_skipped=paused_tickers_skipped if not tickers else [],
         )
 
         # AI 撞针与报告生成全部完成后再正式提交基线
@@ -640,6 +657,7 @@ def run_tracking_cycle(
             "output_lang": resolved_lang,
             "is_subset_run": is_subset_run,
             "tickers": norm_tickers,
+            "paused_tickers_skipped": paused_tickers_skipped if not tickers else [],
             "archived_tickers_skipped": archived_tickers_skipped if not tickers else [],
             "excluded_tickers_skipped": excluded_tickers_skipped if not tickers else [],
             "policy_sync_added": sync_res["added_tickers"],
@@ -696,6 +714,7 @@ def run_tracking_cycle(
             "status": "success",
             "is_subset_run": is_subset_run,
             "tickers": norm_tickers,
+            "paused_tickers_skipped": paused_tickers_skipped if not tickers else [],
             "archived_tickers_skipped": archived_tickers_skipped if not tickers else [],
             "excluded_tickers_skipped": excluded_tickers_skipped if not tickers else [],
             "triaged_events_total": total_triaged,

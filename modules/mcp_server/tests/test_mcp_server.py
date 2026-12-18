@@ -373,7 +373,8 @@ class McpServerTests(unittest.TestCase):
         )
         self.assertGreaterEqual(srch_resp["result"]["structuredContent"]["hits_count"], 1)
 
-        # 4. 测试 refresh_token 刷新（且旧 refresh_token 轮换作废）& 动态客户端注册 (DCR)
+        # 4. 测试 refresh_token 刷新（30天有效期 + 120s 轮换幂等宽限期 + 超出宽限期作废）& 动态客户端注册 (DCR)
+        self.assertEqual(tok_json["expires_in"], 86400 * 30)
         ref_body = urllib.parse.urlencode(
             {
                 "grant_type": "refresh_token",
@@ -385,8 +386,42 @@ class McpServerTests(unittest.TestCase):
         st_ref, _, ref_raw = _http_call(f"{self.base}/oauth/token", method="POST", body=ref_body)
         self.assertEqual(st_ref, 200)
         self.assertTrue(json.loads(ref_raw.decode("utf-8"))["access_token"].startswith("mcp_at_"))
-        st_ref_reuse, _, _ = _http_call(f"{self.base}/oauth/token", method="POST", body=ref_body)
-        self.assertEqual(st_ref_reuse, 400)
+        # 宽限期内立即重试/并发刷新应返回 200，避免网页端重试误报 400
+        st_ref_grace, _, ref_grace_raw = _http_call(f"{self.base}/oauth/token", method="POST", body=ref_body)
+        self.assertEqual(st_ref_grace, 200)
+        self.assertTrue(json.loads(ref_grace_raw.decode("utf-8"))["access_token"].startswith("mcp_at_"))
+        # 模拟超过 120s 宽限期后再次重放旧 refresh_token，必须返回 400 作废
+        store_path = self.mcp_cfg.state_dir / "oauth_store.json"
+        store_data = json.loads(store_path.read_text(encoding="utf-8"))
+        for rec in (store_data.get("refresh_tokens") or {}).values():
+            if rec.get("rotated_at") is not None:
+                rec["rotated_at"] = time.time() - 300
+        store_path.write_text(json.dumps(store_data), encoding="utf-8")
+        # 使用一个独立 OAuthManager 校验磁盘持久化后超宽限期重放立即被拒
+        from modules.mcp_server.oauth import OAuthError, OAuthManager
+
+        mgr_reload = OAuthManager(self.mcp_cfg)
+        with self.assertRaises(OAuthError) as ctx_rot:
+            mgr_reload.exchange_token(
+                {
+                    "grant_type": "refresh_token",
+                    "refresh_token": refresh_token,
+                    "client_id": "gemini_web_cid",
+                    "client_secret": "gemini_web_csec",
+                }
+            )
+        self.assertEqual(ctx_rot.exception.status_code, 400)
+        # 彻底无效的 refresh_token 也必须返回 400
+        bad_ref_body = urllib.parse.urlencode(
+            {
+                "grant_type": "refresh_token",
+                "refresh_token": "mcp_rt_nonexistent_invalid",
+                "client_id": "gemini_web_cid",
+                "client_secret": "gemini_web_csec",
+            }
+        ).encode("utf-8")
+        st_ref_bad, _, _ = _http_call(f"{self.base}/oauth/token", method="POST", body=bad_ref_body)
+        self.assertEqual(st_ref_bad, 400)
 
         st_dcr, _, dcr_raw = _http_call(
             f"{self.base}/oauth/register",
@@ -2270,6 +2305,142 @@ class McpServerTests(unittest.TestCase):
         self.assertTrue(
             any("orbital compute" in line for line in par_summary["kill_and_exclusion_preview"])
         )
+
+    def test_web_ui_auth_policy_batch_and_dispatch(self) -> None:
+        import http.cookiejar
+        import urllib.error
+        import urllib.parse
+        import urllib.request
+        from modules.mcp_server.config import McpServerConfig, SmtpConfig
+        from modules.mcp_server.jobs import JobManager
+        from modules.mcp_server.server import create_http_server
+        from modules.mcp_server.tools import McpToolRegistry
+
+        # 1. MCP 工具 manage_tracking_policy(action='set_batch') 与 patrol_enabled
+        jm_tool = JobManager(self.mcp_cfg.state_dir / "_ui_tool_jobs", notifier=None)
+        reg = McpToolRegistry(self.app_cfg, jm_tool)
+        batch_out = reg.call_tool(
+            "manage_tracking_policy",
+            {"action": "set_batch", "tickers": ["MU"], "tier": "strike_zone", "patrol_enabled": False},
+        )
+        self.assertEqual(batch_out["updated_count"], 1)
+        self.assertEqual(batch_out["policies"]["MU"]["tier"], "strike_zone")
+        self.assertFalse(batch_out["policies"]["MU"]["patrol_enabled"])
+        listed = reg.call_tool("list_companies", {})
+        self.assertFalse(listed["companies"][0]["patrol_enabled"])
+        reg.call_tool(
+            "manage_tracking_policy",
+            {"action": "set", "ticker": "MU", "tier": "watchlist", "patrol_enabled": True},
+        )
+
+        # 2. HTTP Web UI 完整流程（登录鉴权、CSRF 保护、单条/批量更新、触发巡检任务）
+        ui_cfg = McpServerConfig(
+            app=self.app_cfg,
+            host="127.0.0.1",
+            port=0,
+            public_base_url=None,
+            api_token=self.mcp_cfg.api_token,
+            oauth_client_id=self.mcp_cfg.oauth_client_id,
+            oauth_client_secret=self.mcp_cfg.oauth_client_secret,
+            owner_password=self.mcp_cfg.owner_password,
+            state_dir=self.mcp_cfg.state_dir,
+            allow_insecure_local=False,
+            smtp=SmtpConfig(),
+        )
+        ui_jobs = JobManager(self.mcp_cfg.state_dir / "_ui_http_jobs", notifier=None)
+        srv = create_http_server(ui_cfg, job_manager=ui_jobs)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        port = srv.server_address[1]
+        base = f"http://127.0.0.1:{port}"
+
+        cj = http.cookiejar.CookieJar()
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+
+        try:
+            # 未登录访问 /ui 返回登录页；访问 /api/ui/dashboard 返回 401
+            login_html = urllib.request.urlopen(f"{base}/ui", timeout=5).read().decode("utf-8")
+            self.assertIn("验证 Owner 身份", login_html)
+            csrf_m = re.search(r'name="csrf_token"\s+value="([^"]+)"', login_html)
+            self.assertIsNotNone(csrf_m)
+            login_csrf = csrf_m.group(1)
+
+            with self.assertRaises(urllib.error.HTTPError) as ctx_401:
+                urllib.request.urlopen(f"{base}/api/ui/dashboard", timeout=5)
+            self.assertEqual(ctx_401.exception.code, 401)
+
+            # 正确密码登录 /ui/login -> 重定向至控制台主界面并种下 Cookie
+            form_data = urllib.parse.urlencode(
+                {"csrf_token": login_csrf, "owner_password": self.mcp_cfg.owner_password}
+            ).encode("utf-8")
+            app_html = opener.open(
+                urllib.request.Request(f"{base}/ui/login", data=form_data, method="POST"),
+                timeout=5,
+            ).read().decode("utf-8")
+            self.assertIn("美股投研数据库 · 巡检与标的控制台", app_html)
+            app_csrf_m = re.search(r'const CSRF_SECRET = "([^"]+)";', app_html)
+            self.assertIsNotNone(app_csrf_m)
+            app_csrf = app_csrf_m.group(1)
+
+            # GET /api/ui/dashboard
+            dash = json.loads(
+                opener.open(f"{base}/api/ui/dashboard", timeout=5).read().decode("utf-8")
+            )
+            self.assertGreaterEqual(dash["summary"]["total_tickers"], 1)
+            mu_row = next(r for r in dash["tickers"] if r["ticker"] == "MU")
+            self.assertEqual(mu_row["tier"], "watchlist")
+            self.assertTrue(mu_row["patrol_enabled"])
+
+            # POST 缺少 X-CSRF-Token 必须被 403 拦截
+            bad_req = urllib.request.Request(
+                f"{base}/api/ui/policy/update",
+                data=json.dumps({"ticker": "MU", "patrol_enabled": False}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx_403:
+                opener.open(bad_req, timeout=5)
+            self.assertEqual(ctx_403.exception.code, 403)
+
+            # 带有效 X-CSRF-Token 批量切换分类并关闭每日巡检
+            batch_req = urllib.request.Request(
+                f"{base}/api/ui/policy/batch",
+                data=json.dumps(
+                    {"tickers": ["MU"], "tier": "core", "patrol_enabled": False}
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-CSRF-Token": app_csrf},
+                method="POST",
+            )
+            batch_resp = json.loads(opener.open(batch_req, timeout=5).read().decode("utf-8"))
+            self.assertEqual(batch_resp["updated_count"], 1)
+            self.assertEqual(batch_resp["policies"]["MU"]["tier"], "core")
+            self.assertFalse(batch_resp["policies"]["MU"]["patrol_enabled"])
+
+            # 手动触发精选标的巡检（纯离线 0 Token 参数）并查询任务列表
+            run_req = urllib.request.Request(
+                f"{base}/api/ui/tracking/run",
+                data=json.dumps(
+                    {
+                        "tickers": ["MU"],
+                        "refresh_market": False,
+                        "refresh_sec": False,
+                        "refresh_rss": False,
+                        "with_ai": False,
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-CSRF-Token": app_csrf},
+                method="POST",
+            )
+            job_snap = json.loads(opener.open(run_req, timeout=5).read().decode("utf-8"))
+            self.assertIn("job_id", job_snap)
+            ui_jobs.wait_idle(timeout=10.0)
+            jobs_resp = json.loads(
+                opener.open(f"{base}/api/ui/jobs", timeout=5).read().decode("utf-8")
+            )
+            self.assertTrue(any(j["job_id"] == job_snap["job_id"] for j in jobs_resp["jobs"]))
+        finally:
+            srv.shutdown()
+            srv.server_close()
 
 
 if __name__ == "__main__":

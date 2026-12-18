@@ -104,6 +104,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_pset = pol_sub.add_parser("set", help="调整单家标的的跟踪优先级或击球区阈值")
     p_pset.add_argument("ticker", help="美股代码")
     p_pset.add_argument("--tier", choices=sorted(ALLOWED_TRACKING_TIERS), default=None)
+    p_pset.add_argument("--patrol-enabled", dest="patrol_enabled", action="store_true", default=None)
+    p_pset.add_argument("--no-patrol", dest="patrol_enabled", action="store_false")
     p_pset.add_argument("--auto-escalate", dest="auto_escalate", action="store_true", default=None)
     p_pset.add_argument("--no-auto-escalate", dest="auto_escalate", action="store_false")
     p_pset.add_argument("--rss-enabled", dest="rss_enabled", action="store_true", default=None)
@@ -233,6 +235,7 @@ def main(argv: list[str] | None = None) -> int:
                 config,
                 args.ticker,
                 tier=args.tier,
+                patrol_enabled=args.patrol_enabled,
                 auto_escalate=args.auto_escalate,
                 rss_enabled=args.rss_enabled,
                 strike_zone_val_pctile=args.strike_zone_pctile,

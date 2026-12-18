@@ -21,8 +21,9 @@ from modules.core_store import get_logger
 
 from .config import McpServerConfig
 
-ACCESS_TOKEN_TTL_SEC = 86400 * 7      # 7 天有效，支持 refresh_token 续期
-REFRESH_TOKEN_TTL_SEC = 86400 * 30    # 30 天有效
+ACCESS_TOKEN_TTL_SEC = 86400 * 30     # 30 天有效，支持 refresh_token 续期
+REFRESH_TOKEN_TTL_SEC = 86400 * 90    # 90 天有效
+REFRESH_TOKEN_GRACE_SEC = 120         # 轮换后旧 refresh_token 保留 120 秒幂等宽限期，防客户端并发/重试 400
 AUTH_CODE_TTL_SEC = 300               # 授权码 5 分钟有效
 CSRF_TOKEN_TTL_SEC = 600              # 表单一次性 CSRF Token 10 分钟有效
 MAX_DYNAMIC_CLIENTS = 50
@@ -93,19 +94,20 @@ class OAuthManager:
 
     def _load_store(self) -> dict[str, Any]:
         if not self._store_path.is_file():
-            return {"clients": {}, "access_tokens": {}, "refresh_tokens": {}}
+            return {"clients": {}, "access_tokens": {}, "refresh_tokens": {}, "ui_sessions": {}}
         try:
             data = json.loads(self._store_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
             get_logger("mcp_server").warning("Corrupt oauth_store.json (%s); resetting", exc)
             self._backup_corrupt_store()
-            return {"clients": {}, "access_tokens": {}, "refresh_tokens": {}}
+            return {"clients": {}, "access_tokens": {}, "refresh_tokens": {}, "ui_sessions": {}}
         if not isinstance(data, dict):
             self._backup_corrupt_store()
-            return {"clients": {}, "access_tokens": {}, "refresh_tokens": {}}
+            return {"clients": {}, "access_tokens": {}, "refresh_tokens": {}, "ui_sessions": {}}
         data.setdefault("clients", {})
         data.setdefault("access_tokens", {})
         data.setdefault("refresh_tokens", {})
+        data.setdefault("ui_sessions", {})
         return data
 
     def _save_store_locked(self) -> None:
@@ -116,7 +118,16 @@ class OAuthManager:
             k: v for k, v in self._store["access_tokens"].items() if v.get("expires_at", 0) > now
         }
         self._store["refresh_tokens"] = {
-            k: v for k, v in self._store["refresh_tokens"].items() if v.get("expires_at", 0) > now
+            k: v
+            for k, v in self._store["refresh_tokens"].items()
+            if v.get("expires_at", 0) > now
+            and (
+                v.get("rotated_at") is None
+                or (now - float(v["rotated_at"])) <= REFRESH_TOKEN_GRACE_SEC
+            )
+        }
+        self._store["ui_sessions"] = {
+            k: v for k, v in (self._store.get("ui_sessions") or {}).items() if v.get("expires_at", 0) > now
         }
         content = json.dumps(self._store, ensure_ascii=False, indent=2) + "\n"
         tmp = self._store_path.with_name(f".{self._store_path.name}.{secrets.token_hex(6)}.tmp")
@@ -444,7 +455,14 @@ class OAuthManager:
                 rt_rec = self._store["refresh_tokens"].get(rt_hash)
                 if rt_rec is None or rt_rec["expires_at"] < now or rt_rec["client_id"] != client_id:
                     raise OAuthError("invalid_grant", "refresh_token is invalid or expired")
-                del self._store["refresh_tokens"][rt_hash]
+                rotated_at = rt_rec.get("rotated_at")
+                if rotated_at is not None and (now - float(rotated_at)) > REFRESH_TOKEN_GRACE_SEC:
+                    del self._store["refresh_tokens"][rt_hash]
+                    self._save_store_locked()
+                    raise OAuthError("invalid_grant", "refresh_token has already been rotated")
+                if rotated_at is None:
+                    # 首次轮换保留 120s 宽限期，不重置原有 rotated_at，防无限续命也防客户端并发重试 400
+                    rt_rec["rotated_at"] = now
                 scope = rt_rec.get("scope") or "mcp:read mcp:write"
         else:
             raise OAuthError("unsupported_grant_type", f"Unsupported grant_type: {grant_type}")
@@ -496,3 +514,95 @@ class OAuthManager:
             if rec is not None and rec.get("expires_at", 0) > now:
                 return True
         return False
+
+    def issue_ui_csrf_token(self) -> str:
+        """为 Web 控制台登录表单签发一次性 CSRF Token。"""
+        return self._issue_csrf_token()
+
+    def _check_ui_credential(self, submitted: str) -> bool:
+        if not submitted:
+            return False
+        if self.config.owner_password and hmac.compare_digest(submitted, self.config.owner_password):
+            return True
+        if self.config.api_token and hmac.compare_digest(submitted, self.config.api_token):
+            return True
+        return False
+
+    def create_ui_session(self, submitted_credential: str, csrf_token: str) -> tuple[str, str]:
+        """校验登录表单 CSRF、防暴力限流与 Owner 密码后签发 Web 控制台会话 Cookie。"""
+        if (
+            not self.config.allow_insecure_local
+            and not self.config.oauth_enabled
+            and not self.config.static_bearer_enabled
+        ):
+            raise OAuthError("access_denied", "No authentication credential configured", 403)
+
+        now = time.time()
+        with self._lock:
+            csrf_exp = self._csrf_tokens.pop(csrf_token, None)
+            self._pw_failures = [ts for ts in self._pw_failures if now - ts < PW_FAILURE_WINDOW_SEC]
+            locked_out = len(self._pw_failures) >= PW_FAILURE_MAX_ATTEMPTS
+
+        if csrf_exp is None or csrf_exp < now:
+            raise OAuthError(
+                "invalid_request",
+                "登录表单已过期，请刷新页面重试",
+                403,
+            )
+        if locked_out:
+            raise OAuthError(
+                "too_many_requests",
+                "密码错误次数过多，请 5 分钟后再试",
+                429,
+            )
+
+        if not self.config.allow_insecure_local and not self._check_ui_credential(submitted_credential):
+            with self._lock:
+                self._pw_failures.append(time.time())
+            time.sleep(0.4)
+            raise OAuthError("invalid_password", "密码或令牌不正确，请重试", 401)
+
+        with self._lock:
+            self._pw_failures.clear()
+            sid = "uis_" + secrets.token_urlsafe(32)
+            csrf_secret = secrets.token_urlsafe(24)
+            self._store.setdefault("ui_sessions", {})[_sha256_hex(sid)] = {
+                "csrf_secret": csrf_secret,
+                "expires_at": now + ACCESS_TOKEN_TTL_SEC,
+            }
+            self._save_store_locked()
+        return sid, csrf_secret
+
+    @staticmethod
+    def _extract_cookie_sid(cookie_header: str | None) -> str | None:
+        if not cookie_header:
+            return None
+        for part in cookie_header.split(";"):
+            k, sep, v = part.strip().partition("=")
+            if sep and k.strip() == "harness_ui_session":
+                return v.strip() or None
+        return None
+
+    def verify_ui_session(self, cookie_header: str | None) -> dict[str, Any] | None:
+        """校验 Web 控制台 Cookie 会话，返回会话元信息（含 csrf_secret）。"""
+        sid = self._extract_cookie_sid(cookie_header)
+        if not sid:
+            return None
+        sid_hash = _sha256_hex(sid)
+        now = time.time()
+        with self._lock:
+            rec = (self._store.get("ui_sessions") or {}).get(sid_hash)
+            if rec is not None and rec.get("expires_at", 0) > now:
+                return dict(rec)
+        return None
+
+    def revoke_ui_session(self, cookie_header: str | None) -> None:
+        sid = self._extract_cookie_sid(cookie_header)
+        if not sid:
+            return
+        sid_hash = _sha256_hex(sid)
+        with self._lock:
+            sessions = self._store.get("ui_sessions")
+            if isinstance(sessions, dict) and sid_hash in sessions:
+                del sessions[sid_hash]
+                self._save_store_locked()

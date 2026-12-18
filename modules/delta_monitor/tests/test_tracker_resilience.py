@@ -296,6 +296,73 @@ class TrackerResilienceTests(unittest.TestCase):
         )
         self.assertEqual(res_wakeup["tickers"], ["ORCL"])
 
+    def test_independent_patrol_switch_and_batch_policy(self) -> None:
+        from modules.delta_monitor import (
+            TrackingPolicyError,
+            get_ticker_policy,
+            load_tracking_policy,
+            set_ticker_policy,
+            set_tickers_policy_batch,
+        )
+
+        # 1. 单独暂停 ORCL 的每日巡检，必须保留其 strike_zone 分类与阈值
+        set_ticker_policy(self.config, "ORCL", tier="strike_zone", strike_zone_val_pctile=0.30)
+        paused = set_ticker_policy(self.config, "ORCL", patrol_enabled=False)
+        self.assertEqual(paused["policy"]["tier"], "strike_zone")
+        self.assertEqual(paused["policy"]["strike_zone_val_pctile"], 0.30)
+        self.assertFalse(paused["policy"]["patrol_enabled"])
+
+        # 在活跃分类之间切换时，未显式传 patrol_enabled 则保留原暂停状态
+        promoted = set_ticker_policy(self.config, "ORCL", tier="core")
+        self.assertEqual(promoted["policy"]["tier"], "core")
+        self.assertFalse(promoted["policy"]["patrol_enabled"])
+
+        # archived/excluded 不可强行开启每日巡检
+        set_ticker_policy(self.config, "ORCL", tier="archived")
+        with self.assertRaises(TrackingPolicyError):
+            set_ticker_policy(self.config, "ORCL", patrol_enabled=True)
+
+        # 切回 watchlist 后自动恢复巡检
+        restored = set_ticker_policy(self.config, "ORCL", tier="watchlist")
+        self.assertTrue(restored["policy"]["patrol_enabled"])
+
+        # 2. 批量关闭 ORCL 巡检并保留 MU 开启，全池巡检必须跳过 ORCL 并汇报 paused_tickers_skipped
+        batch = set_tickers_policy_batch(
+            self.config,
+            ["ORCL", "MU"],
+            tier="watchlist",
+            patrol_enabled=False,
+        )
+        self.assertEqual(batch["updated_count"], 2)
+        set_ticker_policy(self.config, "MU", patrol_enabled=True)
+
+        res = run_tracking_cycle(
+            self.config,
+            refresh_market=False,
+            refresh_sec=False,
+            refresh_rss=False,
+            with_ai=False,
+            as_of_date=date(2026, 12, 15),
+        )
+        self.assertEqual(res["tickers"], ["MU"])
+        self.assertEqual(res["paused_tickers_skipped"], ["ORCL"])
+
+        # 手动显式指定 tickers=["ORCL"] 仍可按需巡检已暂停标的
+        sub = run_tracking_cycle(
+            self.config,
+            tickers=["ORCL"],
+            refresh_market=False,
+            refresh_sec=False,
+            refresh_rss=False,
+            with_ai=False,
+            as_of_date=date(2026, 12, 15),
+        )
+        self.assertEqual(sub["tickers"], ["ORCL"])
+        self.assertEqual(
+            get_ticker_policy(load_tracking_policy(self.config), "ORCL")["tier"],
+            "watchlist",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
