@@ -346,8 +346,25 @@ class TrackerResilienceTests(unittest.TestCase):
         )
         self.assertEqual(res["tickers"], ["MU"])
         self.assertEqual(res["paused_tickers_skipped"], ["ORCL"])
+        # 方案 A 归档命名：2026_12_15_dynamic_tracker_1tickers_stable.md（同日重跑不覆盖）
+        self.assertEqual(res["briefing_name"], "2026_12_15_dynamic_tracker_1tickers_stable.md")
+        arch1 = Path(res["obsidian_tracker_archive_md"])
+        self.assertTrue(arch1.is_file())
+        self.assertIn("2026-12-15", arch1.read_text(encoding="utf-8"))
 
-        # 手动显式指定 tickers=["ORCL"] 仍可按需巡检已暂停标的
+        res_rerun = run_tracking_cycle(
+            self.config,
+            refresh_market=False,
+            refresh_sec=False,
+            refresh_rss=False,
+            with_ai=False,
+            as_of_date=date(2026, 12, 15),
+        )
+        self.assertTrue(res_rerun["briefing_name"].startswith("2026_12_15_dynamic_tracker_1tickers_stable_"))
+        self.assertTrue(Path(res_rerun["obsidian_tracker_archive_md"]).is_file())
+        self.assertTrue(arch1.is_file())
+
+        # 手动显式指定 tickers=["ORCL"] 仍可按需巡检已暂停标的，生成子集归档名
         sub = run_tracking_cycle(
             self.config,
             tickers=["ORCL"],
@@ -358,10 +375,26 @@ class TrackerResilienceTests(unittest.TestCase):
             as_of_date=date(2026, 12, 15),
         )
         self.assertEqual(sub["tickers"], ["ORCL"])
+        self.assertEqual(sub["briefing_name"], "2026_12_15_dynamic_tracker_subset_ORCL.md")
+        self.assertTrue(Path(sub["obsidian_tracker_archive_md"]).is_file())
         self.assertEqual(
             get_ticker_policy(load_tracking_policy(self.config), "ORCL")["tier"],
             "watchlist",
         )
+
+        # 3. 全部活跃标的均关闭每日巡检时，优雅跳过而不报错崩溃
+        set_ticker_policy(self.config, "MU", patrol_enabled=False)
+        skipped_res = run_tracking_cycle(
+            self.config,
+            refresh_market=False,
+            refresh_sec=False,
+            refresh_rss=False,
+            with_ai=False,
+            as_of_date=date(2026, 12, 16),
+        )
+        self.assertEqual(skipped_res["status"], "skipped_all_paused")
+        self.assertEqual(skipped_res["tickers"], [])
+        self.assertEqual(set(skipped_res["paused_tickers_skipped"]), {"MU", "ORCL"})
 
 
 if __name__ == "__main__":

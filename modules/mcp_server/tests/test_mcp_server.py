@@ -2438,6 +2438,33 @@ class McpServerTests(unittest.TestCase):
                 opener.open(f"{base}/api/ui/jobs", timeout=5).read().decode("utf-8")
             )
             self.assertTrue(any(j["job_id"] == job_snap["job_id"] for j in jobs_resp["jobs"]))
+
+            # 验证方案 A 巡检简报归档与 /api/ui/briefing 切换读取（含路径穿越拦截）
+            dash_after = json.loads(
+                opener.open(f"{base}/api/ui/dashboard", timeout=5).read().decode("utf-8")
+            )
+            avail = dash_after["latest_tracker"]["available_briefings"]
+            scheme_a_names = [
+                b["name"] for b in avail if b["name"] != "dynamic_tracker_latest.md"
+            ]
+            self.assertTrue(len(scheme_a_names) >= 1)
+            brief_resp = json.loads(
+                opener.open(
+                    f"{base}/api/ui/briefing?name={urllib.parse.quote(scheme_a_names[0])}",
+                    timeout=5,
+                )
+                .read()
+                .decode("utf-8")
+            )
+            self.assertEqual(brief_resp["name"], scheme_a_names[0])
+            self.assertTrue(
+                "Dynamic Market Tracking" in brief_resp["markdown"]
+                or "动态市场跟踪与假设验证简报" in brief_resp["markdown"]
+            )
+
+            with self.assertRaises(urllib.error.HTTPError) as ctx_bad_brief:
+                opener.open(f"{base}/api/ui/briefing?name=../etc/passwd", timeout=5)
+            self.assertEqual(ctx_bad_brief.exception.code, 400)
         finally:
             srv.shutdown()
             srv.server_close()

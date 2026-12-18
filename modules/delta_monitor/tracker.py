@@ -6,7 +6,7 @@ import json
 import os
 import time
 from collections.abc import Callable
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -25,8 +25,12 @@ from modules.core_store.logging_utils import utc_now_iso
 from modules.core_store.manifest import atomic_write_text
 from modules.market_ingestor import ingest_market_ticker
 from modules.metrics_engine import compute_ticker_metrics
-from modules.qualitative_curator.llm_client import LlmClient
-from modules.qualitative_curator.locale import normalize_output_lang, resolve_output_lang
+from modules.qualitative_curator.llm_client import LlmClient, summarize_llm_responses
+from modules.qualitative_curator.locale import (
+    normalize_output_lang,
+    resolve_output_lang,
+    resolve_timezone,
+)
 from modules.sec_ingestor import ingest_ticker
 
 from .detector import (
@@ -90,6 +94,38 @@ def _merge_usage_dicts(usages: list[dict[str, Any]]) -> dict[str, Any]:
     return merge_llm_usage_dicts(usages)
 
 
+def _build_tracker_archive_path(
+    briefings_dir: Path,
+    *,
+    date_prefix: str,
+    time_suffix: str,
+    norm_tickers: list[str],
+    is_subset_run: bool,
+    challenged_tickers: list[str],
+    material_delta_tickers: list[str],
+) -> Path:
+    """按方案 A 生成带日期与结果摘要的巡检简报归档路径，同日重跑自动追加时分秒防覆盖。"""
+    if is_subset_run:
+        slug = "_".join(norm_tickers[:4]) + (
+            f"_plus{len(norm_tickers) - 4}" if len(norm_tickers) > 4 else ""
+        )
+        base = f"{date_prefix}_dynamic_tracker_subset_{slug}"
+    else:
+        alert_tickers = sorted(set(challenged_tickers) | set(material_delta_tickers))
+        if alert_tickers:
+            slug = "_".join(alert_tickers[:4]) + (
+                f"_plus{len(alert_tickers) - 4}" if len(alert_tickers) > 4 else ""
+            )
+            base = f"{date_prefix}_dynamic_tracker_alert_{slug}"
+        else:
+            base = f"{date_prefix}_dynamic_tracker_{len(norm_tickers)}tickers_stable"
+
+    candidate = briefings_dir / f"{base}.md"
+    if candidate.exists():
+        candidate = briefings_dir / f"{base}_{time_suffix}.md"
+    return candidate
+
+
 def render_tracking_report_markdown(
     *,
     generated_at: str,
@@ -104,6 +140,7 @@ def render_tracking_report_markdown(
     llm_usage: dict[str, Any],
     output_lang: str = "en",
     paused_tickers_skipped: list[str] | None = None,
+    report_date_label: str | None = None,
 ) -> str:
     """Render dynamic market tracking & thesis triage report in Markdown (en/zh)."""
     lang = normalize_output_lang(output_lang)
@@ -113,7 +150,9 @@ def render_tracking_report_markdown(
     material_delta_tickers = [
         r["ticker"] for r in delta_results if r.get("has_material_delta")
     ]
-    any_alert = bool(challenged_tickers or material_delta_tickers)
+    alert_tickers = sorted(set(challenged_tickers) | set(material_delta_tickers))
+    any_alert = bool(alert_tickers)
+    date_lbl = report_date_label or generated_at[:10]
 
     total_noise_filtered = sum(
         int(s.get("filtered_noise_count") or 0) for s in rss_stats_by_ticker.values()
@@ -127,8 +166,12 @@ def render_tracking_report_markdown(
     delta_by_t = {r["ticker"]: r for r in delta_results}
 
     if lang == "zh":
+        if alert_tickers:
+            alert_brief = f"{len(alert_tickers)}家预警(" + ",".join(alert_tickers[:4]) + ("..." if len(alert_tickers) > 4 else "") + ")"
+        else:
+            alert_brief = "平稳"
         lines = [
-            "# 动态市场跟踪与假设验证简报（Dynamic Tracker）",
+            f"# 动态市场跟踪与假设验证简报｜{date_lbl}（{len(tickers)}家 · {alert_brief}）",
             "",
             f"- **巡检时间**：`{generated_at}` | **导航**：[[README|Vault 首页]] · [[05_briefings/delta_monitor_latest|财务异动基线]] · [[03_curated_kb/evidence_links_readable|全局双链总索引]]",
             f"- **总体状态**：{'⚠️ 检出实质异动或假设挑战信号，请重点复核下方高亮条目' if any_alert else '✅ 跟踪池平稳（无实质财务跳变，无新事件冲击既有投资假设）'}",
@@ -242,8 +285,12 @@ def render_tracking_report_markdown(
         return "\n".join(lines)
 
     # --- Default English Institutional Report ---
+    if alert_tickers:
+        en_brief = f"{len(alert_tickers)} alerted: " + ",".join(alert_tickers[:4]) + ("..." if len(alert_tickers) > 4 else "")
+    else:
+        en_brief = "stable"
     lines = [
-        "# Dynamic Market Tracking & Thesis Triage Report",
+        f"# Dynamic Market Tracking & Thesis Triage Report | {date_lbl} ({len(tickers)} tickers · {en_brief})",
         "",
         f"- **Checked At**: `{generated_at}` | **Links**: [[README|Vault Home]] · [[05_briefings/delta_monitor_latest|Delta Baseline]] · [[03_curated_kb/evidence_links_readable|Evidence Graph Index]]",
         f"- **Overall Status**: {'[ALERT] Material fundamental deltas or thesis-challenging events detected; review items below' if any_alert else '[OK] Watchlist stable (no material financial deltas or thesis challenges)'}",
@@ -414,12 +461,37 @@ def run_tracking_cycle(
 
     if tickers:
         norm_tickers = [validate_ticker(t) for t in tickers]
-        is_subset_run = bool(all_active_tickers) and (set(norm_tickers) < set(all_active_tickers))
+        is_subset_run = set(norm_tickers) != set(all_active_tickers)
     else:
         if not all_policy_tickers:
             raise DeltaMonitorError("跟踪池为空：请先入库至少一家公司或显式传入 tickers")
         if not all_active_tickers:
-            raise DeltaMonitorError("所有标的均已暂停巡检或处于 archived/excluded，无活跃巡检标的")
+            if paused_tickers_skipped:
+                run_id = start_pipeline_run(config, "dynamic_tracker", ticker=None)
+                msg = f"skipped_all_paused: paused={len(paused_tickers_skipped)}"
+                finish_pipeline_run(config, run_id, "success", records_written=0, message=msg)
+                logger.info("[tracker:done] %s", msg)
+                return {
+                    "run_id": run_id,
+                    "status": "skipped_all_paused",
+                    "is_subset_run": False,
+                    "tickers": [],
+                    "paused_tickers_skipped": paused_tickers_skipped,
+                    "archived_tickers_skipped": archived_tickers_skipped,
+                    "excluded_tickers_skipped": excluded_tickers_skipped,
+                    "triaged_events_total": 0,
+                    "filtered_noise_total": 0,
+                    "challenged_tickers": [],
+                    "escalated_tickers": [],
+                    "theme_ripples_count": 0,
+                    "refresh_issues_count": 0,
+                    "refresh_issues": [],
+                    "llm_usage": summarize_llm_responses([]),
+                    "briefing_name": None,
+                    "obsidian_tracker_md": None,
+                    "obsidian_tracker_archive_md": None,
+                }
+            raise DeltaMonitorError("所有已登记标的均处于 archived/excluded，无活跃巡检标的")
         norm_tickers = list(all_active_tickers)
         is_subset_run = False
 
@@ -616,6 +688,12 @@ def run_tracking_cycle(
         # --- Phase 5: 汇总落盘与同步 Obsidian ---
         llm_usage = _merge_usage_dicts(usage_chunks)
         generated_at = utc_now_iso()
+        local_tz, _ = resolve_timezone(config=config)
+        now_local = datetime.now(local_tz)
+        date_prefix = as_of_date.strftime("%Y_%m_%d") if as_of_date else now_local.strftime("%Y_%m_%d")
+        date_label = as_of_date.isoformat() if as_of_date else now_local.strftime("%Y-%m-%d")
+        time_suffix = now_local.strftime("%H%M%S")
+
         report_md = render_tracking_report_markdown(
             generated_at=generated_at,
             tickers=norm_tickers,
@@ -629,6 +707,7 @@ def run_tracking_cycle(
             llm_usage=llm_usage,
             output_lang=resolved_lang,
             paused_tickers_skipped=paused_tickers_skipped if not tickers else [],
+            report_date_label=date_label,
         )
 
         # AI 撞针与报告生成全部完成后再正式提交基线
@@ -642,6 +721,9 @@ def run_tracking_cycle(
         challenged_tickers = sorted(
             t for t, tr in event_triage_by_ticker.items() if tr.get("challenges")
         )
+        material_delta_tickers = sorted(
+            r["ticker"] for r in delta_results if r.get("has_material_delta")
+        )
         escalated_tickers = sorted(
             {
                 t
@@ -651,10 +733,33 @@ def run_tracking_cycle(
             }
         )
 
+        briefings_dir = config.data_dir / "05_briefings"
+        if is_subset_run:
+            subset_name = (
+                f"dynamic_tracker_subset_{'_'.join(norm_tickers)}.md"
+                if len(norm_tickers) <= 3
+                else f"dynamic_tracker_subset_{len(norm_tickers)}tickers.md"
+            )
+            obsidian_path = briefings_dir / subset_name
+        else:
+            obsidian_path = briefings_dir / "dynamic_tracker_latest.md"
+        archive_path = _build_tracker_archive_path(
+            briefings_dir,
+            date_prefix=date_prefix,
+            time_suffix=time_suffix,
+            norm_tickers=norm_tickers,
+            is_subset_run=is_subset_run,
+            challenged_tickers=challenged_tickers,
+            material_delta_tickers=material_delta_tickers,
+        )
+
         data_payload = {
             "schema_version": "1.0.0",
             "generated_at": generated_at,
             "output_lang": resolved_lang,
+            "briefing_name": archive_path.name,
+            "obsidian_tracker_md": str(obsidian_path),
+            "obsidian_tracker_archive_md": str(archive_path),
             "is_subset_run": is_subset_run,
             "tickers": norm_tickers,
             "paused_tickers_skipped": paused_tickers_skipped if not tickers else [],
@@ -679,16 +784,8 @@ def run_tracking_cycle(
             encoding="utf-8",
         )
 
-        if is_subset_run:
-            subset_name = (
-                f"dynamic_tracker_subset_{'_'.join(norm_tickers)}.md"
-                if len(norm_tickers) <= 3
-                else f"dynamic_tracker_subset_{len(norm_tickers)}tickers.md"
-            )
-            obsidian_path = config.data_dir / "05_briefings" / subset_name
-        else:
-            obsidian_path = config.data_dir / "05_briefings" / "dynamic_tracker_latest.md"
         _atomic_write_text(obsidian_path, report_md)
+        _atomic_write_text(archive_path, report_md)
 
         total_noise = sum(
             int(s.get("filtered_noise_count") or 0) for s in rss_stats_by_ticker.values()
@@ -725,10 +822,12 @@ def run_tracking_cycle(
             "refresh_issues_count": len(refresh_issues),
             "refresh_issues": refresh_issues,
             "llm_usage": llm_usage,
+            "briefing_name": archive_path.name,
             "run_dir": str(run_dir),
             "tracking_report_md": str(report_md_path),
             "tracking_data_json": str(data_json_path),
             "obsidian_tracker_md": str(obsidian_path),
+            "obsidian_tracker_archive_md": str(archive_path),
         }
     except Exception as exc:
         finish_pipeline_run(

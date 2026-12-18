@@ -590,6 +590,30 @@ class EmailNotifier:
             lines.extend(_format_cost_lines(cost_summary, ledger, lang="en"))
             return self.send_sync(subject, "\n".join(lines))
 
+        if summary.get("status") == "skipped_all_paused":
+            paused = summary.get("paused_tickers_skipped") or []
+            if lang == "zh":
+                subject = f"[Harness ⏸️每日巡检跳过] 全部 {len(paused)} 家标的已暂停巡检"
+                lines = [
+                    "【每日定时巡检跳过通知】",
+                    f"- 巡检时间：{now_str}",
+                    f"- 说明：当前所有活跃分类标的（{len(paused)} 家）均已手动关闭「每日巡检」开关，本次定时任务安全跳过（0 抓取、0 Token 开销）。",
+                    f"- 已暂停标的：{', '.join(paused[:15])}{'...' if len(paused) > 15 else ''}",
+                    "",
+                ]
+                lines.extend(_format_cost_lines(cost_summary, ledger, lang="zh"))
+                return self.send_sync(subject, "\n".join(lines))
+            subject = f"[Harness Daily Tracker: Skipped] All {len(paused)} tickers paused"
+            lines = [
+                "[Daily Tracking Skipped]",
+                f"- Checked At: {now_str}",
+                f"- Note: All {len(paused)} active-tier tickers have daily patrol paused (0 requests, 0 tokens).",
+                f"- Paused Tickers: {', '.join(paused[:15])}{'...' if len(paused) > 15 else ''}",
+                "",
+            ]
+            lines.extend(_format_cost_lines(cost_summary, ledger, lang="en"))
+            return self.send_sync(subject, "\n".join(lines))
+
         tickers = summary.get("tickers") or []
         challenged = summary.get("challenged_tickers") or []
         escalated = summary.get("escalated_tickers") or []
@@ -619,8 +643,9 @@ class EmailNotifier:
             ]
             for iss in (summary.get("refresh_issues") or [])[:6]:
                 lines.append(f"  · [{iss.get('ticker')}/{iss.get('stage')}] {iss.get('reason')}")
-            if summary.get("obsidian_tracker_md"):
-                lines.append(f"- 完整简报：{summary.get('obsidian_tracker_md')}")
+            report_ref = summary.get("obsidian_tracker_archive_md") or summary.get("obsidian_tracker_md")
+            if report_ref:
+                lines.append(f"- 完整简报：{report_ref}")
             lines.append("")
             lines.extend(_format_cost_lines(cost_summary, ledger, lang="zh"))
             return self.send_sync(subject, "\n".join(lines))
@@ -645,8 +670,9 @@ class EmailNotifier:
         ]
         for iss in (summary.get("refresh_issues") or [])[:6]:
             lines.append(f"  · [{iss.get('ticker')}/{iss.get('stage')}] {iss.get('reason')}")
-        if summary.get("obsidian_tracker_md"):
-            lines.append(f"- Full Report: {summary.get('obsidian_tracker_md')}")
+        report_ref = summary.get("obsidian_tracker_archive_md") or summary.get("obsidian_tracker_md")
+        if report_ref:
+            lines.append(f"- Full Report: {report_ref}")
         lines.append("")
         lines.extend(_format_cost_lines(cost_summary, ledger, lang="en"))
         return self.send_sync(subject, "\n".join(lines))

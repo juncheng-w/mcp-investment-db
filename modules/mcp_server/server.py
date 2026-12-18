@@ -28,6 +28,7 @@ from .web_ui import (
     WebUiError,
     build_dashboard_payload,
     handle_dispatch_tracking,
+    handle_get_briefing,
     handle_policy_batch,
     handle_policy_sync,
     handle_policy_update,
@@ -632,6 +633,24 @@ def create_http_server(
                     {"jobs": recent_jobs, "active_job": active_job},
                     allow_cors=False,
                 )
+                return
+
+            if path == "/api/ui/briefing":
+                if not self._require_ui_api_auth(require_csrf=False):
+                    return
+                qs = {k: v[0] for k, v in parse_qs(parsed.query, keep_blank_values=True).items()}
+                try:
+                    self._send_json(
+                        HTTPStatus.OK,
+                        handle_get_briefing(config, qs.get("name")),
+                        allow_cors=False,
+                    )
+                except WebUiError as exc:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"error": "invalid_request", "error_description": str(exc)},
+                        allow_cors=False,
+                    )
                 return
 
             if path in (

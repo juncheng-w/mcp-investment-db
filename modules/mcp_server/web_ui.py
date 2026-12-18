@@ -31,12 +31,62 @@ class WebUiError(ValueError):
     """Web 控制台请求参数或业务校验错误。"""
 
 
+def _list_patrol_briefings(config: McpServerConfig) -> list[dict[str, Any]]:
+    bdir = config.app.data_dir / "05_briefings"
+    if not bdir.is_dir():
+        return []
+    files = [
+        p
+        for p in bdir.glob("*.md")
+        if p.is_file() and ("dynamic_tracker" in p.name or "delta_monitor" in p.name)
+    ]
+    files.sort(key=lambda p: (p.stat().st_mtime, p.name), reverse=True)
+    return [
+        {
+            "name": p.name,
+            "size_bytes": p.stat().st_size,
+        }
+        for p in files
+    ]
+
+
+def handle_get_briefing(config: McpServerConfig, report_name: str | None) -> dict[str, Any]:
+    """按文件名安全读取 05_briefings/ 下的指定巡检简报。"""
+    bdir = (config.app.data_dir / "05_briefings").resolve()
+    raw = str(report_name or "").strip()
+    if not raw or "/" in raw or "\\" in raw or ".." in raw:
+        raise WebUiError("非法的简报文件名")
+    safe_name = Path(raw).name
+    if not safe_name.endswith(".md"):
+        raise WebUiError("仅支持读取 .md 简报文件")
+    target = (bdir / safe_name).resolve()
+    if target.parent != bdir or not target.is_file():
+        raise WebUiError(f"简报文件不存在: {safe_name}")
+    return {
+        "name": safe_name,
+        "size_bytes": target.stat().st_size,
+        "markdown": target.read_text(encoding="utf-8"),
+    }
+
+
 def _read_latest_tracker_snapshot(config: McpServerConfig) -> dict[str, Any]:
-    latest_md_path = config.app.data_dir / "05_briefings" / "dynamic_tracker_latest.md"
+    available = _list_patrol_briefings(config)
+    bdir = config.app.data_dir / "05_briefings"
+    # 优先默认打开带日期方案 A 命名的最新归档简报，其次回落 dynamic_tracker_latest.md
+    preferred = next(
+        (
+            item["name"]
+            for item in available
+            if item["name"] not in ("dynamic_tracker_latest.md", "delta_monitor_latest.md")
+        ),
+        None,
+    )
+    selected_name = preferred or (available[0]["name"] if available else "dynamic_tracker_latest.md")
+    selected_path = bdir / selected_name
     markdown_text = ""
-    if latest_md_path.is_file():
+    if selected_path.is_file():
         try:
-            markdown_text = latest_md_path.read_text(encoding="utf-8")
+            markdown_text = selected_path.read_text(encoding="utf-8")
         except OSError:
             markdown_text = ""
 
@@ -56,6 +106,7 @@ def _read_latest_tracker_snapshot(config: McpServerConfig) -> dict[str, Any]:
                 raw = json.loads(data_path.read_text(encoding="utf-8"))
                 meta = {
                     "run_dir": run_dir.name,
+                    "briefing_name": raw.get("briefing_name"),
                     "generated_at": raw.get("generated_at"),
                     "tickers_count": len(raw.get("tickers") or []),
                     "challenged_tickers": raw.get("challenged_tickers") or [],
@@ -77,7 +128,9 @@ def _read_latest_tracker_snapshot(config: McpServerConfig) -> dict[str, Any]:
 
     return {
         "exists": bool(markdown_text or meta),
-        "path": str(latest_md_path),
+        "path": str(selected_path),
+        "selected_name": selected_name,
+        "available_briefings": available,
         "meta": meta,
         "markdown": markdown_text,
     }
@@ -645,7 +698,7 @@ def render_ui_app_page(*, csrf_secret: str, auth_required: bool) -> str:
 
   <div class="tabs">
     <button class="tab active" data-tab="policy" onclick="switchTab('policy')">标的分类与巡检开关</button>
-    <button class="tab" data-tab="briefing" onclick="switchTab('briefing')">最新巡检简报</button>
+    <button class="tab" data-tab="briefing" onclick="switchTab('briefing')">巡检简报</button>
     <button class="tab" data-tab="ops" onclick="switchTab('ops')">任务队列 &amp; API 开销</button>
   </div>
 
@@ -715,10 +768,13 @@ def render_ui_app_page(*, csrf_secret: str, auth_required: bool) -> str:
     <div class="panel-box">
       <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
         <div>
-          <strong style="font-size:15px;">最近一次动态巡检简报</strong>
+          <strong style="font-size:15px;">巡检简报归档浏览</strong>
           <div style="font-size:12px; color:var(--muted)" id="briefing-meta"></div>
         </div>
-        <button class="btn btn-sm" onclick="loadDashboard()">刷新简报</button>
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <select class="tier-sel" id="briefing-select" onchange="selectBriefing(this.value)"></select>
+          <button class="btn btn-sm" onclick="loadDashboard()">刷新简报</button>
+        </div>
       </div>
       <pre class="md-pre" id="briefing-md">暂无简报记录</pre>
     </div>
@@ -998,8 +1054,18 @@ function renderBriefingAndOps() {{
   const d = state.dashboard;
   const lt = d.latest_tracker || {{}};
   const meta = lt.meta || {{}};
+  const avail = lt.available_briefings || [];
+  const selEl = document.getElementById('briefing-select');
+  if (avail.length) {{
+    const currSel = selEl.value && avail.some(x => x.name === selEl.value) ? selEl.value : lt.selected_name;
+    selEl.innerHTML = avail.map(b =>
+      `<option value="${{escapeHtml(b.name)}}" ${{b.name===currSel?'selected':''}}>${{escapeHtml(b.name)}} (${{(b.size_bytes/1024).toFixed(1)}} KB)</option>`
+    ).join('');
+  }} else {{
+    selEl.innerHTML = '<option value="">暂无简报文件</option>';
+  }}
   document.getElementById('briefing-meta').textContent = lt.exists
-    ? `生成时间：${{meta.generated_at || '—'}} · 巡检标的：${{meta.tickers_count ?? '—'}} 家 · 挑战假设：${{(meta.challenged_tickers || []).join(', ') || '无'}} · 升级高阶：${{(meta.escalated_tickers || []).join(', ') || '无'}}`
+    ? `当前显示：${{lt.selected_name || '—'}} · 最近巡检：${{meta.generated_at || '—'}} · 标的：${{meta.tickers_count ?? '—'}} 家 · 挑战：${{(meta.challenged_tickers || []).join(', ') || '无'}} · 升级：${{(meta.escalated_tickers || []).join(', ') || '无'}}`
     : '尚未生成简报';
   document.getElementById('briefing-md').textContent = lt.markdown || '暂无最新简报内容。';
 
@@ -1074,6 +1140,20 @@ async function pollActiveJob() {{
     }}
   }} catch (e) {{
     // 轮询偶发网络抖动不弹窗打扰
+  }}
+}}
+
+async function selectBriefing(name) {{
+  if (!name) return;
+  try {{
+    const res = await apiFetch('/api/ui/briefing?name=' + encodeURIComponent(name));
+    document.getElementById('briefing-md').textContent = res.markdown || '';
+    if (state.dashboard?.latest_tracker) {{
+      state.dashboard.latest_tracker.selected_name = res.name;
+      state.dashboard.latest_tracker.markdown = res.markdown;
+    }}
+  }} catch (e) {{
+    showToast('读取简报失败: ' + e.message, 'err');
   }}
 }}
 
