@@ -24,7 +24,7 @@
 
 | 编号 | 日期 | 状态 | 标题 / 一句话核心结论 | 详文 |
 | :--- | :--- | :--- | :--- | :--- |
-| *(待立项)* | — | — | 2.0 首个特性 RFC 批准并验收后，从 `ADR-025` 起逐条独立建档登记 | `docs/adr/` |
+| `ADR-025` | 2026-12-19 | Accepted | 临时解锁 `core_store` 落地 Gemini Free Tier 双 Key 隐私隔离、有序降级链、Helium 升级与原生 Decisions API 概率门控（已重锁） | [ADR-025](docs/adr/ADR-025-llm-routing-free-tier-and-decisions.md) |
 
 ---
 

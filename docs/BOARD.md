@@ -12,6 +12,7 @@
   - [RFC-001-logic-version-control.md](rfcs/RFC-001-logic-version-control.md)（`Draft` — Git-like 逻辑版本管理与 Point-in-Time 数据积累底座）
   - [RFC-002-virtual-clock-and-uncertainty.md](rfcs/RFC-002-virtual-clock-and-uncertainty.md)（`Draft` — 虚拟时钟过去/未来仿真与逻辑未来不确定性生命周期）
   - [RFC-003-modular-frontend-and-horizon-viz.md](rfcs/RFC-003-modular-frontend-and-horizon-viz.md)（`Draft` — 模块化前端重构与「双态时空逻辑图」只读可视化 MVP，回测仅留 5.0+ 钩子）
+  - [RFC-004-llm-routing-free-tier-and-decisions.md](rfcs/RFC-004-llm-routing-free-tier-and-decisions.md)（`Completed` — 已落地 Gemini Free Tier 双 Key 隐私隔离、Helium 升级、429 降级链与 Decisions API 概率门控，归档 `ADR-025`）
 - **Active Branch**：`main`（业务施工 Agent 收到 Owner 冻结指令后，按对应 RFC 开 `feat/rfc-00x-...` 独立分支）
 - **Last Verified Baseline**：`v1.0.2`（commit `b90d311`）
 
@@ -26,6 +27,8 @@
 | `RFC-001-Design` | 完成 Git-like 逻辑版本管理宽设计（含 `ClockProtocol` & `filing_date` 接缝） | `DONE` | `docs/rfcs/RFC-001-logic-version-control.md` | 只设计不写代码；终局 6 表与 SSOT 一次对齐 | *(待提交)* |
 | `RFC-002-Design` | 完成虚拟时钟（回拨/前拨/沙箱）与未来不确定性（`logic_claims`）宽设计并与 `RFC-001` 联动 | `DONE` | `docs/rfcs/RFC-002-virtual-clock-and-uncertainty.md`, `docs/rfcs/RFC-001-logic-version-control.md` | 只设计不写代码；严守 L0/L1 隔离与 `LIVE/VIRTUAL` 物理隔离 | *(待提交)* |
 | `RFC-003-Design` | 完成模块化前端拆解与「双态时空逻辑图」可视化 MVP 宽设计（仅留 5.0+ 回测钩子） | `DONE` | `docs/rfcs/RFC-003-modular-frontend-and-horizon-viz.md` | 只设计不写代码；严禁提前建设 5.0+ 回测引擎 | *(待提交)* |
+| `RFC-004-Design` | 完成轻量 LLM 路由降本宽设计（Free Tier 双 Key 隐私隔离 + Helium + Decisions 概率门控） | `DONE` | `docs/rfcs/RFC-004-llm-routing-free-tier-and-decisions.md` | 只设计不写代码；代码级硬阻断 L2 `briefing` 流入免费层；严守 800 行防膨胀线 | `8022bb9` |
+| `RFC-004-S1..S4` | 落地 `google_free` 隔离与降级链、Helium/Free 记账、Decisions 门控，实盘清空 132 条积压事件并重锁 `core_store` | `DONE` | `core_store/config.py`, `qualitative_curator/`, `briefing_engine/briefing.py`, `delta_monitor/`, `docs/`, `.env.example` | 严禁 L2 走 `google_free`；严禁 `llm_client.py` 超 800 行；144/144 单测 + 独立红队审查 + 132/132 积压实盘清空（总花费 ¥0.011） | `8022bb9` |
 | `RFC-001-S1..S5` | 交由后续施工 Agent 按 Slice 1→5 落地 `modules/logic_vcs/`（待 Owner 冻结） | `TODO` | 见 `RFC-001` 各 Slice 清单 | 严禁裸调 `datetime.now()`；财报 PoT 严禁按 `period_end_date` 过滤；落齐 `display_title` 与时间轴 JSON 投影接缝 | — |
 | `RFC-002-S1..S5` | 交由后续施工 Agent 按 Slice 1→5 落地 `modules/virtual_clock/` 与 `logic_claims`（待 Owner 冻结） | `TODO` | 见 `RFC-002` 各 Slice 清单 | `VIRTUAL` 模式必须封死实时公网与生产 `data/` 写入；落齐 `short_label`/`horizon_precision`/`milestones_json`/`build_bitemporal_horizon_view`（纯 JSON 零 HTML） | — |
 | `RFC-003-S1..S4` | 交由后续施工 Agent 按 Slice 1→4 落地 `modules/web_console/` 与原生 SVG 时空图 MVP（待前两项完成） | `TODO` | 见 `RFC-003` 各 Slice 清单 | 严禁把 JS/CSS 塞回 `web_ui.py`；严禁直连 SQL/正则刮 MD；严禁提前造 5.0+ 回测功能；收尾清债 `TD-004` | — |
@@ -37,6 +40,7 @@
 ## 3. Session Handoff Notes（新对话秒级接力备忘）
 
 - **刚刚完成了什么**：
+  - 已完成并验收归档 [RFC-004](rfcs/RFC-004-llm-routing-free-tier-and-decisions.md)（[ADR-025](adr/ADR-025-llm-routing-free-tier-and-decisions.md)）：`google_free` 双项目隐私隔离与有序降级链、`failover.py` 429/503 进程内冷却、`gemini-helium` 升级与零费率账本、零依赖原生 Decisions API 客户端（`decisions_client.py`）及 `delta_monitor` 概率门控（`decision_gate.py`）；全量 144/144 离线单测 + 独立只读红队审查通过，线上 `.env` 已切换推荐路由并分批清空 8 家标的 132 条积压待审事件（Decisions 快筛 86/132 条，实盘触发并验证 429 秒切付费兜底，总花费 ¥0.011），`core_store` 已重锁并重启 `harness-mcp`。
   - 已搭建 2.0 治理骨架（`DECISIONS.md` 瘦身 + `V1_ARCHIVE.md` 归档、`ROADMAP.md`、`docs/BOARD.md`、`docs/rfcs/TEMPLATE.md`、`ARCHITECTURE.md` Impact Map、`AGENTS.md` 2.0 SOP、`scripts/verify.py` 自动化门禁）。
   - 已完成两份深度联动、可直接交给施工 Agent 的 2.0 宽设计草案：
     - [RFC-001-logic-version-control.md](rfcs/RFC-001-logic-version-control.md)：终局 6 表不可变逻辑版本库 + Point-in-Time 客观锚点 + 上游因果引用 + 回测宽表导出，已预留 `ClockProtocol`、`recorded_at` 双时间戳与 `filing_date <= effective_date` 红线；

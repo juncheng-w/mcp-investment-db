@@ -1,6 +1,6 @@
 # RFC-004：分层 LLM 路由降本（Gemini Free Tier 双 Key 隔离、Helium 升级与 Decisions 概率门控）
 
-- **状态**：`In Progress`
+- **状态**：`Completed`（已于 2026-12-19 验收归档至 [ADR-025](../adr/ADR-025-llm-routing-free-tier-and-decisions.md)，`modules/core_store/` 已恢复 `locked`）
 - **提出日期**：2026-12-19
 - **所属里程碑**：横切基础设施与成本优化（独立轻量 RFC，不阻塞 `RFC-001~003`，并为 `RFC-002` `logic_claims` 预留通用 `DecisionsClient` 扩展接缝）
 - **是否涉及 `locked` 锁区或 `contracts/`**：`是` — 仅触碰 `modules/core_store/config.py`（新增 `google_free` 提供商、有序降级链与 `privacy_scope` 隐私隔离解析；**零触碰** `contracts/`、`core_store/storage.py`、`sec_ingestor/`、`market_ingestor/`、`metrics_engine/`）
