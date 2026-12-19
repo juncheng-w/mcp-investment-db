@@ -1,19 +1,19 @@
-# AI Agent 协作与运维工作流手册（AGENT.md）
+# AI Agent 协作与运维工作流手册（AGENTS.md）
 
-> **适用对象**：在云服务器（如 `/opt/harness`）或本地工作区接手本项目的任何新对话 AI Agent（如 Antigravity / 其他编程 Agent）。  
-> **生效顺序**：动手前**必须先读本文件**，并严格遵守最高工程宪法 [STANDARDS.md](STANDARDS.md)、系统架构 [ARCHITECTURE.md](ARCHITECTURE.md)、架构决策账本 [DECISIONS.md](DECISIONS.md) 与业务规格 [SPEC.md](SPEC.md)。本文件是操作指南，如与 `STANDARDS.md` 冲突，以 `STANDARDS.md` 为准。
+> **适用对象**：在云服务器（`/opt/harness`）或本地工作区接手本项目的任何新对话 AI Agent（如 Antigravity / 其他编程 Agent）。  
+> **生效顺序**：动手前**必须先读本文件**，并严格遵守最高工程宪法 [STANDARDS.md](STANDARDS.md)、系统架构与影响面地图 [ARCHITECTURE.md](ARCHITECTURE.md)、决策索引 [DECISIONS.md](DECISIONS.md)、业务规格 [SPEC.md](SPEC.md)、演进路线 [ROADMAP.md](ROADMAP.md) 与动态看板 [docs/BOARD.md](docs/BOARD.md)。如本文件与 `STANDARDS.md` 冲突，以 `STANDARDS.md` 为准。
 
 ---
 
 ## 1. 系统定位与四层隔离架构（先建立全局心智）
 
 本项目是一个**美股价值投资研究数据库 + 远程 MCP 网关**：
-- **人类（Owner）**：研究主管 / 最终决策人，负责判断行业、周期与持有期限，审批锁区变更，**系统严禁给出买卖建议或目标价**。
+- **人类（Owner）**：研究主管 / 最终决策人，负责判断行业、周期与持有期限，审批 RFC 与锁区变更，**系统严禁给出买卖建议或目标价**。
 - **四层隔离（遵循 `ADR-011`）**：
-  - `L0` 确定性内核（`core_store` / `sec_ingestor` / `market_ingestor` / `metrics_engine`）：纯 Python 标准库做采集、算账、门禁与 Diff，**严禁调用 LLM**。
-  - `L1` 库内盲审 AI（`qualitative_curator` / `delta_monitor`）：只读 `01_raw_vault` 与 `02_metrics_db`，**严禁读取 `04_owner_notes/`**（防确认偏误）。
-  - `L2` 驾驶舱与网关（`04_owner_notes/`、`evidence_links.json`、`mcp_server`）：Owner 笔记强制走 `propose -> Owner 确认 -> commit` 两段式提交与 `_history/` 快照回滚。
-  - `L3` 外部战略 AI（如消费级 Gemini 网页版通过 HTTPS `/mcp` 接入）：面向 Owner 汇报、辩论并派发数据库任务。
+  - `L0` 确定性内核（`core_store` / `sec_ingestor` / `market_ingestor` / `metrics_engine`）：纯确定性代码做采集、算账、门禁与 Diff，**严禁调用 LLM**。
+  - `L1` 库内盲审 AI（`qualitative_curator` / `delta_monitor`）：只读 `01_raw_vault`、`02_metrics_db` 与 `03_curated_kb`，**严禁读取 `04_owner_notes/`**（防确认偏误）。
+  - `L2` 驾驶舱与网关（`04_owner_notes/`、`evidence_links.json`、`briefing_engine`、`mcp_server`）：Owner 笔记强制走 `propose → Owner 确认 → commit` 两段式提交与 `_history/` 快照回滚。
+  - `L3` 外部战略 AI（如消费级 Gemini 网页端通过 HTTPS `/mcp` 接入）：面向 Owner 汇报、辩论并派发数据库任务。
 
 ---
 
@@ -23,18 +23,18 @@
 
 | 模块路径 | 当前状态 | 修改权限 |
 | :--- | :--- | :--- |
-| `modules/core_store/`、`contracts/` | **`locked`** | **禁改**；仅在 Owner 书面解锁且批准契约变更后可动 |
+| `modules/core_store/`、`contracts/` | **`locked`** | **禁改**；仅在对应 RFC 经 Owner 书面批准解锁后可动 |
 | `modules/sec_ingestor/` | **`locked`** | **禁改**；需先提 RFC 经 Owner 明确“解锁”后再改 |
 | `modules/market_ingestor/` | **`locked`** | **禁改**；需先提 RFC 经 Owner 明确“解锁”后再改 |
 | `modules/metrics_engine/` | **`locked`** | **禁改**；需先提 RFC 经 Owner 明确“解锁”后再改 |
-| `modules/qualitative_curator/` | `verified` | 最小化修复，改后必须跑全量测试 |
-| `modules/briefing_engine/` | `verified` | 最小化修复，改后必须跑全量测试 |
-| `modules/delta_monitor/` | `verified` | 最小化修复，改后必须跑全量测试 |
-| `modules/mcp_server/` | `verified` | 最小化修复，改后必须跑全量测试并重启服务 |
+| `modules/qualitative_curator/` | `verified` | 最小化修复或按已批 RFC 切片演进，改后必过 `scripts/verify.py` |
+| `modules/briefing_engine/` | `verified` | 最小化修复或按已批 RFC 切片演进，改后必过 `scripts/verify.py` |
+| `modules/delta_monitor/` | `verified` | 最小化修复或按已批 RFC 切片演进，改后必过 `scripts/verify.py` |
+| `modules/mcp_server/` | `verified` | 最小化修复或按已批 RFC 切片演进，改后必过 `scripts/verify.py` 并重启服务 |
 
 ### 2.2 六条硬红线
-1. **依赖受控管理（V1 基线为纯标准库；2.0 按需审批引入）**：V1（1.0 MVP）既有的 8 个模块基于 Python 标准库实现；进入 2.0 后（见 `DECISIONS.md` `ADR-024`），不再受“强行保持轻量”约束，但新增任何第三方依赖或重型组件仍须经 Owner 明确批准，并在依赖清单中锁定版本。
-2. **数据真实性红线**：严禁静默 `except: pass`、严禁编造数字、严禁给缺失字段瞎填 `0`（唯一例外：`metrics_engine` 已严格约束“同期 `Assets/Liabilities + Equity + Cash` 锚点齐全且金融负债标签全为空”才判 `total_debt = 0.0`）。
+1. **依赖受控管理（`ADR-024`）**：V1 既有 8 模块基于 Python 标准库实现；进入 2.0 后不再受“强行保持轻量”约束，但新增任何第三方依赖或重型组件仍须在 RFC 中说明理由与替代方案、经 Owner 明确批准，并在依赖清单锁定版本。
+2. **数据真实性红线**：严禁静默 `except: pass`、严禁编造数字、严禁给缺失字段瞎填 `0`（唯一例外：`metrics_engine` 已严格约束“同期锚点齐全且金融负债标签全为空”才判 `total_debt = 0.0`）。
 3. **保留中国内地云端 Yahoo 429 兜底**：`market_ingestor` 内置了 `urllib` 遇 429 时自动回退系统 `curl --http2` 的机制，**严禁删改或退回纯 `urllib`**。
 4. **绝不泄露密钥与隐私**：严禁把 `.env` 里的 API Key、OAuth 密钥、PIN 码或公网域名打印到对话、日志、代码或 Git 提交中。
 5. **严禁干扰同机其他常驻与系统服务**：详见第 3 节（若工作区存在被 `.gitignore` 忽略的 `AGENTS.local.md`，动手前必须一并阅读）。
@@ -44,7 +44,7 @@
 
 ## 3. 云服务器运行环境与资源约束（部署主机必读）
 
-- **低内存共享主机适配**：当前生产主机规格与共存服务边界以 `AGENTS.local.md` 为准（现役为低内存共享 Linux VPS，Python 3.13+），任何 2.0 组件上线至该主机前必须评估内存占用与进程边界。
+- **低内存共享主机适配**：当前生产主机规格与共存服务边界以 `AGENTS.local.md` 为准（现役为低内存共享 Linux VPS，Python 3.13+），任何 2.0 组件上线至该主机前必须在 RFC 中评估内存占用与进程边界。
 - **端口与服务纪律**：
   - 若工作区存在本地私有文件 `AGENTS.local.md`（已加入 `.gitignore`），运维前**必须先阅读其中声明的本机避让端口与共存服务约束**。
   - **本服务默认监听端口**：`127.0.0.1:28080`（由 `systemd` 服务 `harness-mcp.service` 托管，默认设置 `MemoryMax=512M`、`OOMScoreAdjust=300`、`Nice=10`，对外仅经由反向代理或 `cloudflared` 暴露 HTTPS）。
@@ -54,95 +54,111 @@
 
 ---
 
-## 4. 标准作业工作流（SOP — 每次任务按序执行）
+## 4. 2.0 标准作业工作流（SOP：宽设计 → 窄施工 → 异脑审查 → 机器门禁 → 看板交接）
 
-### Step 0：接手体检（只读，不改任何文件）
-每次新对话接到排障、修复或迭代需求，先用只读命令摸清现状：
+### Step 0：新对话接手体检（只读，不改任何文件）
+每次新对话接手需求，**第一步先读状态与活看板**，严禁靠猜或要求 Owner 从头复述背景：
+1. 必读文档：[docs/BOARD.md](docs/BOARD.md)（当前聚焦、切片进度、交接备忘、已知债）、[ROADMAP.md](ROADMAP.md)、[DECISIONS.md](DECISIONS.md) 索引表，以及当前活跃 RFC（若有）。
+2. 如涉及线上排障、部署或数据改动，执行只读体检：
 ```bash
 cd /opt/harness
+git status -sb
 systemctl status harness-mcp --no-pager -l
 curl -s http://127.0.0.1:28080/health
 tail -n 60 /opt/harness/data/_mcp_state/jobs.json 2>/dev/null || true
-journalctl -u harness-mcp -n 40 --no-pager
 ```
-同时对照 [ARCHITECTURE.md](ARCHITECTURE.md) 与 [DECISIONS.md](DECISIONS.md) 末尾的最新 `ADR` 条目，确认是否已有历史设计约束。
 
-### Step 1：只读定位 + 变更前对齐（Pre-flight / RFC）
-1. 用只读方式复现问题（查 SQLite、查 `manifest.json`、查 SEC XBRL 原始字段或跑只读单行 Python 诊断），**拿到一手实证后再下结论，严禁靠猜**。
-2. **触发解锁门禁**：如果改动涉及任何 **`locked` 模块**（`core_store` / `sec_ingestor` / `market_ingestor` / `metrics_engine`）或 `contracts/`：
-   - **必须先暂停**，向 Owner 输出简短 RFC（根因实证 + 计划改动文件清单 + 对既有数据的零破坏说明）；
-   - **等 Owner 明确回复“解锁改吧 / 同意”后才能动代码**。
-3. 如仅涉及 `verified` 模块（如 `mcp_server`、`briefing_engine`、`qualitative_curator`、`delta_monitor`），先简明说明计划改动的文件与边界，小修可直接实施，架构级变动仍须先问 Owner。
+### Step 1：任务分流与 Pre-flight 对齐
+先判断本次任务属于哪条路径：
+- **路径 A — 轻维修（单模块小 Bug / 运维微调）**：
+  - 条件：仅触碰单个 `verified` 模块、不改跨模块契约、不碰 `locked` 锁区、不新增数据实体。
+  - 做法：用只读方式拿一手实证定位根因 → 简明告知 Owner 根因与计划改动文件 → 直接最小化修复。
+- **路径 B — 2.0 特性 / 跨模块演进 / 任何触碰 `locked` 或 `contracts/` 的改动**：
+  - **强制宽设计（只设计，不写业务代码）**：复制 [docs/rfcs/TEMPLATE.md](docs/rfcs/TEMPLATE.md) 新建 `docs/rfcs/RFC-00X-<slug>.md`。
+  - 必须锁定 4 项硬内容：**① 终局数据模型与不变量**（严禁 Slice 1 凑合临时字段）；**② 扩展接缝与单一事实源（SSOT）**；**③ 对照 [ARCHITECTURE.md](ARCHITECTURE.md) 第 4 节逐行勾选的变更影响面（Impact Matrix）**；**④ 垂直切片计划（末尾固定挂《收口、删旧与清债》切片）**。
+  - **冻结门禁**：必须暂停等待 Owner 明确拍板（“同意冻结 / 解锁开工”）并更新 `docs/BOARD.md` 后，才允许进入 Step 2 写代码。
 
-### Step 2：备份后悔药 + 最小化改动 + 补单元测试
-1. **改动前保底**：
-   - 若服务器已安装 `git` 且 `/opt/harness` 为 Git 仓库：先确认 `git status` 干净；
-   - 若未装 `git`：动手前把将要修改的文件备份至 `/opt/harness/.backups/<YYYYMMDD_HHMMSS>/`（严禁覆盖原始 `data/01_raw_vault/`）。
-2. **编写代码**：遵循清晰、可维护、关键业务规则写“为什么”注释的原则，不顺手重构无关文件。
-3. **补齐测试**：每修一个 Bug 或新增一条边界规则，必须在对应 `modules/<module>/tests/` 新增可离线运行的单元测试（覆盖正常路径 + 异常/防回归边界）。
+### Step 2：分支隔离 + 窄施工 + 四条反偷懒纪律
+1. **分支与后悔药**：
+   - 2.0 特性一律在独立分支（如 `feat/rfc-001-<slug>`）开发，每次只领 **1 个 Slice**，验收通过再合并 `main`，保护线上 `v1.0.x` 稳定运行。
+   - 改动前确保 `git status` 干净；涉及 SQLite 迁移前必须先冷备 `data/02_metrics_db/metrics.sqlite` 至 `.backups/<YYYYMMDD_HHMMSS>/`。
+2. **四条反偷懒纪律（写代码时严守）**：
+   - **禁止降级数据结构**：必须按已批准 RFC 的终局 Schema 与扩展接缝实现，严禁为了图省事把配置写死或硬编码 `if/else`。
+   - **禁止漏改消费者**：凡改到 `ARCHITECTURE.md` Impact Map 中的核心实体，必须按勾选清单同步处理全部消费者。
+   - **禁止继续膨胀上帝文件**：严禁把新业务域逻辑继续堆进已超 `800` 行的历史大文件（如 `tools.py`、`briefing.py`、`owner_notes.py`、`web_ui.py`）；新能力必须落入独立新模块或拆分后的子模块。
+   - **禁止遗留未登记的双轨僵尸代码**：新逻辑替代旧路径时，按 RFC 明确节点删除旧代码；确需暂缓清理的债必须登记进 [docs/BOARD.md](docs/BOARD.md) 的《已知技术债台账》。
+3. **补齐离线单测**：每个 Slice 或 Bug 修复必须在对应 `tests/` 覆盖正常路径 + 至少 2 个异常/边界场景。
 
-### Step 3：强制验收门禁（全部通过才算改完）
-在 `/opt/harness` 执行全量 8 模块回归测试，**必须 100% 通过**：
+### Step 3：一键机器门禁 + 异脑红队审查（双重防线）
+1. **强制机器门禁**（通不过一律不准宣称完成）：
 ```bash
 cd /opt/harness
-for m in core_store sec_ingestor market_ingestor metrics_engine qualitative_curator briefing_engine delta_monitor mcp_server; do
-  echo "=== Testing $m ==="
-  python3 -m unittest discover -s "modules/$m/tests" || exit 1
-done
+python3 scripts/verify.py
+# 若本次经 Owner 批准触碰了 locked 锁区，必须显式携带已批准的 RFC 编号：
+# python3 scripts/verify.py --allow-locked-rfc RFC-001
 ```
-再做**真实数据验真**：
-- 对本次问题涉及的股票实跑受影响流水线（如 `sec_ingestor fetch` / `metrics_engine compute`），核对输出数字与边界表现；
-- 对黄金样本 `V`、`MU`、`ORCL` 做零回归抽检（如确认 `V` 保持 10 年历史分位、`ORCL` 保持毛利与 TTM 指标一致）。
+   门禁自动校验：**L0/L1 AST 隔离红线 + 契约 SSOT 对账 + 锁区越界拦截 + 大文件膨胀检测 + 治理文档完整度 + 全量模块单元测试**。
+2. **异脑独立红队审查（RFC 切片必做）**：
+   - 严禁“写代码的同一上下文自夸过关”。每完成一个 RFC Slice，必须派发一个**干净上下文的只读审查子 Agent（`research`）**拿着 `RFC + ARCHITECTURE.md Impact Map + git diff` 逐项挑刺：
+     - 有没有违背 RFC 终局设计或偷懒硬编码？
+     - Impact Map 里的消费者有没有漏改？
+     - 有没有破坏 `ADR-011` 隔离、引入静默 fallback 或留下半吊子旧代码？
+     - 单测是否真正覆盖边界而非敷衍 Mock？
+   - 审查发现的实质问题修复并重跑 `scripts/verify.py` 通过后，方可进入交付。
+3. **真实数据验真**：如涉及采集、算账、定性或简报流水线，对受影响标的实跑并对黄金样本 `V`、`MU`、`ORCL` 做零回归抽检。
 
 ### Step 4：服务生效与数据重刷（云端必做，防“改了代码没生效”）
-1. 重启 MCP 服务并确认存活：
-   ```bash
-   systemctl restart harness-mcp
-   systemctl is-active harness-mcp
-   curl -s http://127.0.0.1:28080/health
-   ```
-2. 若改动了采集或算账逻辑，**必须对受影响标的重新落库**，否则外部 AI 查到的仍是旧 SQLite 记录：
-   ```bash
-   # 如涉及新表单/底稿采集（如 20-F / 6-K）
-   python3 -m modules.sec_ingestor fetch <TICKERS...>
-   # 如涉及财务指标/估值逻辑修复
-   python3 -m modules.metrics_engine compute <TICKERS...>
-   ```
+1. 合并至 `main` 后重启 MCP 服务并确认存活：
+```bash
+systemctl restart harness-mcp
+systemctl is-active harness-mcp
+curl -s http://127.0.0.1:28080/health
+```
+2. 若改动了采集或算账逻辑，**必须对受影响标的重新落库**：
+```bash
+python3 -m modules.sec_ingestor fetch <TICKERS...>
+python3 -m modules.metrics_engine compute <TICKERS...>
+```
 
-### Step 5：治理归档与重新锁定
-1. 若本次临时解锁了 `locked` 模块：
-   - 在 [DECISIONS.md](DECISIONS.md) 追加一条新的 `ADR-0XX` 记录改动原因、规则与验证结果；
-   - 如有职责描述变化，同步更新 [ARCHITECTURE.md](ARCHITECTURE.md)，并确认 `locked` 状态保持锁定。
-2. 如存在 Git 仓库，做一次干净、职责单一的 commit（严禁 `git add data/` 或 `.env`）。
+### Step 5：看板交接、清债与治理归档
+1. **必更看板**：每次交付结束必须更新 [docs/BOARD.md](docs/BOARD.md)（当前切片状态、commit 号、新对话接力备忘、新增或已清理的技术债）。
+2. **决策与架构同步**：
+   - 若临时解锁过 `locked` 模块或落地了关键架构决策：在 `docs/adr/ADR-0XX-<slug>.md` 独立建档，并在根目录 [DECISIONS.md](DECISIONS.md) 索引表追加一行；
+   - 若新增了跨模块实体或消费者，同步更新 [ARCHITECTURE.md](ARCHITECTURE.md) 第 4 节《核心实体影响面映射表》，并确认 `locked` 状态恢复锁定。
+3. **干净提交**：一个 Slice / 小任务 = 一次职责单一的 commit（严禁 `git add data/` 或 `.env`）；每个 Epic 完结打里程碑 Tag（如 `v2.1.0`）。
 
 ### Step 6：面向非技术 Owner 的交付汇报
 用简洁中文汇报（少堆技术黑话），必须包含：
-1. **改了什么 & 为什么**（业务语言 2–4 句）；
-2. **改动文件清单**（确认零新增外部依赖、锁区已恢复）；
-3. **实测验收数字**（8 模块测试通过数 + 真实标的修复前后对比）；
-4. **服务状态与外部 AI 下一步验证口令**（如“已重启 `harness-mcp` 并重算完毕，现在可以让 Gemini 网页端重新拉 `get_decision_dossier` 核对 X/Y/Z”）。
+1. **完成了什么 & 对应 RFC/Slice 进度**（业务语言 2–4 句）；
+2. **改动文件清单**（确认是否涉及依赖/锁区，锁区是否已重锁）；
+3. **机器门禁与异脑审查结果**（`scripts/verify.py` 通过数、独立 Reviewer 挑出并已修的问题、真实标的验真对比）；
+4. **已知债与下一步建议**（同步写入 `docs/BOARD.md` 的下个切片入口，以及如重启服务后的外部 AI 验证口令）。
 
 ---
 
 ## 5. 高频运维命令速查表（Linux `/opt/harness`）
 
 ```bash
-# 1. 查看 MCP 服务状态与实时日志（Ctrl+C 退出日志）
+# 1. 一键运行 2.0 自动化工程门禁（隔离/契约/锁区/膨胀/全量单测）
+python3 /opt/harness/scripts/verify.py
+python3 /opt/harness/scripts/verify.py --fast   # 仅秒级静态门禁（不含单测）
+
+# 2. 查看 MCP 服务状态与实时日志（Ctrl+C 退出日志）
 systemctl status harness-mcp --no-pager
 journalctl -u harness-mcp -f
 
-# 2. 查看异步采集/分析任务队列记录
+# 3. 查看异步采集/分析任务队列记录
 cat /opt/harness/data/_mcp_state/jobs.json
 
-# 3. 手动采集 SEC 底稿 / 10 年行情 / 重算硬指标
+# 4. 手动采集 SEC 底稿 / 10 年行情 / 重算硬指标
 python3 -m modules.sec_ingestor fetch <TICKER1> <TICKER2>
 python3 -m modules.market_ingestor fetch <TICKER1> <TICKER2>
 python3 -m modules.metrics_engine compute <TICKER1> <TICKER2>
 
-# 4. 手动触发 L1 盲审定性抽取 / 增量监控
+# 5. 手动触发 L1 盲审定性抽取 / 增量监控
 python3 -m modules.qualitative_curator curate <TICKER>
 python3 -m modules.delta_monitor check <TICKER1> <TICKER2>
 
-# 5. 快速核对当前库内所有标的状态与最近更新时间（零外部命令依赖）
+# 6. 快速核对当前库内所有标的状态与最近更新时间（零外部命令依赖）
 python3 -c "import sqlite3; c=sqlite3.connect('/opt/harness/data/02_metrics_db/metrics.sqlite'); print('\n'.join(map(str, c.execute('SELECT ticker, archetype, updated_at FROM companies ORDER BY ticker'))))"
 ```

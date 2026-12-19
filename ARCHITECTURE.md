@@ -1,79 +1,98 @@
-# 系统架构与模块规划（ARCHITECTURE.md）
+# 系统架构、模块状态与影响面地图（ARCHITECTURE.md）
 
-> **文档定位**：定义本系统的模块划分、数据流向、契约映射、模块边界与当前开发状态。  
-> **遵守规则**：所有模块必须遵循 [STANDARDS.md](STANDARDS.md)、[SPEC.md](SPEC.md) 与 [DECISIONS.md](DECISIONS.md)。任何跨模块接口必须严格对齐 `contracts/` 下的契约文件。
+> **文档定位**：描述系统**当前运行态**的模块边界、数据流向、契约映射与《核心实体影响面映射表（Impact Map）》。  
+> **遵守规则**：所有模块必须遵循 [STANDARDS.md](STANDARDS.md)、[SPEC.md](SPEC.md)、[DECISIONS.md](DECISIONS.md) 与 [AGENTS.md](AGENTS.md)。跨模块推进规划见 [ROADMAP.md](ROADMAP.md) 与 [docs/BOARD.md](docs/BOARD.md)。
 
 ---
 
-## 1. 系统总体数据流（四层分仓 + 三条流水线）
+## 1. 系统总体数据流（四层分仓 + 四层盲审隔离）
 
 ```text
-外部数据源 (SEC EDGAR 财报/披露/Form4 + 免费行情源 + 手工投入电话会文本)
+外部数据源 (SEC EDGAR 财报/披露/Form4 + Yahoo 免费行情/RSS + 手工电话会文本)
    │
-   ▼  [流水线 1: 采集、算账与结构化入库]
+   ▼  [L0 确定性内核：严禁调用 LLM，严禁读 Owner Notes]
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  1. sec_ingestor & market_ingestor ──► Layer 1: Raw Vault (只读原始底稿)│
-│  2. metrics_engine (纯确定性代码) ──► Layer 2: Metrics DB (SQLite + CSV)  │
-│  3. qualitative_curator (LLM API + 原文溯源门禁)                        │
-│                                 ──► Layer 3: Curated Knowledge (JSON/MD)│
+│  1. sec_ingestor & market_ingestor ──► Layer 1: 01_raw_vault (只读底稿) │
+│  2. metrics_engine (纯确定性算账)  ──► Layer 2: 02_metrics_db (SQLite)  │
+└─────────────────────────────────────────────────────────────────────────┘
+   │
+   ▼  [L1 库内盲审 AI：只读 Layer 1–3，严禁读取 04_owner_notes/ (ADR-011)]
+┌─────────────────────────────────────────────────────────────────────────┐
+│  3. qualitative_curator ──► Layer 3: 03_curated_kb (JSON/MD + 溯源门禁) │
+│  4. delta_monitor       ──► 季报增量 / RSS 四关漏斗 / Theme 跨公司反链  │
 └─────────────────────────────────────────────────────────────────────────┘
    │                                            ▲
-   │  [流水线 2 & 3: 按 Archetype 检索简报与增量监控] │ 结合 Layer 4: Owner Notes
-   ▼                                            │
+   ▼  [L2 驾驶舱与远程网关：唯一意图交接边界，两段式提交 + _history 快照]
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  4. briefing_engine ──► 行业横评矩阵 / 单公司档案 / Archetype 红队反证  │
-│  5. delta_monitor   ──► 新财报 / 8-K / Form 4 增量变化与证伪预警        │
+│  5. briefing_engine ──► 行业横评矩阵 / 单公司三分区档案 / 双链证据网    │
+│  6. mcp_server      ──► Streamable HTTP /mcp + OAuth 2.1 + 轻量 Web UI  │
+│     ↕ 读写 Layer 4: 04_owner_notes/ (_macro / _themes / <TICKER>.md)    │
 └─────────────────────────────────────────────────────────────────────────┘
+   │
+   ▼  [L3 外部战略 AI：Gemini 网页端 / Antigravity，全局视野汇报与派单]
 ```
 
 ---
 
 ## 2. 模块清单与状态表
 
-> 状态说明：`planned`（规划中） / `in_progress`（开发中） / `verified`（已验收） / `locked`（已锁定禁改）
+> 状态说明：`planned`（规划中） / `in_progress`（开发中） / `verified`（已验收） / `locked`（已锁定禁改，须先提 RFC 经 Owner 书面解锁）
 
-| 顺序 | 模块名称 | 路径 | 核心职责（只做什么 / 不做什么） | 依赖上游与契约 | 当前状态 |
+| 序号 | 模块名称 | 路径 | 核心职责（做什么 / 不做什么） | 上游依赖与契约 | 当前状态 |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| 1 | `core_store` | `modules/core_store/` | 初始化 `data/` 四层目录、加载 `.env` 配置、创建 SQLite 表结构（按 `contracts/metrics_tables.sql` 并支持 `companies` CHECK 约束安全无损迁移）、提供 Raw Vault manifest 读写与统一日志工具；**不含任何网络请求或业务逻辑** | 无<br>契约：`metrics_tables.sql`, `raw_vault_manifest.schema.json` | `locked` |
-| 2 | `sec_ingestor` | `modules/sec_ingestor/` | 调用 SEC EDGAR 官方接口（遵守 `User-Agent` 与限流规范）拉取指定 Ticker 的 `submissions`、`companyfacts`（10–15 年 XBRL 财报事实）、`10-K`/`20-F`/`40-F`（含 `EX-99.1~99.3`）/ `10-Q`/`8-K`/`6-K`（默认 16 份，含 `EX-99.1~99.3` 附件与内联 XBRL XML）/`DEF 14A` 干净文本与 `Form 4` 原始 XML 存入 Raw Vault 并更新 manifest；**不做指标计算或 AI 总结** | `core_store`<br>契约：`raw_vault_manifest.schema.json` | `locked` |
-| 3 | `market_ingestor` | `modules/market_ingestor/` | 调用免费行情源（Yahoo Finance v8 公开接口）拉取指定 Ticker 的 10 年历史日线股价与基础行情快照存入 Raw Vault（并支持手工电话会入库登记）；**不做指标计算或 AI 总结** | `core_store`<br>契约：`raw_vault_manifest.schema.json` | `locked` |
-| 4 | `metrics_engine` | `modules/metrics_engine/` | 纯确定性 Python 代码读取 Raw Vault（SEC `companyfacts` 含 US-GAAP 与 IFRS `20-F`/`40-F` 及 `6-K` 内联 XBRL XML 回退 + `Form 4` + 历史股价），计算全量口径指标（含/扣 SBC 的 FCF、ROIC、P/B、EV/Sales、EV/EBITDA、历史周期分位、CapEx/折旧、DIO/DSO、Net Debt/EBITDA 等）写入 `metrics.sqlite` 并导出可读 CSV；**严禁调用 LLM** | `core_store`, `sec_ingestor`, `market_ingestor`<br>契约：`metrics_tables.sql` | `locked` |
-| 5 | `qualitative_curator` | `modules/qualitative_curator/` | 读取 Raw Vault（10-K/20-F/40-F/10-Q/DEF 14A/8-K/6-K 及手工投入的电话会原文），按公司 `Archetype` 与 L0 确定的辅助风控标签 `risk_traits` 调用 LLM API 抽取结构化档案、周期口径时间线（Append-Only）、管理层信誉追踪与红队证伪指标；**必须通过 Schema 与原文出处存在性门禁校验**后才可写入 Curated Knowledge | `core_store`, `sec_ingestor`, `market_ingestor`<br>契约：`curated_knowledge.schema.json`, `archetypes.json` | `verified` |
-| 6 | `briefing_engine` | `modules/briefing_engine/` | 读取《研究委托单》，联合查询 Metrics DB、Curated Knowledge 与 Owner Notes，输出确定性信源覆盖度体检与横评矩阵（CSV+MD），调用 Tier 3 强推理模型生成久期一致性核查、言行对撞审计、ADR-009 双链证据网（`evidence_links.json`）及三分区单公司档案简报 | `metrics_engine`, `qualitative_curator`<br>契约：`research_mandate.schema.json`, `archetypes.json`, `evidence_links.schema.json` | `verified` |
-| 7 | `delta_monitor` | `modules/delta_monitor/` | 确定性对比新入库季报/8-K/Form 4、单季 QoQ 指标、估值分位与既定基线；提供动态实时跟踪四关漏斗（免费 Yahoo RSS + MCP 事件收件箱去重滤噪 → `flash-lite` 批量假设撞针 → 按 `tracking_policy.json` 四级分层含 `excluded` 排除池与 `strike_zone` 严格估值分位门控升级 `auditor` 局部裁决 → 沿 `Theme:` 枢纽跨公司反链传导），并同步 Obsidian 视图 | `metrics_engine`, `qualitative_curator`, `briefing_engine`<br>契约：`curated_knowledge.schema.json`, `evidence_links.schema.json` | `verified` |
-| 8 | `mcp_server` | `modules/mcp_server/` | 零依赖远程/本地 MCP 网关（Streamable HTTP `/mcp` + 内置单人 OAuth 2.1 + `stdio`，暴露 18 项带标准 `Tool Annotations` 的工具与 5 项 `prompts` 模板含 `opportunity-scout`）：英文控制面确立“L0–L2 客观底座 vs L3 独立推演与开放市场盲区挖掘”各司其职边界、严格执行 `ADR-011` 四层盲审隔离、0 Token 确定性汇总包 `get_decision_dossier`（兼容 note-only 标的优雅降级并透出 `risk_traits`）、`list_companies` 透出 `tracking_tier` 分级状态、只读直查笔记 `get_owner_notes`、SEC 原文检索 `search_raw_filings`（支持 `40f` 等 `doc_types` 别名归一化）、支持增量 `patch_mode`/`section_edits`/主原型阶段切换 `archetype` 与 `diff_preview` 的两段式确认与快照回滚管理 `04_owner_notes/`、支持 `Theme:` 扇出投喂的事件收件箱与动态跟踪派发、API 开销账本查询 `get_api_cost_summary`，以及全局单并发异步队列与可配置时区/语言的 SMTP 进度/结果/ETA 通知（适配 3.6 GiB 云服务器） | 全部 1–7 模块只读与调度接口<br>契约：`DECISIONS.md` (`ADR-011`, `ADR-015`, `ADR-018`) | `verified` |
+| 1 | `core_store` | `modules/core_store/` | 初始化四层目录、加载 `.env` 与任务级 LLM 路由配置、创建/安全迁移 SQLite 表结构、提供文件锁/原子写/manifest 读写；**不含网络请求或业务逻辑** | 无；契约：`metrics_tables.sql`, `raw_vault_manifest.schema.json` | `locked` |
+| 2 | `sec_ingestor` | `modules/sec_ingestor/` | 直连 SEC EDGAR 拉取 `submissions`、`companyfacts`、`10-K`/`20-F`/`40-F`（含 `EX-99.1~99.3`）/`10-Q`/`8-K`/`6-K`（含内联 XBRL XML）/`DEF 14A` 与 `Form 4` 落盘；**不做计算或 AI 总结** | `core_store`；契约：`raw_vault_manifest.schema.json` | `locked` |
+| 3 | `market_ingestor` | `modules/market_ingestor/` | 拉取 Yahoo Finance v8 10 年历史日线股价/拆股事件与快照（含 429 自动 `curl --http2` 回退），支持手工电话会登记；**不做计算或 AI 总结** | `core_store`；契约：`raw_vault_manifest.schema.json` | `locked` |
+| 4 | `metrics_engine` | `modules/metrics_engine/` | 纯确定性算账（US-GAAP/IFRS/`6-K` XML、拆股校准、含/扣 SBC 双口径 FCF、ROIC、周期与估值分位、净回购率）写入 `metrics.sqlite` 并导出 CSV；**严禁调用 LLM** | `core_store`, `sec_ingestor`, `market_ingestor`；契约：`metrics_tables.sql` | `locked` |
+| 5 | `qualitative_curator` | `modules/qualitative_curator/` | 盲审读取 Raw Vault，按 6 大主原型与 L0 `risk_traits` 分级调用 LLM 抽取档案/时间线/承诺/红队清单并过原文溯源门禁；**严禁读 `04_owner_notes/`** | `core_store`, `sec_ingestor`, `market_ingestor`；契约：`curated_knowledge.schema.json`, `archetypes.json` | `verified` |
+| 6 | `briefing_engine` | `modules/briefing_engine/` | 联合查询 Metrics DB、Curated KB 与三层 Owner Notes，输出信源覆盖度体检、横评矩阵、单公司三分区档案及 `evidence_links.json` 双链证据网（支持大标的数 Map-Reduce 断点续跑） | `metrics_engine`, `qualitative_curator`；契约：`research_mandate.schema.json`, `archetypes.json`, `evidence_links.schema.json` | `verified` |
+| 7 | `delta_monitor` | `modules/delta_monitor/` | 确定性对比季报/公告/内部人变化；运行动态跟踪四关漏斗（Yahoo RSS + 收件箱去重 → `triage` 批量撞针 → 按 `tracking_policy.json` 分级与击球区门控升级 `auditor` → `Theme:` 反链传导）；**严禁读 `04_owner_notes/`** | `metrics_engine`, `qualitative_curator`, `briefing_engine`；契约：`curated_knowledge.schema.json`, `evidence_links.schema.json` | `verified` |
+| 8 | `mcp_server` | `modules/mcp_server/` | 远程/本地 MCP 网关（Streamable HTTP `/mcp` + OAuth 2.1 + `stdio`）、三层 `04_owner_notes/` 两段式提案/提交/回滚管理、全局单并发异步任务队列、SMTP 进度通知与轻量控制台 `web_ui.py` | 1–7 模块只读与调度接口；决策：`ADR-011`, `ADR-015`, `ADR-016`, `ADR-018` | `verified` |
 
 ---
 
-## 3. 本地数据目录布局（与源码严格隔离）
+## 3. 仓库目录布局（2.0 治理结构）
 
 ```text
-<project-root>/
-├── STANDARDS.md             # 通用工程规范（最高宪法）
-├── SPEC.md                  # 本项目需求说明书
-├── ARCHITECTURE.md          # 本文件：架构与模块状态
-├── DECISIONS.md             # 关键架构决策记录（ADR）
-├── contracts/               # 跨模块契约（JSON Schema / SQL DDL / Archetype 配置）
-├── modules/                 # 8 个独立功能模块（每个模块独立目录与 tests/）
-├── data/                    # 本地数据资产（默认忽略，不提交 Git）
-│   ├── 01_raw_vault/        # <TICKER>/sec/、market/ 与 manual/ + manifest.json
-│   ├── 02_metrics_db/       # metrics.sqlite + exports/<TICKER>_metrics.csv
-│   ├── 03_curated_kb/       # <TICKER>/profile.json, timeline.json, promises.json, red_team.json
-│   └── 04_owner_notes/      # <TICKER>.md 及行业研究委托单 mandates/
-├── runs/                    # 每次运行简报/监控生成的最终可读输出目录（不提交 Git）
-└── tests/
-    └── golden_samples/      # V, MU, ORCL 黄金样本核对基准
+/opt/harness/
+├── STANDARDS.md             # 最高工程宪法（仅 Owner 可修改）
+├── SPEC.md                  # 业务需求说明书与非目标
+├── ARCHITECTURE.md          # 本文件：当前架构、模块状态与 Impact Map
+├── DECISIONS.md             # 架构决策总索引（ADR 精简目录，< 25 KB）
+├── ROADMAP.md               # 2.0 里程碑路线图（Now / Next / Later / Out of Scope）
+├── AGENTS.md                # AI Agent 协作与 2.0 SOP 手册
+├── docs/
+│   ├── BOARD.md             # 2.0 动态执行看板、跨对话交接备忘与已知技术债台账
+│   ├── adr/                 # V1_ARCHIVE.md（ADR-001~024）及 2.0 单条 ADR-0XX-*.md
+│   └── rfcs/                # 2.0 特性宽设计 RFC（TEMPLATE.md 与 RFC-00X-*.md）
+├── scripts/
+│   ├── verify.py            # 一键机器门禁（隔离/契约/锁区/膨胀/全量单测）
+│   └── tests/               # 门禁脚本自测
+├── contracts/               # 跨模块契约单一事实源（JSON Schema / SQL DDL / Archetypes）
+├── modules/                 # 业务功能模块（每个模块独立目录与 tests/）
+├── deploy/                  # systemd 服务与定时巡检部署模板
+├── data/                    # 本地数据资产（不提交 Git，四层分仓）
+└── runs/                    # 运行产出目录（不提交 Git）
 ```
 
 ---
 
-## 4. 分阶段推进路线（每次只派一个 Agent 做一个模块）
+## 4. 核心实体影响面映射表（Impact Map — 防顾此失彼必查表）
 
-1. **Stage 0（已完成规划）**：顶层文档与 `contracts/` 契约确立。
-2. **Stage 1**：实现 `core_store` —— 建库、建目录、校验配置。
-3. **Stage 2**：实现 `sec_ingestor`（Stage 2A）与 `market_ingestor`（Stage 2B）—— 用 `V`、`MU`、`ORCL` 拉通全量免费一手财报底稿与历史日线股价落盘。
-4. **Stage 3（核心审计里程碑）**：实现 `metrics_engine` —— 导出 `V`、`MU`、`ORCL` 硬指标 CSV，由 Owner 亲手与 SEC 财报官网核对无误后，将 `core_store` 至 `metrics_engine` 标记为 `locked`。
-5. **Stage 4**：实现 `qualitative_curator` —— 跑通 3 家黄金公司的按原型定性抽取 + 门禁核验。
-6. **Stage 5**：实现 `briefing_engine` —— 输出第一份实战可用《研究委托单》对比矩阵与红队简报。
-7. **Stage 6**：在日常使用跑顺后，开发 `delta_monitor` 做季报/公告增量追踪。
-8. **Stage 7**：封装 `mcp_server`（`modules/mcp_server/`）与云端部署模板（`deploy/`），以 Streamable HTTP + OAuth 2.1 / `stdio` 接入外部战略 AI（Gemini 网页端 / Antigravity）。
+> **强制规则**：任何升级涉及下表中的核心实体时，开工前（RFC 与 Slice Pre-flight）**必须逐行核对所有消费者文件**，明确写清“改什么”或“为什么不改”。新增跨模块核心实体时必须同步补充本表。
+
+| 核心实体 | 唯一事实源（SSOT） | 读写 / 校验 / 提示词 / 展示消费者清单 | 已知耦合与防坑提醒 |
+| :--- | :--- | :--- | :--- |
+| **`Archetype`**（6 大主原型） | `contracts/archetypes.json` | **契约**：`contracts/curated_knowledge.schema.json`, `contracts/metrics_tables.sql`<br>**L0**：`core_store/storage.py`（SQL CHECK 迁移）, `sec_ingestor/ingestor.py`, `metrics_engine/exporter.py`<br>**L1**：`qualitative_curator/curator.py`, `qualitative_curator/gate.py`（`ALLOWED_ARCHETYPES`）, `qualitative_curator/locale.py`（`ARCHETYPE_GUIDANCE_EN`）, `delta_monitor/{detector,evaluator,monitor,tracker,triage}.py`<br>**L2**：`briefing_engine/{briefing,confidence}.py`, `mcp_server/{owner_notes,tools,web_ui}.py` | `scripts/verify.py` 自动对账 5 处原型枚举；修改 `metrics_tables.sql` 必须同步确认 `core_store/storage.py` 无损迁移逻辑 |
+| **`TrackingTier`**（5 级调度档位：`core` / `strike_zone` / `watchlist` / `archived` / `excluded`） | `modules/delta_monitor/policy.py`（`ALLOWED_TRACKING_TIERS` / `INACTIVE_TRACKING_TIERS`）<br>*注：待 `TD-005` 迁入 `contracts/`* | **L1**：`delta_monitor/{policy,tracker,__main__}.py`<br>**L2**：`mcp_server/{server,tools,web_ui}.py` | 修改层级含义时须同步核查：`patrol_enabled` 默认开关、`strike_zone_val_pctile` 升级门控、`list_companies` 透出与 `web_ui.py` 展示过滤 |
+| **`RiskTraits`**（辅助风控标签） | `modules/qualitative_curator/locale.py`（`RISK_TRAIT_GUIDANCE` + `infer_deterministic_risk_traits`）<br>*注：待 `TD-005` 迁入 `contracts/`* | **L1**：`qualitative_curator/{locale,curator}.py`<br>**L2**：`briefing_engine/briefing.py`, `mcp_server/{owner_notes,tools}.py` | L1 推导必须**纯 L0 确定性**，严禁读取 `04_owner_notes/`；L2 侧才合并展示 Owner 自定义标签 |
+| **`OwnerNotes Scope`**（宏观 `_macro` / 主题 `_themes` / 个股 `<TICKER>`） | `modules/mcp_server/owner_notes.py` + `ADR-016` | **L0（仅路径定义）**：`core_store/config.py`<br>**L2**：`mcp_server/{owner_notes,tools,prompts,server}.py`, `briefing_engine/{briefing,confidence,links}.py`<br>**L1 禁区**：`qualitative_curator/*`, `delta_monitor/*` 严禁读取（`monitor.py`/`tracker.py` 仅输出 Obsidian `[[04_owner_notes/...]]` 文本链接） | 修改作用域或命名规则必须核查 `_history/` 快照正则回滚防前缀碰撞，以及 `affected_tickers` 反查逻辑 |
+| **`EvidenceLinks` & `Theme:` 枢纽** | `contracts/evidence_links.schema.json` + `modules/briefing_engine/links.py` | **L1**：`delta_monitor/{detector,monitor,tracker}.py`<br>**L2**：`briefing_engine/{links,briefing,confidence}.py`, `mcp_server/{owner_notes,prompts,server,tools}.py` | 跨公司边必须经 `Theme:<Slug>` 中继；写入必须走文件锁与原子写防并发竞态 |
+| **`LLM Tier Routing`**（任务级模型路由） | `modules/core_store/config.py`（`resolve_llm_tier`） | **L0（仅配置解析）**：`core_store/config.py`<br>**L1/L2**：`qualitative_curator/llm_client.py` 及所有调用 `llm_client` 的流水线 | 任何新增 LLM 调用点必须通过 `resolve_llm_tier` 走明确任务角色与 `llm_usage` 计费落账，严禁写死模型名 |
+
+---
+
+## 5. 演进基线与 2.0 推进入口
+
+- **V1.0 基线（已归档）**：原 Stage 0–7 规划的 8 大模块已全部交付验收（生产基线 `v1.0.2`，见 [DECISIONS.md](DECISIONS.md) `ADR-024`）。
+- **V2.0 演进**：不再按“单模块瀑布阶段”推进，而是按 **[ROADMAP.md](ROADMAP.md) → [docs/rfcs/](docs/rfcs/)（宽设计） → [docs/BOARD.md](docs/BOARD.md)（垂直切片施工与清债）** 循环演进。

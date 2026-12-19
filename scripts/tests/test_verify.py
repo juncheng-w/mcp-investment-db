@@ -1,0 +1,166 @@
+"""Offline unit tests for scripts/verify.py governance gates."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from scripts import verify
+
+
+def _init_minimal_repo(tmp: Path) -> None:
+    """Create a minimal synthetic repo passing all static checks."""
+    (tmp / "contracts").mkdir(parents=True)
+    (tmp / "modules/core_store").mkdir(parents=True)
+    (tmp / "modules/metrics_engine").mkdir(parents=True)
+    (tmp / "modules/qualitative_curator").mkdir(parents=True)
+    (tmp / "modules/delta_monitor").mkdir(parents=True)
+    (tmp / "docs/rfcs").mkdir(parents=True)
+    (tmp / "docs/adr").mkdir(parents=True)
+
+    (tmp / "contracts/archetypes.json").write_text(
+        json.dumps({"archetypes": {"compounder": {}, "cyclical": {}}}),
+        encoding="utf-8",
+    )
+    (tmp / "contracts/curated_knowledge.schema.json").write_text(
+        json.dumps({"properties": {"archetype": {"enum": ["compounder", "cyclical"]}}}),
+        encoding="utf-8",
+    )
+    (tmp / "contracts/metrics_tables.sql").write_text(
+        "CREATE TABLE companies (archetype TEXT CHECK (archetype IN ('compounder', 'cyclical') OR archetype IS NULL));\n",
+        encoding="utf-8",
+    )
+    (tmp / "modules/qualitative_curator/gate.py").write_text(
+        'ALLOWED_ARCHETYPES = frozenset({"compounder", "cyclical"})\n',
+        encoding="utf-8",
+    )
+    (tmp / "modules/qualitative_curator/locale.py").write_text(
+        'ARCHETYPE_GUIDANCE_EN = {"compounder": {}, "cyclical": {}}\n',
+        encoding="utf-8",
+    )
+    (tmp / "modules/delta_monitor/policy.py").write_text(
+        'ALLOWED_TRACKING_TIERS = frozenset({"core", "watchlist", "excluded"})\n'
+        'INACTIVE_TRACKING_TIERS = frozenset({"excluded"})\n',
+        encoding="utf-8",
+    )
+    (tmp / "modules/metrics_engine/calc.py").write_text("def add(a, b):\n    return a + b\n", encoding="utf-8")
+
+    for rel in verify.REQUIRED_GOVERNANCE_FILES:
+        p = tmp / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        content = "# ok\n## 4. 核心实体影响面映射表\n" if rel == "ARCHITECTURE.md" else "# ok\n"
+        p.write_text(content, encoding="utf-8")
+
+
+class TestVerifyGates(unittest.TestCase):
+    def test_isolation_passes_on_clean_and_wikilink_and_docstring(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_minimal_repo(root)
+            (root / "modules/delta_monitor/render.py").write_text(
+                '"""Never reads 04_owner_notes/."""\n'
+                'def link(t):\n'
+                '    return f"[[04_owner_notes/{t}|{t}]]"\n',
+                encoding="utf-8",
+            )
+            res = verify.check_architecture_isolation(root)
+            self.assertTrue(res.passed, res.errors)
+
+    def test_isolation_blocks_l1_owner_notes_access(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_minimal_repo(root)
+            (root / "modules/qualitative_curator/bad.py").write_text(
+                "def leak(cfg):\n    return cfg.owner_notes_dir\n",
+                encoding="utf-8",
+            )
+            res = verify.check_architecture_isolation(root)
+            self.assertFalse(res.passed)
+            self.assertTrue(any("L1-BLIND" in e for e in res.errors))
+
+    def test_isolation_allowlists_delta_cli_notifier_but_blocks_owner_notes_import(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_minimal_repo(root)
+            (root / "modules/delta_monitor/__main__.py").write_text(
+                "from modules.mcp_server.notifier import EmailNotifier\n",
+                encoding="utf-8",
+            )
+            res_ok = verify.check_architecture_isolation(root)
+            self.assertTrue(res_ok.passed, res_ok.errors)
+
+            (root / "modules/delta_monitor/tracker.py").write_text(
+                "from modules.mcp_server.owner_notes import read_owner_notes\n",
+                encoding="utf-8",
+            )
+            res_bad = verify.check_architecture_isolation(root)
+            self.assertFalse(res_bad.passed)
+            self.assertTrue(any("L1-BLIND" in e for e in res_bad.errors))
+
+    def test_isolation_blocks_l0_llm_import(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_minimal_repo(root)
+            (root / "modules/metrics_engine/bad.py").write_text(
+                "from modules.qualitative_curator import llm_client\n",
+                encoding="utf-8",
+            )
+            res = verify.check_architecture_isolation(root)
+            self.assertFalse(res.passed)
+            self.assertTrue(any("L0-NO-LLM" in e for e in res.errors))
+
+    def test_contract_sync_detects_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_minimal_repo(root)
+            # Introduce drift in gate.py
+            (root / "modules/qualitative_curator/gate.py").write_text(
+                'ALLOWED_ARCHETYPES = frozenset({"compounder"})\n',
+                encoding="utf-8",
+            )
+            res = verify.check_contract_sync(root)
+            self.assertFalse(res.passed)
+            self.assertTrue(any("gate.py" in e for e in res.errors))
+
+    def test_locked_zone_guard_requires_approved_rfc(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_minimal_repo(root)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True)
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            # Modify a locked file
+            (root / "modules/metrics_engine/calc.py").write_text("def add(a, b):\n    return a + b + 1\n", encoding="utf-8")
+
+            # Without RFC -> fail
+            res_no_rfc = verify.check_locked_zones(root)
+            self.assertFalse(res_no_rfc.passed)
+
+            # With Draft RFC -> still fail
+            (root / "docs/rfcs/RFC-001-test.md").write_text("# RFC-001\n- **状态**：`Draft`\n", encoding="utf-8")
+            res_draft = verify.check_locked_zones(root, allow_locked_rfc="RFC-001")
+            self.assertFalse(res_draft.passed)
+
+            # With Approved RFC -> pass
+            (root / "docs/rfcs/RFC-001-test.md").write_text("# RFC-001\n- **状态**：`Approved`\n", encoding="utf-8")
+            res_approved = verify.check_locked_zones(root, allow_locked_rfc="RFC-001")
+            self.assertTrue(res_approved.passed, res_approved.errors)
+
+    def test_governance_docs_blocks_oversized_decisions_md(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_minimal_repo(root)
+            (root / "DECISIONS.md").write_text("x" * (verify.DECISIONS_MAX_BYTES + 100), encoding="utf-8")
+            res = verify.check_governance_docs(root)
+            self.assertFalse(res.passed)
+            self.assertTrue(any("DECISIONS.md" in e for e in res.errors))
+
+
+if __name__ == "__main__":
+    unittest.main()
