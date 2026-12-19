@@ -1065,6 +1065,37 @@ class BriefingEngineTestCase(unittest.TestCase):
         )
         self.assertEqual(rd_usr.count("UNIQUE_LINK_MARKER_RATIONALE"), 1)
 
+    def test_generate_briefing_blocks_google_free_under_private_scope(self) -> None:
+        from modules.core_store import ConfigError, load_config
+
+        mandate = {
+            "mandate_id": "privacy_guard_test",
+            "domain": "Semiconductors",
+            "tickers": ["MU"],
+            "holding_horizon": "medium",
+            "cycle_thesis": "Private owner thesis",
+            "focus_questions": ["Q1"],
+        }
+        # 1. 纯 google_free 路由必须被 generate_briefing 显式拦截（绝不外发私有笔记）
+        free_env = self.tmp_dir / ".env.free_only"
+        free_env.write_text(
+            "\n".join(
+                [
+                    f"DATA_DIR={self.config.data_dir}",
+                    f"RUNS_DIR={self.config.runs_dir}",
+                    "GOOGLE_FREE_API_KEY=AIza-free-only-123456",
+                    "LLM_MODEL_REASONER=google_free:gemini-helium",
+                    "LLM_MODEL_REPAIR=google_free:gemini-3.5-flash-lite",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        cfg_free = load_config(project_root=self.config.project_root, env_file=free_env)
+        with self.assertRaises(ConfigError) as ctx:
+            generate_briefing(cfg_free, mandate)
+        self.assertIn("private", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

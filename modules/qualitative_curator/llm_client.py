@@ -23,6 +23,19 @@ from urllib.parse import urlparse
 from modules.core_store import AppConfig, LlmEndpoint, get_logger
 from modules.core_store.logging_utils import utc_now_iso
 
+from .failover import (
+    GLOBAL_ENDPOINT_COOLDOWN,
+    EndpointCooldownRegistry,
+    assert_endpoint_privacy,
+    build_chat_payload,
+    classify_failover_error,
+    decode_http_error_body,
+    is_google_provider,
+    resolve_candidate_chain,
+    scrub_chain_secrets,
+    strip_unsupported_param_on_400,
+)
+
 _RETRYABLE_STATUS = frozenset({429, 500, 502, 503, 504})
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 _CST_TZ = timezone(timedelta(hours=8))
@@ -205,7 +218,7 @@ def urlopen_with_proxy_fallback(
 def _normalize_base_url(endpoint: LlmEndpoint) -> str:
     url = endpoint.base_url.rstrip("/")
     # 容错：若配置 Google 根域名而遗漏 /v1beta/openai，自动补齐
-    if endpoint.provider == "google" and url == "https://generativelanguage.googleapis.com":
+    if is_google_provider(endpoint.provider) and url == "https://generativelanguage.googleapis.com":
         return f"{url}/v1beta/openai"
     return url
 
@@ -330,6 +343,8 @@ class LlmClient:
         max_timeout_retries: int = 1,
         backoff_base_sec: float = 2.0,
         stream_by_default: bool = True,
+        default_privacy_scope: str = "public",
+        cooldown_registry: EndpointCooldownRegistry | None = None,
     ) -> None:
         self.config = config
         self.timeout_sec = timeout_sec
@@ -338,7 +353,25 @@ class LlmClient:
         self.max_timeout_retries = max_timeout_retries
         self.backoff_base_sec = backoff_base_sec
         self.stream_by_default = stream_by_default
+        self.default_privacy_scope = default_privacy_scope.strip().lower()
+        self.cooldown_registry = cooldown_registry or GLOBAL_ENDPOINT_COOLDOWN
         self.call_history: list[LlmResponse] = []
+
+    def with_privacy_scope(self, privacy_scope: str) -> LlmClient:
+        """派生共享用量账本与冷却表、但锁定指定隐私作用域的轻量视图客户端。"""
+        clone = LlmClient(
+            self.config,
+            timeout_sec=self.timeout_sec,
+            total_timeout_sec=self.total_timeout_sec,
+            max_retries=self.max_retries,
+            max_timeout_retries=self.max_timeout_retries,
+            backoff_base_sec=self.backoff_base_sec,
+            stream_by_default=self.stream_by_default,
+            default_privacy_scope=privacy_scope,
+            cooldown_registry=self.cooldown_registry,
+        )
+        clone.call_history = self.call_history
+        return clone
 
     def reset_usage(self) -> None:
         self.call_history.clear()
@@ -491,7 +524,7 @@ class LlmClient:
         payload: dict[str, Any],
     ) -> bool:
         """Google 端点首次读超时重试时，将思考强度降为 medium 以缩短首包等待（避免与 reasoning_effort 并存）。"""
-        if endpoint.provider != "google":
+        if not is_google_provider(endpoint.provider):
             return False
         google_cfg = payload.get("google")
         if isinstance(google_cfg, dict):
@@ -509,6 +542,8 @@ class LlmClient:
         self,
         endpoint: LlmEndpoint,
         payload: dict[str, Any],
+        *,
+        has_fallback: bool = False,
     ) -> dict[str, Any]:
         url = f"{_normalize_base_url(endpoint)}/chat/completions"
         is_stream = bool(payload.get("stream"))
@@ -549,7 +584,8 @@ class LlmClient:
                     return json.loads(raw.decode("utf-8"))
             except urllib.error.HTTPError as exc:
                 try:
-                    err_body = exc.read().decode("utf-8", errors="replace")[:300]
+                    enc = exc.headers.get("Content-Encoding", "") if exc.headers else ""
+                    err_body = decode_http_error_body(exc.read(), enc)[:300]
                     ra = exc.headers.get("Retry-After") if exc.headers else None
                     if ra:
                         try:
@@ -562,7 +598,11 @@ class LlmClient:
                 last_err = LlmClientError(
                     f"LLM 请求失败 [{endpoint.provider}:{endpoint.model}] HTTP {exc.code}: {err_body}"
                 )
-                if exc.code not in _RETRYABLE_STATUS or attempt >= self.max_retries:
+                if (
+                    exc.code not in _RETRYABLE_STATUS
+                    or (has_fallback and exc.code == 429)
+                    or attempt >= self.max_retries
+                ):
                     raise last_err from exc
             except (
                 urllib.error.URLError,
@@ -615,73 +655,71 @@ class LlmClient:
         max_tokens: int = 16384,
         temperature: float | None = 0.1,
         stream: bool | None = None,
+        privacy_scope: str | None = None,
     ) -> LlmResponse:
-        endpoint = self.config.resolve_llm_tier(tier)
+        scope = (privacy_scope or self.default_privacy_scope).strip().lower()
+        chain = self.cooldown_registry.order_candidates(
+            resolve_candidate_chain(self.config, tier, privacy_scope=scope)
+        )
         use_stream = self.stream_by_default if stream is None else bool(stream)
-        payload: dict[str, Any] = {
-            "model": endpoint.model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            "max_tokens": max_tokens,
-        }
-        # 部分推理模型（如 deepseek-reasoner）不支持 temperature 参数
-        if temperature is not None and "reasoner" not in endpoint.model.lower():
-            payload["temperature"] = temperature
-        if json_mode:
-            payload["response_format"] = {"type": "json_object"}
-        if use_stream:
-            payload["stream"] = True
-            payload["stream_options"] = {"include_usage": True}
-            if endpoint.provider == "google":
-                # 开启 Google 思考流透传保活，避免长思考阶段 0 字节静默触发代理或客户端读超时
-                payload["google"] = {"thinking_config": {"include_thoughts": True}}
+        logger = get_logger("qualitative_curator")
+        failover_errors: list[str] = []
+        endpoint = chain[0]
+        data: dict[str, Any] | None = None
 
-        def _invoke_with_compat_fallbacks() -> dict[str, Any]:
+        for idx, cand in enumerate(chain):
+            assert_endpoint_privacy(cand, scope)
+            has_next = idx < len(chain) - 1
+            has_live_fallback = any(
+                not self.cooldown_registry.is_cooling_down(ep) for ep in chain[idx + 1 :]
+            )
+            payload = build_chat_payload(
+                cand,
+                system_prompt,
+                user_prompt,
+                json_mode=json_mode,
+                max_tokens=max_tokens,
+                temperature=temperature,
+                use_stream=use_stream,
+            )
+
+            def _invoke_with_compat_fallbacks() -> dict[str, Any]:
+                while True:
+                    try:
+                        return self._post_chat(cand, payload, has_fallback=has_live_fallback)
+                    except LlmClientError as exc:
+                        if strip_unsupported_param_on_400(payload, str(exc)):
+                            continue
+                        raise
+
             try:
-                return self._post_chat(endpoint, payload)
+                data = _invoke_with_compat_fallbacks()
+                endpoint = cand
+                break
             except LlmClientError as exc:
-                err_s = str(exc)
-                if "HTTP 400" in err_s:
-                    err_low = err_s.lower()
-                    # 1. 若端点不支持 stream_options，移除 stream_options 后保持流式重试
-                    if payload.get("stream_options") and "stream_options" in err_low:
-                        payload.pop("stream_options", None)
-                        return _invoke_with_compat_fallbacks()
-                    # 2. 若端点不支持 response_format=json_object，移除后重试
-                    if payload.get("response_format") and "response_format" in err_low:
-                        payload.pop("response_format", None)
-                        return _invoke_with_compat_fallbacks()
-                    # 3. 若推理模型不支持 temperature，移除后重试
-                    if "temperature" in payload and "temperature" in err_low:
-                        payload.pop("temperature", None)
-                        return _invoke_with_compat_fallbacks()
-                    # 4. 若 Google 思考配置字段不被支持，逐级剥离后重试
-                    google_cfg = payload.get("google")
-                    if isinstance(google_cfg, dict):
-                        tc = google_cfg.get("thinking_config")
-                        if isinstance(tc, dict) and "thinking_level" in tc and "thinking_level" in err_low:
-                            tc.pop("thinking_level", None)
-                            return _invoke_with_compat_fallbacks()
-                        if any(k in err_low for k in ("google", "thinking_config", "include_thoughts", "extra_body")):
-                            payload.pop("google", None)
-                            return _invoke_with_compat_fallbacks()
-                    # 5. 若端点不支持 reasoning_effort，移除后重试
-                    if "reasoning_effort" in payload and (
-                        "reasoning_effort" in err_low or "reasoning" in err_low
-                    ):
-                        payload.pop("reasoning_effort", None)
-                        return _invoke_with_compat_fallbacks()
-                    # 6. 若端点不支持 stream，自动降级为非流式重试
-                    if payload.get("stream") and "stream" in err_low:
-                        payload.pop("stream", None)
-                        payload.pop("stream_options", None)
-                        payload.pop("google", None)
-                        return _invoke_with_compat_fallbacks()
-                raise
+                should_failover, cooldown_sec = classify_failover_error(cand, str(exc))
+                if not should_failover or not has_next:
+                    if failover_errors:
+                        failover_errors.append(str(exc))
+                        combined = scrub_chain_secrets(" | ".join(failover_errors), chain)
+                        raise LlmClientError(
+                            f"LLM 降级链全部节点失败 (tier={tier}): {combined}"
+                        ) from exc
+                    raise
+                self.cooldown_registry.mark_cooldown(cand, cooldown_sec)
+                failover_errors.append(str(exc))
+                next_ep = chain[idx + 1]
+                logger.warning(
+                    "LLM 节点 [%s:%s] 触发限流/故障（冷却 %.0fs），自动切至下一顺位 [%s:%s]: %s",
+                    cand.provider,
+                    cand.model,
+                    cooldown_sec,
+                    next_ep.provider,
+                    next_ep.model,
+                    exc,
+                )
 
-        data = _invoke_with_compat_fallbacks()
+        assert data is not None
 
         choices = data.get("choices") or []
         if not choices:
@@ -743,6 +781,7 @@ class LlmClient:
         user_prompt: str,
         *,
         max_tokens: int = 32768,
+        privacy_scope: str | None = None,
     ) -> tuple[dict[str, Any], LlmResponse]:
         resp = self.chat(
             tier,
@@ -750,5 +789,6 @@ class LlmClient:
             user_prompt,
             json_mode=True,
             max_tokens=max_tokens,
+            privacy_scope=privacy_scope,
         )
         return extract_json_object(resp.content), resp

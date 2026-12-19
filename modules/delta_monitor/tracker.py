@@ -793,8 +793,13 @@ def run_tracking_cycle(
         total_triaged = sum(
             int(tr.get("triaged_count") or 0) for tr in event_triage_by_ticker.values()
         )
+        total_decision_fast_dropped = sum(
+            int(((tr.get("decision_gate") or {}).get("fast_dropped")) or 0)
+            for tr in event_triage_by_ticker.values()
+        )
         msg = (
-            f"tickers={len(norm_tickers)}, triaged={total_triaged}, noise_filtered={total_noise}, "
+            f"tickers={len(norm_tickers)}, triaged={total_triaged}, "
+            f"decision_fast_dropped={total_decision_fast_dropped}, noise_filtered={total_noise}, "
             f"challenged={len(challenged_tickers)}, escalated={len(escalated_tickers)}, "
             f"ripples={len(ripples)}, llm_calls={llm_usage['total_calls']}"
         )

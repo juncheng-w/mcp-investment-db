@@ -465,6 +465,97 @@ class CoreStoreTestCase(unittest.TestCase):
         finally:
             conn.close()
 
+    def test_google_free_fallback_chain_and_privacy_scope_isolation(self) -> None:
+        chain_env = self.tmp_dir / ".env.chain"
+        chain_env.write_text(
+            "\n".join(
+                [
+                    "GOOGLE_API_KEY=AIza-paid-key-123456",
+                    "GOOGLE_FREE_API_KEY=AIza-free-key-987654",
+                    "DEEPSEEK_API_KEY=sk-ds-key-555555",
+                    "LLM_MODEL_FAST=google_free:gemini-3.5-flash-lite, deepseek:deepseek-flash",
+                    "LLM_MODEL_AUDITOR=google_free:gemini-helium, google_free:gemini-4-hydrogen, google:gemini-helium",
+                    "LLM_MODEL_REASONER=google:gemini-helium",
+                    "LLM_MODEL_DECISION=google_free:gemini-decision-2, google:gemini-decision-2",
+                ]
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        cfg = load_config(project_root=self.tmp_dir, env_file=chain_env)
+        self.assertTrue(cfg.has_decision_model())
+
+        # 1. public 作用域保留完整免费+付费有序链
+        pub_aud = cfg.resolve_llm_tier_chain("auditor", privacy_scope="public")
+        self.assertEqual(
+            [(ep.provider, ep.model, ep.is_free_tier, ep.allows_private_data) for ep in pub_aud],
+            [
+                ("google_free", "gemini-helium", True, False),
+                ("google_free", "gemini-4-hydrogen", True, False),
+                ("google", "gemini-helium", False, True),
+            ],
+        )
+        self.assertEqual(pub_aud[0].api_key, "AIza-free-key-987654")
+        self.assertEqual(pub_aud[2].api_key, "AIza-paid-key-123456")
+
+        # 2. private 作用域强制过滤全部 google_free 节点，仅保留付费端点
+        priv_aud = cfg.resolve_llm_tier_chain("auditor", privacy_scope="private")
+        self.assertEqual([(ep.provider, ep.model) for ep in priv_aud], [("google", "gemini-helium")])
+        self.assertTrue(priv_aud[0].allows_private_data)
+        self.assertFalse(priv_aud[0].is_free_tier)
+
+        priv_rep = cfg.resolve_llm_tier_chain("repair", privacy_scope="private")
+        self.assertEqual([(ep.provider, ep.model) for ep in priv_rep], [("deepseek", "deepseek-flash")])
+
+        # 3. decision 层自动使用 Google 原生 REST base_url
+        dec_chain = cfg.resolve_llm_tier_chain("decision", privacy_scope="public")
+        self.assertEqual(len(dec_chain), 2)
+        self.assertEqual(dec_chain[0].provider, "google_free")
+        self.assertTrue(dec_chain[0].base_url.endswith("/v1beta"))
+        self.assertNotIn("/openai", dec_chain[0].base_url)
+
+        # 4. safe_summary / repr 严禁泄露 GOOGLE_FREE_API_KEY
+        self.assertNotIn("AIza-free-key-987654", json.dumps(cfg.safe_summary()))
+        self.assertNotIn("AIza-free-key-987654", repr(cfg))
+        self.assertNotIn("AIza-free-key-987654", repr(pub_aud[0]))
+
+        # 5. 边界异常：private 作用域遇到纯 google_free 链必须显式抛 ConfigError
+        free_only_env = self.tmp_dir / ".env.free_only"
+        free_only_env.write_text(
+            "GOOGLE_FREE_API_KEY=AIza-free-key-987654\nLLM_MODEL_AUDITOR=google_free:gemini-helium\n",
+            encoding="utf-8",
+        )
+        cfg_free_only = load_config(project_root=self.tmp_dir, env_file=free_only_env)
+        with self.assertRaises(ConfigError) as ctx:
+            cfg_free_only.resolve_llm_tier_chain("auditor", privacy_scope="private")
+        self.assertIn("private", str(ctx.exception))
+        with self.assertRaises(ConfigError):
+            cfg_free_only.require_credentials(["LLM_AUDITOR"], privacy_scope="private")
+
+        # 6. 边界异常：显式配置 google_free:* 但缺少 GOOGLE_FREE_API_KEY 必须抛 ConfigError
+        no_free_key_env = self.tmp_dir / ".env.nofreekey"
+        no_free_key_env.write_text(
+            "GOOGLE_API_KEY=AIza-paid-key-123456\n"
+            "GOOGLE_FREE_API_KEY=your_google_free_api_key_here\n"
+            "LLM_MODEL_AUDITOR=google_free:gemini-helium, google:gemini-helium\n",
+            encoding="utf-8",
+        )
+        cfg_nfk = load_config(project_root=self.tmp_dir, env_file=no_free_key_env)
+        with self.assertRaises(ConfigError):
+            cfg_nfk.resolve_llm_tier_chain("auditor", privacy_scope="public")
+
+        # 7. 边界异常：decision 层配置非 Google 提供商或非法 privacy_scope 必须报错
+        bad_dec_env = self.tmp_dir / ".env.baddec"
+        bad_dec_env.write_text(
+            "DEEPSEEK_API_KEY=sk-ds-123\nLLM_MODEL_DECISION=deepseek:deepseek-flash\n",
+            encoding="utf-8",
+        )
+        cfg_bd = load_config(project_root=self.tmp_dir, env_file=bad_dec_env)
+        with self.assertRaises(ConfigError):
+            cfg_bd.resolve_llm_tier_chain("decision")
+        with self.assertRaises(ConfigError):
+            cfg.resolve_llm_tier_chain("auditor", privacy_scope="secret")
+
 
 if __name__ == "__main__":
     unittest.main()
