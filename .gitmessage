@@ -1,0 +1,25 @@
+<type>(<scope>): <short imperative summary without trailing period>
+
+# Optional body: briefly explain WHY (what problem/invariant this solves)
+
+# Optional trailers (REQUIRED when touching locked paths: contracts/, core_store/, sec_ingestor/, market_ingestor/, metrics_engine/)
+# RFC: RFC-001
+# Slice: S1
+# Agent: Antigravity
+
+# Allowed types:
+#   feat     - new capability or RFC slice
+#   fix      - bug fix
+#   docs     - documentation / RFC / BOARD / ADR updates
+#   refactor - structural refactor without behavior change
+#   test     - tests only
+#   chore    - tooling, hooks, governance, maintenance
+#   perf     - performance / token-cost optimization
+#   ci       - CI/gate scripts
+#   build    - dependencies / packaging / deploy config
+#   revert   - revert a previous commit
+#
+# Common scopes:
+#   governance, contracts, core_store, sec_ingestor, market_ingestor, metrics_engine,
+#   qualitative_curator, briefing_engine, delta_monitor, mcp_server,
+#   logic_vcs, virtual_clock, web_console

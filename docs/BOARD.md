@@ -21,7 +21,8 @@
 
 | Slice | 任务目标 | 状态 | 允许触碰范围 | 反偷懒红线 | 关联 Commit |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `M2.0-S1` | 搭建 2.0 文档骨架、影响面映射表与 `scripts/verify.py` 自动门禁 | `DONE` | `DECISIONS.md`, `ROADMAP.md`, `ARCHITECTURE.md`, `AGENTS.md`, `docs/`, `scripts/` | 严禁触碰任何 `locked` 模块与 `STANDARDS.md`；门禁不得靠脆弱 grep 误报注释 | *(待提交)* |
+| `M2.0-S1` | 搭建 2.0 文档骨架、影响面映射表与 `scripts/verify.py` 自动门禁 | `DONE` | `DECISIONS.md`, `ROADMAP.md`, `ARCHITECTURE.md`, `AGENTS.md`, `docs/`, `scripts/` | 严禁触碰任何 `locked` 模块与 `STANDARDS.md`；门禁不得靠脆弱 grep 误报注释 | `7db9437` |
+| `M2.0-S2` | 落地 Git 提交规范与三道自动 Hook（`git_guard.py` / `auto_commit.py` / `.githooks/`） | `DONE` | `.githooks/`, `.gitmessage`, `scripts/`, `AGENTS.md`, `docs/BOARD.md` | 零新增依赖；严禁放行隐私路径/密钥；锁区 commit 强制绑定 `Approved` RFC | *(本提交)* |
 | `RFC-001-Design` | 完成 Git-like 逻辑版本管理宽设计（含 `ClockProtocol` & `filing_date` 接缝） | `DONE` | `docs/rfcs/RFC-001-logic-version-control.md` | 只设计不写代码；终局 6 表与 SSOT 一次对齐 | *(待提交)* |
 | `RFC-002-Design` | 完成虚拟时钟（回拨/前拨/沙箱）与未来不确定性（`logic_claims`）宽设计并与 `RFC-001` 联动 | `DONE` | `docs/rfcs/RFC-002-virtual-clock-and-uncertainty.md`, `docs/rfcs/RFC-001-logic-version-control.md` | 只设计不写代码；严守 L0/L1 隔离与 `LIVE/VIRTUAL` 物理隔离 | *(待提交)* |
 | `RFC-003-Design` | 完成模块化前端拆解与「双态时空逻辑图」可视化 MVP 宽设计（仅留 5.0+ 回测钩子） | `DONE` | `docs/rfcs/RFC-003-modular-frontend-and-horizon-viz.md` | 只设计不写代码；严禁提前建设 5.0+ 回测引擎 | *(待提交)* |

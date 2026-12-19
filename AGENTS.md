@@ -136,7 +136,43 @@ python3 -m modules.metrics_engine compute <TICKERS...>
 
 ---
 
-## 5. 高频运维命令速查表（Linux `/opt/harness`）
+## 5. Git 提交规范、节奏与自动化（强制机器拦截）
+
+仓库已启用版本化 Git Hooks（`.githooks/` + [scripts/git_guard.py](scripts/git_guard.py)），新环境克隆后运行一次即可激活：
+```bash
+python3 scripts/install_git_hooks.py
+```
+
+### 5.1 提交信息硬格式（Conventional Commits）
+- **格式**：`<type>(<scope>): <简洁动词短语>`（≤ 88 字符，**禁止句号结尾**，**禁止 `1.0.2` / `update` / `wip` / `fix` 等无意义标题**）。
+- **合法 `type`**：`feat` / `fix` / `docs` / `refactor` / `test` / `chore` / `perf` / `ci` / `build` / `revert`。
+- **锁区强制 Trailer**：凡本次提交触碰 `locked` 路径（`contracts/`、`core_store/`、`sec_ingestor/`、`market_ingestor/`、`metrics_engine/`），正文 Trailer **必须包含** `RFC: RFC-00X`，且对应 `docs/rfcs/RFC-00X*.md` 状态必须为 `Approved` 或 `In Progress`，否则 `commit-msg` 自动拦截。
+
+### 5.2 提交节奏与自动化权限边界
+- **粒度（1 逻辑单元 = 1 commit）**：每个已通过门禁与独立审查的 Slice、单点 Bug 修复或已定稿 RFC 单独提交一次；严禁把多个无关改动混在一个大 commit 里，也严禁留着半成品不提交。
+- **分支与 Tag**：
+  - 2.0 特性在 `feat/rfc-00x-<slug>` 分支逐片推进；验收合入 `main`；
+  - 每个 Epic 的收尾 Slice 完成后打语义化里程碑 Tag（如 `v2.1.0`、`v2.2.0`、`v2.3.0`）。
+- **自动提交 vs 人工拍板边界**：
+  - **可自动 `commit`**：当 Slice / 修复已过 `scripts/verify.py` 且独立审查通过（或 Owner 明确确认验收/定稿）时，**Agent 直接调用 `scripts/auto_commit.py` 完成规范提交**，无需 Owner 手动敲 git 命令；
+  - **默认不自动 `push`**：除非 Owner 明确要求推送（传 `--push`），仅在本地产生可审计 commit；**严禁自动 `git push --force`、`git reset --hard` 或跳过 Hooks（`--no-verify`）**。
+- **推荐一键规范提交命令**（自动防私密路径、拼装格式与 Trailer 并触发全部 Hook）：
+```bash
+python3 scripts/auto_commit.py \
+  --type feat --scope logic_vcs --rfc RFC-001 --slice S1 --agent Antigravity \
+  -m "add immutable blob and commit store" \
+  --files contracts/ modules/logic_vcs/
+# 预览不落库：加 --dry-run；需同时推送远程：加 --push
+```
+
+### 5.3 三道自动 Hook 职责（`.githooks/`）
+1. **`pre-commit`**：拦截隐私路径（`.env` / `data/` / `runs/` / `.backups/` / `AGENTS.local.md` / `*.sqlite`）、扫描新增行密钥特征，并运行静态门禁（L0/L1 隔离、契约同步、膨胀预警、治理文档完备）。
+2. **`commit-msg`**：强制校验 Conventional Commits 标题格式、第 2 行空行分隔，以及锁区改动的 `Approved` / `In Progress` RFC Trailer。
+3. **`pre-push`**：推送远程前自动运行完整 `python3 scripts/verify.py`（含全量单元测试），防止未过测试的代码进入远端。
+
+---
+
+## 6. 高频运维命令速查表（Linux `/opt/harness`）
 
 ```bash
 # 1. 一键运行 2.0 自动化工程门禁（隔离/契约/锁区/膨胀/全量单测）
