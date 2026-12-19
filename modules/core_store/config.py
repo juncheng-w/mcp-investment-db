@@ -16,11 +16,16 @@ _PLACEHOLDER_MARKERS = (
     "your_llm_api_key_here",
     "your_deepseek_api_key_here",
     "your_google_gemini_api_key_here",
+    "your_google_free_api_key_here",
     "your_email@example.com",
 )
 
+SUPPORTED_LLM_PROVIDERS: tuple[str, ...] = ("deepseek", "google", "google_free", "custom")
+PRIVACY_SCOPES: tuple[str, ...] = ("public", "private")
+
 DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 DEFAULT_GOOGLE_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+DEFAULT_GOOGLE_NATIVE_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 
 
 def _parse_dotenv(dotenv_path: Path) -> dict[str, str]:
@@ -74,13 +79,15 @@ def _resolve_dir(project_root: Path, configured: str) -> Path:
 
 @dataclass(frozen=True)
 class LlmEndpoint:
-    """解析后的单个层级 LLM 调用目标（含提供商、模型名与独立密钥/URL）。"""
+    """解析后的单个层级 LLM 调用目标（含提供商、模型名、隐私边界与独立密钥/URL）。"""
 
     tier: str
     provider: str
     model: str
     api_key: str = field(repr=False)
     base_url: str
+    is_free_tier: bool = False
+    allows_private_data: bool = True
 
 
 @dataclass(frozen=True)
@@ -120,6 +127,21 @@ class AppConfig:
     llm_model_extractor: str | None = None
     llm_model_repair: str | None = None
     llm_model_auditor: str | None = None
+    # 可选 Google Free Tier 独立项目密钥/端点、Google 原生 REST 端点与 Decisions 专用门控层
+    google_free_api_key: str | None = field(default=None, repr=False)
+    google_free_base_url: str | None = None
+    google_native_base_url: str | None = None
+    llm_model_decision: str | None = None
+
+    def has_decision_model(self) -> bool:
+        """判断是否已配置 Decisions 概率门控模型（未配置时安全跳过门控，直通生成式 triage）。"""
+        return bool(self.llm_model_decision and self.llm_model_decision.strip())
+
+    @staticmethod
+    def _split_model_specs(raw_spec: str | None) -> list[str]:
+        if not raw_spec or not raw_spec.strip():
+            return []
+        return [part.strip() for part in raw_spec.split(",") if part.strip()]
 
     def _parse_model_spec(
         self, raw_spec: str | None, tier: str, *, fallback_base: str | None = None
@@ -136,9 +158,9 @@ class AppConfig:
             provider, model = spec.split(":", 1)
             provider_l = provider.strip().lower()
             model_s = model.strip()
-            if provider_l not in ("deepseek", "google", "custom"):
+            if provider_l not in SUPPORTED_LLM_PROVIDERS:
                 raise ConfigError(
-                    f"未知 LLM 提供商 {provider!r}（仅支持 deepseek / google / custom）: {spec}"
+                    f"未知 LLM 提供商 {provider!r}（仅支持 {' / '.join(SUPPORTED_LLM_PROVIDERS)}）: {spec}"
                 )
             if not model_s:
                 raise ConfigError(f"LLM 模型名称为空: {spec}")
@@ -158,13 +180,21 @@ class AppConfig:
             return "google", spec
         return "custom", spec
 
-    def resolve_llm_tier(self, tier: str) -> LlmEndpoint:
+    def resolve_llm_tier_chain(
+        self, tier: str, *, privacy_scope: str = "public"
+    ) -> list[LlmEndpoint]:
         """
-        解析指定层级或细粒度任务角色对应的真实 API 密钥、端点与模型名。
-        支持基础 3 层（fast / curator / reasoner）与 4 个可选任务层：
-          - triage / extractor / repair：未显式配置时自动回落到 fast
-          - auditor：未显式配置时自动回落到 curator
+        解析指定层级对应的有序 LLM 候选调用链，并按 privacy_scope 执行代码级隐私隔离。
+        - privacy_scope="public"（L1 盲审公开数据）：允许消费 google_free 与付费端点；
+        - privacy_scope="private"（L2 含 04_owner_notes/ 私有数据）：强制过滤全部 google_free 节点，
+          若无剩余付费端点则显式抛出 ConfigError，严禁私有数据流入免费层。
         """
+        scope_l = privacy_scope.strip().lower()
+        if scope_l not in PRIVACY_SCOPES:
+            raise ConfigError(
+                f"非法 privacy_scope: {privacy_scope!r}（仅允许 {' / '.join(PRIVACY_SCOPES)}）"
+            )
+
         tier_l = tier.strip().lower()
         spec_map: dict[str, tuple[str | None, str | None]] = {
             "fast": (self.llm_model_fast, None),
@@ -174,44 +204,106 @@ class AppConfig:
             "extractor": (self.llm_model_extractor or self.llm_model_fast, "fast"),
             "repair": (self.llm_model_repair or self.llm_model_fast, "fast"),
             "auditor": (self.llm_model_auditor or self.llm_model_curator, "curator"),
+            "decision": (self.llm_model_decision, None),
         }
         if tier_l not in spec_map:
             raise ConfigError(
-                f"未知 LLM 层级: {tier!r}（可选 fast / curator / reasoner / triage / extractor / repair / auditor）"
+                f"未知 LLM 层级: {tier!r}（可选 fast / curator / reasoner / triage / extractor / repair / auditor / decision）"
             )
 
         raw_spec, fallback_base = spec_map[tier_l]
-        provider, model = self._parse_model_spec(raw_spec, tier_l, fallback_base=fallback_base)
-        if provider == "deepseek":
-            key = self.deepseek_api_key
-            base_url = self.deepseek_base_url or DEFAULT_DEEPSEEK_BASE_URL
-            key_name = "DEEPSEEK_API_KEY"
-        elif provider == "google":
-            key = self.google_api_key
-            base_url = self.google_base_url or DEFAULT_GOOGLE_BASE_URL
-            key_name = "GOOGLE_API_KEY"
-        else:
-            key = self.llm_api_key
-            base_url = self.llm_base_url
-            key_name = "LLM_API_KEY"
+        specs = self._split_model_specs(raw_spec)
+        if not specs:
+            # 复用统一错误提示
+            self._parse_model_spec(raw_spec, tier_l, fallback_base=fallback_base)
 
-        if _is_missing_or_placeholder(key):
-            raise ConfigError(
-                f"层级 {tier_l!r} 路由到 {provider}:{model}，但缺少有效 {key_name}（请检查 .env）"
+        endpoints: list[LlmEndpoint] = []
+        seen: set[tuple[str, str, str]] = set()
+        filtered_free_count = 0
+
+        for item in specs:
+            provider, model = self._parse_model_spec(item, tier_l, fallback_base=fallback_base)
+            is_free = provider == "google_free"
+            allows_private = not is_free
+
+            if tier_l == "decision" and provider not in ("google", "google_free"):
+                raise ConfigError(
+                    f"层级 'decision' 仅支持 Google Decisions API（google / google_free），实际配置为 {provider}:{model}"
+                )
+
+            if scope_l == "private" and not allows_private:
+                filtered_free_count += 1
+                continue
+
+            if provider == "deepseek":
+                key = self.deepseek_api_key
+                base_url = self.deepseek_base_url or DEFAULT_DEEPSEEK_BASE_URL
+                key_name = "DEEPSEEK_API_KEY"
+            elif provider == "google":
+                key = self.google_api_key
+                base_url = (
+                    (self.google_native_base_url or DEFAULT_GOOGLE_NATIVE_BASE_URL)
+                    if tier_l == "decision"
+                    else (self.google_base_url or DEFAULT_GOOGLE_BASE_URL)
+                )
+                key_name = "GOOGLE_API_KEY"
+            elif provider == "google_free":
+                key = self.google_free_api_key
+                base_url = (
+                    (self.google_native_base_url or DEFAULT_GOOGLE_NATIVE_BASE_URL)
+                    if tier_l == "decision"
+                    else (self.google_free_base_url or DEFAULT_GOOGLE_BASE_URL)
+                )
+                key_name = "GOOGLE_FREE_API_KEY"
+            else:
+                key = self.llm_api_key
+                base_url = self.llm_base_url
+                key_name = "LLM_API_KEY"
+
+            if _is_missing_or_placeholder(key):
+                raise ConfigError(
+                    f"层级 {tier_l!r} 路由到 {provider}:{model}，但缺少有效 {key_name}（请检查 .env）"
+                )
+            if not base_url or not base_url.strip():
+                raise ConfigError(f"层级 {tier_l!r} 缺少有效 Base URL（provider={provider}）")
+
+            norm_url = base_url.rstrip("/")
+            dedup_key = (provider, model, norm_url)
+            if dedup_key in seen:
+                continue
+            seen.add(dedup_key)
+            assert key is not None
+            endpoints.append(
+                LlmEndpoint(
+                    tier=tier_l,
+                    provider=provider,
+                    model=model,
+                    api_key=key,
+                    base_url=norm_url,
+                    is_free_tier=is_free,
+                    allows_private_data=allows_private,
+                )
             )
-        if not base_url or not base_url.strip():
-            raise ConfigError(f"层级 {tier_l!r} 缺少有效 Base URL（provider={provider}）")
 
-        assert key is not None
-        return LlmEndpoint(
-            tier=tier_l,
-            provider=provider,
-            model=model,
-            api_key=key,
-            base_url=base_url.rstrip("/"),
-        )
+        if not endpoints:
+            if scope_l == "private" and filtered_free_count > 0:
+                raise ConfigError(
+                    f"层级 {tier_l!r} 处于 private 隐私作用域，已强制过滤 {filtered_free_count} 个 google_free 免费节点，"
+                    f"但未配置可用的付费兜底模型（请在 LLM_MODEL_{tier_l.upper()} 链路末尾追加付费模型，如 google:gemini-helium 或 deepseek:deepseek-flash）"
+                )
+            raise ConfigError(f"层级 {tier_l!r} 未解析出任何可用模型端点")
 
-    def require_credentials(self, names: list[str]) -> None:
+        return endpoints
+
+    def resolve_llm_tier(self, tier: str, *, privacy_scope: str = "public") -> LlmEndpoint:
+        """
+        解析指定层级或细粒度任务角色对应的首选 API 密钥、端点与模型名（向后兼容接口）。
+        """
+        return self.resolve_llm_tier_chain(tier, privacy_scope=privacy_scope)[0]
+
+    def require_credentials(
+        self, names: list[str], *, privacy_scope: str = "public"
+    ) -> None:
         """供需要联网的下游模块在启动前显式校验所需密钥，禁止静默失败。"""
         tier_aliases = {
             "LLM_FAST": "fast",
@@ -221,6 +313,7 @@ class AppConfig:
             "LLM_EXTRACTOR": "extractor",
             "LLM_REPAIR": "repair",
             "LLM_AUDITOR": "auditor",
+            "LLM_DECISION": "decision",
         }
         mapping = {
             "FMP_API_KEY": self.fmp_api_key,
@@ -229,6 +322,9 @@ class AppConfig:
             "DEEPSEEK_BASE_URL": self.deepseek_base_url,
             "GOOGLE_API_KEY": self.google_api_key,
             "GOOGLE_BASE_URL": self.google_base_url,
+            "GOOGLE_FREE_API_KEY": self.google_free_api_key,
+            "GOOGLE_FREE_BASE_URL": self.google_free_base_url,
+            "GOOGLE_NATIVE_BASE_URL": self.google_native_base_url,
             "LLM_API_KEY": self.llm_api_key,
             "LLM_BASE_URL": self.llm_base_url,
             "LLM_MODEL_FAST": self.llm_model_fast,
@@ -238,12 +334,13 @@ class AppConfig:
             "LLM_MODEL_EXTRACTOR": self.llm_model_extractor,
             "LLM_MODEL_REPAIR": self.llm_model_repair,
             "LLM_MODEL_AUDITOR": self.llm_model_auditor,
+            "LLM_MODEL_DECISION": self.llm_model_decision,
         }
         missing: list[str] = []
         for name in names:
             if name in tier_aliases:
-                # 触发按层级的完整密钥+URL校验
-                self.resolve_llm_tier(tier_aliases[name])
+                # 触发按层级的完整链路密钥+URL+隐私边界校验
+                self.resolve_llm_tier_chain(tier_aliases[name], privacy_scope=privacy_scope)
                 continue
             if name not in mapping:
                 raise ConfigError(f"未知配置项: {name}")
@@ -267,6 +364,9 @@ class AppConfig:
             "DEEPSEEK_BASE_URL": self.deepseek_base_url or "<NOT_SET>",
             "GOOGLE_API_KEY": _mask_secret(self.google_api_key),
             "GOOGLE_BASE_URL": self.google_base_url or "<NOT_SET>",
+            "GOOGLE_FREE_API_KEY": _mask_secret(self.google_free_api_key),
+            "GOOGLE_FREE_BASE_URL": self.google_free_base_url or "<NOT_SET>",
+            "GOOGLE_NATIVE_BASE_URL": self.google_native_base_url or "<NOT_SET>",
             "LLM_API_KEY": _mask_secret(self.llm_api_key),
             "LLM_BASE_URL": self.llm_base_url or "<NOT_SET>",
             "LLM_MODEL_FAST": self.llm_model_fast or "<NOT_SET>",
@@ -280,6 +380,7 @@ class AppConfig:
             or f"<fallback:fast={self.llm_model_fast or '<NOT_SET>'}>",
             "LLM_MODEL_AUDITOR": self.llm_model_auditor
             or f"<fallback:curator={self.llm_model_curator or '<NOT_SET>'}>",
+            "LLM_MODEL_DECISION": self.llm_model_decision or "<DISABLED>",
         }
 
 
@@ -328,6 +429,7 @@ def load_config(
     model_extractor = get_val("LLM_MODEL_EXTRACTOR")
     model_repair = get_val("LLM_MODEL_REPAIR")
     model_auditor = get_val("LLM_MODEL_AUDITOR")
+    model_decision = get_val("LLM_MODEL_DECISION")
 
     return AppConfig(
         project_root=root,
@@ -356,6 +458,10 @@ def load_config(
         llm_model_extractor=model_extractor,
         llm_model_repair=model_repair,
         llm_model_auditor=model_auditor,
+        google_free_api_key=get_val("GOOGLE_FREE_API_KEY"),
+        google_free_base_url=get_val("GOOGLE_FREE_BASE_URL", DEFAULT_GOOGLE_BASE_URL),
+        google_native_base_url=get_val("GOOGLE_NATIVE_BASE_URL", DEFAULT_GOOGLE_NATIVE_BASE_URL),
+        llm_model_decision=model_decision,
     )
 
 

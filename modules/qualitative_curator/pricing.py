@@ -29,17 +29,36 @@ DEFAULT_MODEL_PRICING: dict[str, dict[str, Any]] = {
     "google:gemini-4-neon": {
         "currency": "USD",
         "input_per_1m": 3.00,
+        "input_cache_hit_per_1m": 0.15,
         "output_per_1m": 15.00,
+    },
+    "google:gemini-helium": {
+        "currency": "USD",
+        "input_per_1m": 1.50,
+        "input_cache_hit_per_1m": 0.075,
+        "output_per_1m": 7.50,
     },
     "google:gemini-4-hydrogen": {
         "currency": "USD",
         "input_per_1m": 1.50,
+        "input_cache_hit_per_1m": 0.075,
         "output_per_1m": 7.50,
     },
     "google:gemini-3.5-flash-lite": {
         "currency": "USD",
         "input_per_1m": 0.30,
+        "input_cache_hit_per_1m": 0.03,
         "output_per_1m": 2.50,
+    },
+    "google:gemini-decision-2": {
+        "currency": "USD",
+        "input_per_1m": 0.10,
+        "output_per_1m": 0.00,
+    },
+    "google:gemini-decision-1": {
+        "currency": "USD",
+        "input_per_1m": 0.10,
+        "output_per_1m": 0.00,
     },
     "deepseek:deepseek-flash": {
         "currency": "CNY",
@@ -115,7 +134,22 @@ def load_pricing_config(
                 if isinstance(custom_models, dict):
                     for k, v in custom_models.items():
                         if isinstance(v, dict):
-                            models[str(k)] = dict(v)
+                            key_s = str(k)
+                            base_rule = models.get(key_s)
+                            if isinstance(base_rule, dict):
+                                merged = dict(base_rule)
+                                for rk, rv in v.items():
+                                    if (
+                                        rk in ("peak", "offpeak")
+                                        and isinstance(rv, dict)
+                                        and isinstance(merged.get(rk), dict)
+                                    ):
+                                        merged[rk] = {**merged[rk], **rv}
+                                    else:
+                                        merged[rk] = rv
+                                models[key_s] = merged
+                            else:
+                                models[key_s] = dict(v)
                     source = str(cfg_path)
         except (OSError, json.JSONDecodeError) as exc:
             logger.warning("Failed to load custom pricing config %s; using builtin defaults: %s", cfg_path, exc)
@@ -134,7 +168,23 @@ def load_pricing_config(
     return {"usd_to_cny": usd_to_cny, "models": models, "source": source}
 
 
+_FREE_TIER_RULE: dict[str, Any] = {
+    "currency": "USD",
+    "input_per_1m": 0.0,
+    "input_cache_hit_per_1m": 0.0,
+    "output_per_1m": 0.0,
+    "billing_tier": "free",
+}
+
+
+def is_free_model_tag(model_tag: str) -> bool:
+    """判断模型标签是否属于免费层提供商（google_free:*）。"""
+    return str(model_tag or "").strip().lower().startswith("google_free:")
+
+
 def _resolve_model_rule(model_tag: str, models: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+    if is_free_model_tag(model_tag):
+        return _FREE_TIER_RULE
     if model_tag in models:
         return models[model_tag]
     low = model_tag.lower()
@@ -317,6 +367,7 @@ def calculate_usage_cost(
             c_usd = native_cost
             c_cny = native_cost * rate
 
+        entry["billing_tier"] = str(rule.get("billing_tier") or "paid")
         entry["native_currency"] = currency
         entry["cost_usd"] = round(c_usd, 6)
         entry["cost_cny"] = round(c_cny, 4)

@@ -11,6 +11,8 @@ from modules.qualitative_curator.locale import (
     resolve_output_lang,
 )
 
+from .decision_gate import prescreen_kill_criteria_with_decisions
+
 ALLOWED_KILL_STATUSES = frozenset({"SAFE", "APPROACHING", "TRIGGERED", "INSUFFICIENT_DATA"})
 ALERT_KILL_STATUSES = frozenset({"APPROACHING", "TRIGGERED"})
 
@@ -45,6 +47,8 @@ def evaluate_kill_criteria_with_llm(
     knowledge: dict[str, Any] | None,
     escalate_on_alert: bool = True,
     output_lang: str | None = None,
+    decisions_client: Any = None,
+    use_decision_gate: bool = True,
 ) -> dict[str, Any]:
     """
     Two-stage falsification-criteria evaluation:
@@ -100,6 +104,39 @@ def evaluate_kill_criteria_with_llm(
         "valuation": delta_result["current_snapshot"].get("valuation"),
     }
 
+    pending_promises = [p for p in promises if p.get("status") == "pending"]
+    responses: list[LlmResponse] = []
+
+    cfg = getattr(llm_client, "config", None)
+    if use_decision_gate and cfg is not None and (
+        decisions_client is not None or cfg.has_decision_model()
+    ):
+        kc_gate = prescreen_kill_criteria_with_decisions(
+            cfg,
+            ticker=ticker,
+            archetype=archetype,
+            compact_snapshot=compact_snapshot,
+            detected_signals=delta_result["signals"],
+            kill_criteria=kill_criteria,
+            pending_promises=pending_promises,
+            decisions_client=decisions_client,
+        )
+        responses.extend(kc_gate["responses"])
+        if kc_gate["early_exit"]:
+            return {
+                "ticker": ticker,
+                "model": kc_gate["model"],
+                "triage_model": kc_gate["model"],
+                "auditor_model": None,
+                "escalated": False,
+                "overall_risk_note": (
+                    "All falsification criteria screened SAFE/INSUFFICIENT_DATA "
+                    "at high confidence by Decisions pre-screen gate (0 generative tokens)."
+                ),
+                "evaluations": kc_gate["evaluations"],
+                "llm_usage": summarize_llm_responses(responses),
+            }
+
     triage_user_prompt = json.dumps(
         {
             "ticker": ticker,
@@ -107,14 +144,13 @@ def evaluate_kill_criteria_with_llm(
             "detected_signals": delta_result["signals"],
             "current_snapshot": compact_snapshot,
             "kill_criteria": kill_criteria,
-            "pending_promises": [p for p in promises if p.get("status") == "pending"],
+            "pending_promises": pending_promises,
             "output_template": template,
         },
         ensure_ascii=False,
         indent=2,
     )
 
-    responses: list[LlmResponse] = []
     triage_parsed, triage_resp = llm_client.chat_json(
         "triage", triage_sys_prompt, triage_user_prompt, max_tokens=16384
     )

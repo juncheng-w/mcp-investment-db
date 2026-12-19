@@ -1303,9 +1303,13 @@ def generate_briefing(
             if use_map_reduce
             else ["LLM_REASONER", "LLM_REPAIR"]
         )
-        config.require_credentials(req_tiers)
-        # 为强推理模型首包思考/排队留足窗口（360s），同时仍受 600s 总墙钟上限约束
-        llm_client = LlmClient(config, timeout_sec=360.0)
+        config.require_credentials(req_tiers, privacy_scope="private")
+        # L2 简报含私有 04_owner_notes/，强制锁定 private 隐私作用域，代码级阻断 google_free
+        llm_client = LlmClient(
+            config, timeout_sec=360.0, default_privacy_scope="private"
+        )
+    elif type(llm_client) is LlmClient and llm_client.default_privacy_scope != "private":
+        llm_client = llm_client.with_privacy_scope("private")
 
     run_ticker = mandate["tickers"][0] if len(mandate["tickers"]) == 1 else None
     run_id = start_pipeline_run(config, "briefing_engine", ticker=run_ticker)

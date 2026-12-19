@@ -3,7 +3,15 @@
 本模块仅使用 Python 标准库，严禁包含网络请求或业务算账/AI 推理逻辑。
 """
 
-from .config import AppConfig, ConfigError, LlmEndpoint, load_config, parse_dotenv
+from .config import (
+    PRIVACY_SCOPES,
+    SUPPORTED_LLM_PROVIDERS,
+    AppConfig,
+    ConfigError,
+    LlmEndpoint,
+    load_config,
+    parse_dotenv,
+)
 from .logging_utils import create_run_dir, get_logger
 from .manifest import (
     ALLOWED_DOC_TYPES,
@@ -40,6 +48,8 @@ __all__ = [
     "EXPECTED_TABLES",
     "LlmEndpoint",
     "ManifestValidationError",
+    "PRIVACY_SCOPES",
+    "SUPPORTED_LLM_PROVIDERS",
     "StorageError",
     "atomic_write_bytes",
     "atomic_write_text",

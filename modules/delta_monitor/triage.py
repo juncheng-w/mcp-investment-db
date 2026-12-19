@@ -18,6 +18,7 @@ from modules.qualitative_curator.locale import (
     resolve_output_lang,
 )
 
+from .decision_gate import prescreen_events_with_decisions
 from .events import inbox_lock_path, load_event_inbox, save_event_inbox_unlocked
 from .policy import should_escalate_ticker
 
@@ -113,6 +114,8 @@ def triage_pending_events_for_ticker(
     max_batch_size: int = 12,
     force_no_escalate: bool = False,
     output_lang: str | None = None,
+    decisions_client: Any = None,
+    use_decision_gate: bool = True,
 ) -> dict[str, Any]:
     """
     Single-ticker batch event triage and budget-gated escalation review.
@@ -136,84 +139,114 @@ def triage_pending_events_for_ticker(
             "escalated": False,
             "escalation_gate_reason": "No pending events (0 tokens)",
             "auditor_verdict": None,
+            "decision_gate": {"enabled": False, "fast_dropped": 0, "passed_through": 0},
             "llm_usage": summarize_llm_responses([]),
         }
 
     pending_before = sum(1 for r in all_records if r.get("status") == "pending")
     thesis_packet = build_living_thesis_packet(bundle)
 
-    if llm_client is None:
-        config.require_credentials(["LLM_TRIAGE"])
-        llm_client = LlmClient(config)
-
-    triage_sys = (
-        "You are a market-event thesis triage analyst.\n"
-        "Evaluate each pending market event below against the company's active thesis context "
-        "(downside pathways, falsification criteria, pending commitments, and financial snapshot) to "
-        "determine whether the event materially alters the fundamental thesis.\n\n"
-        "Constraints:\n"
-        "1. Never provide buy/sell recommendations, position sizing, or price targets. Never invent figures.\n"
-        "2. Classify routine news, procedural filings, and market commentary as `NO_IMPACT`; avoid exaggerating noise.\n"
-        "3. `verdict` must be exactly one of: `NO_IMPACT`, `REINFORCES`, `CHALLENGES`.\n"
-        "4. `severity` must be exactly one of: `NONE`, `WATCH`, `CRITICAL`.\n"
-        "5. " + lang_directive + "\n"
-        "6. Output strictly one valid JSON object."
-    )
-
-    events_input = [
-        {
-            "event_id": r["event_id"],
-            "source": r.get("source"),
-            "published_at": r.get("published_at"),
-            "high_signal": bool(r.get("high_signal")),
-            "title": r.get("title"),
-            "summary": r.get("summary"),
-        }
-        for r in batch
-    ]
-    triage_user = json.dumps(
-        {
-            "active_thesis_context": thesis_packet,
-            "pending_events": events_input,
-            "output_template": {
-                "event_assessments": [
-                    {
-                        "event_id": "Exact event_id from pending_events",
-                        "verdict": "NO_IMPACT | REINFORCES | CHALLENGES",
-                        "severity": "NONE | WATCH | CRITICAL",
-                        "matched_criterion": "Matched falsification criterion, downside pathway, or commitment (empty string if none)",
-                        "rationale": "1-2 concise, objective sentences explaining the assessment",
-                    }
-                ]
-            },
-        },
-        ensure_ascii=False,
-        indent=2,
-    )
-
     responses: list[LlmResponse] = []
-    parsed, triage_resp = llm_client.chat_json("triage", triage_sys, triage_user, max_tokens=16384)
-    responses.append(triage_resp)
-
     by_id: dict[str, dict[str, Any]] = {}
-    for item in parsed.get("event_assessments") or []:
-        if not isinstance(item, dict):
-            continue
-        eid = str(item.get("event_id") or "").strip()
-        if not eid:
-            continue
-        verdict = str(item.get("verdict") or "NO_IMPACT").strip().upper()
-        if verdict not in ALLOWED_EVENT_VERDICTS:
-            verdict = "NO_IMPACT"
-        severity = str(item.get("severity") or "NONE").strip().upper()
-        if severity not in ALLOWED_EVENT_SEVERITIES:
-            severity = "WATCH" if verdict == "CHALLENGES" else "NONE"
-        by_id[eid] = {
-            "verdict": verdict,
-            "severity": severity,
-            "matched_criterion": str(item.get("matched_criterion") or "").strip(),
-            "rationale": str(item.get("rationale") or "").strip(),
-        }
+    passthrough_batch: list[dict[str, Any]] = list(batch)
+    passthrough_meta: dict[str, dict[str, Any]] = {}
+    decision_gate_stats: dict[str, Any] = {
+        "enabled": False,
+        "fast_dropped": 0,
+        "passed_through": len(batch),
+    }
+
+    if use_decision_gate and (decisions_client is not None or config.has_decision_model()):
+        gate_res = prescreen_events_with_decisions(
+            config,
+            ticker=norm_t,
+            thesis_packet=thesis_packet,
+            batch=batch,
+            decisions_client=decisions_client,
+        )
+        responses.extend(gate_res["responses"])
+        by_id.update(gate_res["fast_dropped"])
+        passthrough_batch = gate_res["passthrough"]
+        passthrough_meta = gate_res["passthrough_meta"]
+        decision_gate_stats = gate_res["gate_stats"]
+
+    triage_model_tag: str | None = decision_gate_stats.get("model")
+    if passthrough_batch:
+        if llm_client is None:
+            config.require_credentials(["LLM_TRIAGE"])
+            llm_client = LlmClient(config)
+
+        triage_sys = (
+            "You are a market-event thesis triage analyst.\n"
+            "Evaluate each pending market event below against the company's active thesis context "
+            "(downside pathways, falsification criteria, pending commitments, and financial snapshot) to "
+            "determine whether the event materially alters the fundamental thesis.\n\n"
+            "Constraints:\n"
+            "1. Never provide buy/sell recommendations, position sizing, or price targets. Never invent figures.\n"
+            "2. Classify routine news, procedural filings, and market commentary as `NO_IMPACT`; avoid exaggerating noise.\n"
+            "3. `verdict` must be exactly one of: `NO_IMPACT`, `REINFORCES`, `CHALLENGES`.\n"
+            "4. `severity` must be exactly one of: `NONE`, `WATCH`, `CRITICAL`.\n"
+            "5. " + lang_directive + "\n"
+            "6. Output strictly one valid JSON object."
+        )
+
+        events_input = [
+            {
+                "event_id": r["event_id"],
+                "source": r.get("source"),
+                "published_at": r.get("published_at"),
+                "high_signal": bool(r.get("high_signal")),
+                "title": r.get("title"),
+                "summary": r.get("summary"),
+            }
+            for r in passthrough_batch
+        ]
+        triage_user = json.dumps(
+            {
+                "active_thesis_context": thesis_packet,
+                "pending_events": events_input,
+                "output_template": {
+                    "event_assessments": [
+                        {
+                            "event_id": "Exact event_id from pending_events",
+                            "verdict": "NO_IMPACT | REINFORCES | CHALLENGES",
+                            "severity": "NONE | WATCH | CRITICAL",
+                            "matched_criterion": "Matched falsification criterion, downside pathway, or commitment (empty string if none)",
+                            "rationale": "1-2 concise, objective sentences explaining the assessment",
+                        }
+                    ]
+                },
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+        parsed, triage_resp = llm_client.chat_json("triage", triage_sys, triage_user, max_tokens=16384)
+        responses.append(triage_resp)
+        triage_model_tag = triage_resp.model_tag
+
+        for item in parsed.get("event_assessments") or []:
+            if not isinstance(item, dict):
+                continue
+            eid = str(item.get("event_id") or "").strip()
+            if not eid:
+                continue
+            verdict = str(item.get("verdict") or "NO_IMPACT").strip().upper()
+            if verdict not in ALLOWED_EVENT_VERDICTS:
+                verdict = "NO_IMPACT"
+            severity = str(item.get("severity") or "NONE").strip().upper()
+            if severity not in ALLOWED_EVENT_SEVERITIES:
+                severity = "WATCH" if verdict == "CHALLENGES" else "NONE"
+            entry_info: dict[str, Any] = {
+                "verdict": verdict,
+                "severity": severity,
+                "matched_criterion": str(item.get("matched_criterion") or "").strip(),
+                "rationale": str(item.get("rationale") or "").strip(),
+                "triage_model": triage_resp.model_tag,
+            }
+            if eid in passthrough_meta:
+                entry_info.update(passthrough_meta[eid])
+            by_id[eid] = entry_info
 
     now_iso = utc_now_iso()
     batch_ids = {r["event_id"] for r in batch}
@@ -225,19 +258,19 @@ def triage_pending_events_for_ticker(
         eid = rec.get("event_id")
         if eid not in batch_ids:
             continue
-        res_info = by_id.get(
-            str(eid),
-            {
+        res_info = by_id.get(str(eid))
+        if res_info is None:
+            res_info = {
                 "verdict": "NO_IMPACT",
                 "severity": "NONE",
                 "matched_criterion": "",
                 "rationale": "No material thesis impact flagged during batch triage.",
-            },
-        )
+                **(passthrough_meta.get(str(eid)) or {}),
+            }
         rec["status"] = "triaged"
         rec["triage_result"] = {
             **res_info,
-            "triage_model": triage_resp.model_tag,
+            "triage_model": res_info.get("triage_model") or triage_model_tag,
             "triaged_at": now_iso,
         }
         v = res_info["verdict"]
@@ -350,5 +383,6 @@ def triage_pending_events_for_ticker(
         "escalation_gate_reason": gate_reason,
         "auditor_verdict": auditor_verdict,
         "auditor_error": auditor_error,
+        "decision_gate": decision_gate_stats,
         "llm_usage": summarize_llm_responses(responses),
     }
