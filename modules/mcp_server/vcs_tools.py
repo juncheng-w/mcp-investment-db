@@ -253,3 +253,22 @@ def dispatch_vcs_tool(
         raise ValueError(str(exc)) from exc
 
     raise ValueError(f"Unknown VCS tool: {name!r}")
+
+
+# Unified ToolGroup protocol interface (RFC-005)
+TOOL_NAMES: frozenset[str] = VCS_TOOL_NAMES
+
+
+def list_tool_definitions(config: AppConfig) -> list[dict[str, Any]]:
+    return get_vcs_tool_definitions(config)
+
+
+def dispatch_tool(
+    name: str,
+    args: dict[str, Any],
+    *,
+    config: AppConfig,
+    jobs: Any = None,
+) -> dict[str, Any]:
+    _ = jobs
+    return dispatch_vcs_tool(config, name, args)
