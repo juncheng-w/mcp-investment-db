@@ -13,21 +13,22 @@ from modules.core_store import AppConfig, validate_ticker
 
 from .clock import ClockProtocol, ensure_clock, format_utc_iso, parse_iso_utc
 from .context_capture import capture_context_snapshot, extract_note_metadata
-from .queries import get_head_commit
+from .queries import get_head_commit, scope_order_map
 from .schema import get_vcs_connection, init_vcs_db, resolve_vcs_db_path
 from .store import compute_blob_hash, normalize_markdown, record_commit
 from .vocab import (
     DEFAULT_BRANCH,
     MACRO_TARGET_ID,
     LogicVcsError,
+    load_vocab,
     normalize_scope_target,
     validate_branch,
 )
 
-_SCOPE_ORDER = {"macro": 0, "theme": 1, "ticker": 2}
 _MACRO_HIST_RE = re.compile(r"^MACRO_MARKET_(\d{8}_\d{6})_([a-f0-9]+|pre_rollback)\.md$")
 _THEME_HIST_RE = re.compile(r"^THEME_([A-Za-z0-9_-]+)_(\d{8}_\d{6})_([a-f0-9]+|pre_rollback)\.md$")
 _TICKER_HIST_RE = re.compile(r"^([A-Z0-9][A-Z0-9.\-]{0,15})_(\d{8}_\d{6})_([a-f0-9]+|pre_rollback)\.md$")
+_EMBEDDED_DATE_RE = re.compile(r"\*\*`(\d{4}-\d{2}-\d{2})`")
 
 
 def discover_workspace_notes(config: AppConfig) -> list[dict[str, Any]]:
@@ -61,7 +62,8 @@ def discover_workspace_notes(config: AppConfig) -> list[dict[str, Any]]:
             continue
         notes.append({"scope": "ticker", "target_id": nt, "path": p})
 
-    notes.sort(key=lambda item: (_SCOPE_ORDER.get(item["scope"], 9), item["target_id"]))
+    s_order = scope_order_map(load_vocab(config))
+    notes.sort(key=lambda item: (s_order.get(item["scope"], 9), item["target_id"]))
     return notes
 
 
@@ -97,6 +99,7 @@ def get_workspace_status(
 ) -> dict[str, Any]:
     """Compare active workspace Markdown files against HEAD in logic_vcs.sqlite."""
     norm_branch = validate_branch(branch)
+    s_order = scope_order_map(load_vocab(config))
     notes = discover_workspace_notes(config)
     if scope:
         if target_id:
@@ -104,6 +107,8 @@ def get_workspace_status(
             notes = [n for n in notes if n["scope"] == fs and n["target_id"] == ft]
         else:
             fs = scope.strip().lower()
+            if fs not in s_order:
+                raise LogicVcsError(f"Invalid scope filter: {scope!r}")
             notes = [n for n in notes if n["scope"] == fs]
 
     untracked: list[dict[str, Any]] = []
@@ -191,7 +196,8 @@ def sync_manual_edits(
     pending: list[tuple[str, dict[str, Any]]] = [
         ("create", item) for item in status["untracked"]
     ] + [("revise", item) for item in status["modified"]]
-    pending.sort(key=lambda pair: (_SCOPE_ORDER.get(pair[1]["scope"], 9), pair[1]["target_id"]))
+    s_order = scope_order_map(load_vocab(config))
+    pending.sort(key=lambda pair: (s_order.get(pair[1]["scope"], 9), pair[1]["target_id"]))
 
     eff_date = clk.as_of_date()
     for action_type, item in pending:
@@ -311,39 +317,29 @@ def import_genesis(
                 except ValueError:
                     pass
             events_by_target.setdefault((sc, tid), []).append(
-                {
-                    "scope": sc,
-                    "target_id": tid,
-                    "content": content,
-                    "meta": meta,
-                    "dt": chosen_dt,
-                    "is_live": False,
-                    "genesis_source": f"_history/{p.name}",
-                }
+                {"scope": sc, "target_id": tid, "content": content, "meta": meta, "dt": chosen_dt, "is_live": False, "genesis_source": f"_history/{p.name}"}
             )
 
     for note in discover_workspace_notes(config):
         sc, tid, path = note["scope"], note["target_id"], note["path"]
         content = path.read_text(encoding="utf-8")
         meta = extract_note_metadata(sc, content)
-        mtime_dt = datetime.fromtimestamp(path.stat().st_mtime, tz=timezone.utc).replace(microsecond=0)
-        chosen_dt = mtime_dt
+        chosen_dt: datetime | None = None
         if meta["last_updated"]:
             try:
                 chosen_dt = parse_iso_utc(meta["last_updated"])
             except ValueError:
-                pass
+                chosen_dt = None
+        if chosen_dt is None:
+            hist_dates = _EMBEDDED_DATE_RE.findall(content)
+            if hist_dates:
+                chosen_dt = parse_iso_utc(f"{max(hist_dates)}T00:00:00Z")
+        if chosen_dt is None:
+            prior = [e["dt"] for e in events_by_target.get((sc, tid), [])]
+            chosen_dt = (max(prior) + timedelta(seconds=1)) if prior else clk.now_utc().replace(microsecond=0)
         rel_name = path.relative_to(config.owner_notes_dir).as_posix()
         events_by_target.setdefault((sc, tid), []).append(
-            {
-                "scope": sc,
-                "target_id": tid,
-                "content": content,
-                "meta": meta,
-                "dt": chosen_dt,
-                "is_live": True,
-                "genesis_source": rel_name,
-            }
+            {"scope": sc, "target_id": tid, "content": content, "meta": meta, "dt": chosen_dt, "is_live": True, "genesis_source": rel_name}
         )
 
     # Deduplicate consecutive identical blobs & enforce per-target monotonic timestamps
@@ -369,11 +365,12 @@ def import_genesis(
             prev_dt = dt
             timeline_events.append(ev)
 
+    s_order = scope_order_map(load_vocab(config))
     # Global chronological sort: macro -> theme -> ticker at same timestamp
     timeline_events.sort(
         key=lambda e: (
             e["dt"],
-            _SCOPE_ORDER.get(e["scope"], 9),
+            s_order.get(e["scope"], 9),
             e["target_id"],
             1 if e["is_live"] else 0,
             e["genesis_source"],
@@ -386,6 +383,13 @@ def import_genesis(
         if ev["genesis_source"] in existing_sources:
             skipped_count += 1
             continue
+        if ev["is_live"]:
+            cur_head = get_head_commit(
+                config, scope=ev["scope"], target_id=ev["target_id"], branch=norm_branch, db_path=resolved_db
+            )
+            if cur_head is not None and cur_head["blob_hash"] == ev["blob_hash"]:
+                skipped_count += 1
+                continue
         ts_iso = format_utc_iso(ev["dt"])
         eff_date = ts_iso[:10]
         snap = capture_context_snapshot(

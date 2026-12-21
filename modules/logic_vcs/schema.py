@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 from pathlib import Path
 from urllib.parse import quote
 
 from modules.core_store import AppConfig
+from modules.core_store.manifest import file_lock
 
 from .clock import ClockProtocol, ensure_clock
 from .vocab import LogicVcsError, LogicVcsIntegrityError
+
+_LOGGER = logging.getLogger("logic_vcs")
 
 EXPECTED_TABLES: frozenset[str] = frozenset(
     {
@@ -19,6 +23,19 @@ EXPECTED_TABLES: frozenset[str] = frozenset(
         "commit_upstream_refs",
         "logic_refs",
         "logic_tags",
+    }
+)
+
+EXPECTED_TRIGGERS: frozenset[str] = frozenset(
+    {
+        "trg_logic_blobs_no_update",
+        "trg_logic_blobs_no_delete",
+        "trg_logic_commits_no_update",
+        "trg_logic_commits_no_delete",
+        "trg_commit_context_snapshots_no_update",
+        "trg_commit_context_snapshots_no_delete",
+        "trg_commit_upstream_refs_no_update",
+        "trg_commit_upstream_refs_no_delete",
     }
 )
 
@@ -67,6 +84,7 @@ def init_vcs_db(
     *,
     db_path: Path | None = None,
     clock: ClockProtocol | None = None,
+    _lock_held: bool = False,
 ) -> Path:
     """Idempotently initialize logic_vcs.sqlite from contracts/logic_vcs_tables.sql."""
     clk = ensure_clock(clock)
@@ -78,25 +96,31 @@ def init_vcs_db(
         raise LogicVcsError(f"Missing Logic VCS DDL contract: {sql_path}")
     ddl = sql_path.read_text(encoding="utf-8")
 
-    resolved.parent.mkdir(parents=True, exist_ok=True)
-    conn = get_vcs_connection(config, db_path=resolved, read_only=False)
-    try:
+    def _run_init() -> None:
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        conn = get_vcs_connection(config, db_path=resolved, read_only=False)
         try:
-            conn.execute("PRAGMA journal_mode = WAL;")
-        except sqlite3.OperationalError:
-            # Skip WAL switching on read-only/restricted filesystems
-            pass
-        conn.executescript(ddl)
-        rows = conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';"
-        ).fetchall()
-        existing_tables = {str(r["name"]) for r in rows}
-    finally:
-        conn.close()
+            try:
+                conn.execute("PRAGMA journal_mode = WAL;")
+            except sqlite3.OperationalError as exc:
+                _LOGGER.warning("Skipping WAL mode on %s: %s", resolved, exc)
+            conn.executescript(ddl)
+            rows = conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';"
+            ).fetchall()
+            existing_tables = {str(r["name"]) for r in rows}
+        finally:
+            conn.close()
 
-    missing = EXPECTED_TABLES - existing_tables
-    if missing:
-        raise LogicVcsIntegrityError(
-            f"Logic VCS DB missing expected tables after init: {', '.join(sorted(missing))}"
-        )
+        missing = EXPECTED_TABLES - existing_tables
+        if missing:
+            raise LogicVcsIntegrityError(
+                f"Logic VCS DB missing expected tables after init: {', '.join(sorted(missing))}"
+            )
+
+    if _lock_held:
+        _run_init()
+    else:
+        with file_lock(vcs_lock_path(config, resolved)):
+            _run_init()
     return resolved

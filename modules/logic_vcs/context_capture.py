@@ -258,14 +258,15 @@ def extract_note_metadata(scope: str, content: str) -> dict[str, Any]:
 
     archetype: str | None = None
     m_arch = _ARCHETYPE_RE.search(text)
-    if m_arch and m_arch.group(1) != "待确认":
+    if m_arch:
         archetype = m_arch.group(1)
 
     linked: set[str] = set()
     m_themes = _LINKED_THEMES_LINE_RE.search(text)
     if m_themes:
         linked.update(extract_theme_mentions(m_themes.group(1)))
-    linked.update(extract_theme_mentions(text))
+    else:
+        linked.update(extract_theme_mentions(text))
 
     traits: set[str] = set()
     m_traits = _RISK_TRAITS_LINE_RE.search(text)

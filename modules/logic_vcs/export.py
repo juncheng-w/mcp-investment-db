@@ -10,7 +10,7 @@ from typing import Any
 from modules.core_store import AppConfig
 from modules.core_store.manifest import atomic_write_text
 
-from .queries import _fetch_upstream_refs_map
+from .queries import fetch_upstream_refs_map
 from .schema import get_vcs_connection, resolve_vcs_db_path
 from .vocab import DEFAULT_BRANCH, LogicVcsError, validate_branch
 
@@ -96,11 +96,11 @@ def export_backtest_dataset(
             FROM logic_commits c
             LEFT JOIN commit_context_snapshots s ON s.commit_id = c.commit_id
             WHERE {' AND '.join(clauses)}
-            ORDER BY c.effective_date ASC, c.committed_at ASC, c.scope ASC, c.target_id ASC
+            ORDER BY c.effective_date ASC, c.committed_at ASC, c.scope ASC, c.target_id ASC, c.commit_id ASC
             """,
             params,
         ).fetchall()
-        refs_map = _fetch_upstream_refs_map(conn, [str(r["commit_id"]) for r in rows])
+        refs_map = fetch_upstream_refs_map(conn, [str(r["commit_id"]) for r in rows])
     finally:
         conn.close()
 

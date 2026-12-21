@@ -1205,24 +1205,13 @@ def commit_owner_note_update(
             _atomic_write(backup_path, current_md)
             backup_path_str = str(backup_path)
 
-        _atomic_write(note_path, proposal["proposed_content"])
         arch_to_sync = proposal.get("confirmed_archetype_to_sync") or proposal.get("requested_archetype")
-        if target["scope"] == "ticker" and target["ticker"] and arch_to_sync:
-            valid_archetypes = set(load_archetypes(config).keys()) | set(_VALID_ARCHETYPES)
-            if arch_to_sync in valid_archetypes:
-                conn = get_db_connection(config)
-                try:
-                    conn.execute(
-                        "UPDATE companies SET archetype = ?, archetype_confirmed_by_owner = 1, updated_at = ? "
-                        "WHERE ticker = ?",
-                        (arch_to_sync, utc_now_iso(), target["ticker"]),
-                    )
-                    conn.commit()
-                finally:
-                    conn.close()
+        valid_arch = set(load_archetypes(config).keys()) | set(_VALID_ARCHETYPES)
+        sync_arch = arch_to_sync if (target["scope"] == "ticker" and target["ticker"] and arch_to_sync in valid_arch) else None
         vcs_res = sync_and_record_owner_commit(
             config, scope=target["scope"], target_id=target["target_id"],
             prev_md=current_md, new_md=proposal["proposed_content"], proposal=proposal,
+            note_path=note_path, archetype_to_sync=sync_arch,
         )
         proposal["status"] = "committed"
         proposal["committed_at"] = utc_now_iso()
@@ -1317,23 +1306,13 @@ def rollback_owner_note(
         if prev_md is not None:
             ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
             _atomic_write(hist_dir / f"{prefix}{ts}_pre_rollback.md", prev_md)
-        _atomic_write(note_path, restored_content)
-        if target["scope"] == "ticker" and target["ticker"]:
-            arch_match = _CONFIRMED_ARCHETYPE_RE.search(restored_content)
-            valid_archetypes = set(load_archetypes(config).keys()) | set(_VALID_ARCHETYPES)
-            if arch_match and arch_match.group(1) in valid_archetypes:
-                conn = get_db_connection(config)
-                try:
-                    conn.execute(
-                        "UPDATE companies SET archetype = ?, archetype_confirmed_by_owner = 1, updated_at = ? WHERE ticker = ?",
-                        (arch_match.group(1), utc_now_iso(), target["ticker"]),
-                    )
-                    conn.commit()
-                finally:
-                    conn.close()
+        arch_match = _CONFIRMED_ARCHETYPE_RE.search(restored_content)
+        valid_arch = set(load_archetypes(config).keys()) | set(_VALID_ARCHETYPES)
+        sync_arch = arch_match.group(1) if (target["scope"] == "ticker" and target["ticker"] and arch_match and arch_match.group(1) in valid_arch) else None
         vcs_rb = record_owner_rollback_commit(
             config, scope=target["scope"], target_id=target["target_id"],
-            prev_md=prev_md, restored_md=restored_content, restored_from=restored_from_label, reverted_commit_id=commit_id,
+            prev_md=prev_md, restored_md=restored_content, restored_from=restored_from_label,
+            reverted_commit_id=commit_id, note_path=note_path, archetype_to_sync=sync_arch,
         )
     return {
         "status": "rolled_back",
