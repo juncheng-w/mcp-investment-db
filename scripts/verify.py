@@ -32,10 +32,10 @@ LOCKED_PREFIXES: tuple[str, ...] = (
 )
 
 L0_CORE_MODULES: frozenset[str] = frozenset(
-    {"core_store", "sec_ingestor", "market_ingestor", "metrics_engine"}
+    {"core_store", "sec_ingestor", "market_ingestor", "metrics_engine", "virtual_clock"}
 )
 L0_NO_OWNER_NOTES_MODULES: frozenset[str] = frozenset(
-    {"sec_ingestor", "market_ingestor", "metrics_engine"}
+    {"sec_ingestor", "market_ingestor", "metrics_engine", "virtual_clock"}
 )
 L1_BLIND_MODULES: frozenset[str] = frozenset({"qualitative_curator", "delta_monitor"})
 
@@ -224,6 +224,24 @@ def check_architecture_isolation(root: Path) -> CheckResult:
                         f"{rel}:{node.lineno} [{tag}] forbidden '04_owner_notes' literal in '{mod}'"
                     )
 
+    # RFC-002: forbid bare wall-clock calls in virtual_clock (except clock.py) and all of logic_vcs
+    for mod, path in _iter_module_py_files(root, frozenset({"virtual_clock", "logic_vcs"})):
+        if mod == "virtual_clock" and path.name == "clock.py":
+            continue
+        rel = path.relative_to(root).as_posix()
+        try:
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+        except SyntaxError:
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            fn = node.func
+            if isinstance(fn, ast.Attribute) and fn.attr in {"now", "today", "utcnow", "fromtimestamp"} and isinstance(fn.value, ast.Name) and fn.value.id in {"datetime", "date"}:
+                errors.append(f"{rel}:{node.lineno} [CLOCK-ISO] bare wall-clock call '{fn.value.id}.{fn.attr}()' forbidden; inject ResearchClock")
+            elif isinstance(fn, ast.Name) and fn.id == "utc_now_iso":
+                errors.append(f"{rel}:{node.lineno} [CLOCK-ISO] bare 'utc_now_iso()' forbidden; inject ResearchClock")
+
     passed = not errors
     summary = (
         f"PASS ({scanned} L0/L1 source files verified)"
@@ -395,6 +413,30 @@ def check_contract_sync(root: Path) -> CheckResult:
                 vcs_summary = " + logic_vcs vocab synced"
             except Exception as exc:
                 errors.append(f"failed to validate logic_vcs contracts: {exc}")
+
+        claims_sql_path = root / "contracts/logic_claims_tables.sql"
+        if claims_sql_path.is_file() and vcs_vocab_path.is_file():
+            claims_col_map = (
+                ("scope", "scopes"), ("claim_type", "claim_types"),
+                ("uncertainty_band", "uncertainty_bands"), ("status", "claim_statuses"),
+                ("horizon_precision", "horizon_precisions"), ("impact_direction", "impact_directions"),
+                ("impact_weight", "impact_weights"), ("event_source", "event_sources"),
+            )
+            try:
+                vcs_vocab = json.loads(vcs_vocab_path.read_text(encoding="utf-8"))
+                claims_sql = claims_sql_path.read_text(encoding="utf-8")
+                for col, vkey in claims_col_map:
+                    expected_vals = set(vcs_vocab.get(vkey) or [])
+                    m = re.search(rf"CHECK\s*\([^)]*\b{col}\s+IN\s*\(([^)]+)\)", claims_sql, re.IGNORECASE)
+                    if not expected_vals or not m:
+                        errors.append(f"logic_claims_tables.sql CHECK({col}) / vocab.{vkey} missing")
+                        continue
+                    sql_vals = set(re.findall(r"'([^']+)'", m.group(1)))
+                    if sql_vals != expected_vals:
+                        errors.append(f"logic_claims_tables.sql CHECK({col}) drift vs vocab.{vkey}: missing={sorted(expected_vals - sql_vals)}, extra={sorted(sql_vals - expected_vals)}")
+                vcs_summary = " + logic_vcs/claims vocab synced"
+            except Exception as exc:
+                errors.append(f"failed to validate logic_claims contracts: {exc}")
 
     passed = not errors
     summary = (

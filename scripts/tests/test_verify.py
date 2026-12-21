@@ -230,6 +230,75 @@ class TestVerifyGates(unittest.TestCase):
             self.assertFalse(res.passed)
             self.assertTrue(any("logic_vcs_tables.sql CHECK(action_type)" in e for e in res.errors))
 
+    def test_virtual_clock_isolation_and_claims_contract_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_minimal_repo(root)
+            vc_dir = root / "modules/virtual_clock"
+            vc_dir.mkdir(parents=True, exist_ok=True)
+            (vc_dir / "bad_clock.py").write_text(
+                "from datetime import datetime\n"
+                "def f(): return datetime.now()\n",
+                encoding="utf-8",
+            )
+            (vc_dir / "bad_iso.py").write_text(
+                "from pathlib import Path\n"
+                "p = 'data/04_owner_notes/A.md'\n",
+                encoding="utf-8",
+            )
+            res = verify.check_architecture_isolation(root)
+            self.assertFalse(res.passed)
+            self.assertTrue(any("CLOCK-ISO" in e and "bad_clock.py" in e for e in res.errors))
+            self.assertTrue(any("L0-ISOLATION" in e and "bad_iso.py" in e for e in res.errors))
+
+            (root / "contracts/logic_vcs_vocab.json").write_text(
+                json.dumps(
+                    {
+                        "scopes": ["macro", "theme", "ticker"],
+                        "action_types": ["create"],
+                        "driver_categories": ["other"],
+                        "stances": ["constructive"],
+                        "confidence_levels": ["high"],
+                        "holding_horizons": ["long"],
+                        "source_channels": ["mcp_commit"],
+                        "claim_types": ["catalyst_event", "macro_regime"],
+                        "uncertainty_bands": ["low"],
+                        "claim_statuses": ["open"],
+                        "horizon_precisions": ["day"],
+                        "impact_directions": ["reinforces"],
+                        "impact_weights": ["medium"],
+                        "event_sources": ["manual"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (root / "contracts/logic_vcs_tables.sql").write_text(
+                "CREATE TABLE logic_commits (\n"
+                "scope TEXT CHECK (scope IN ('macro', 'theme', 'ticker')),\n"
+                "action_type TEXT CHECK (action_type IN ('create')),\n"
+                "driver_category TEXT CHECK (driver_category IN ('other')),\n"
+                "stance TEXT CHECK (stance IN ('constructive')),\n"
+                "confidence TEXT CHECK (confidence IN ('high')),\n"
+                "holding_horizon TEXT CHECK (holding_horizon IN ('long')),\n"
+                "source_channel TEXT CHECK (source_channel IN ('mcp_commit'))\n);\n",
+                encoding="utf-8",
+            )
+            (root / "contracts/logic_claims_tables.sql").write_text(
+                "CREATE TABLE logic_claims (\n"
+                "scope TEXT CHECK (scope IN ('macro', 'theme', 'ticker')),\n"
+                "claim_type TEXT CHECK (claim_type IN ('catalyst_event')),\n"
+                "uncertainty_band TEXT CHECK (uncertainty_band IS NULL OR uncertainty_band IN ('low')),\n"
+                "status TEXT CHECK (status IN ('open')),\n"
+                "horizon_precision TEXT CHECK (horizon_precision IN ('day')),\n"
+                "impact_direction TEXT CHECK (impact_direction IN ('reinforces')),\n"
+                "impact_weight TEXT CHECK (impact_weight IN ('medium')),\n"
+                "event_source TEXT CHECK (event_source IN ('manual'))\n);\n",
+                encoding="utf-8",
+            )
+            cs = verify.check_contract_sync(root)
+            self.assertFalse(cs.passed)
+            self.assertTrue(any("logic_claims_tables.sql CHECK(claim_type)" in e for e in cs.errors))
+
 
 if __name__ == "__main__":
     unittest.main()

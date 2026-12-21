@@ -1,6 +1,6 @@
 # RFC-002：虚拟时钟（过去回拨 / 未来前拨）与逻辑未来不确定性生命周期
 
-- **状态**：`In Progress`（Owner 已于 2026-12-21 明确批准冻结并解锁 `contracts/` 启动施工；目标版本 `v2.2.0`）
+- **状态**：`Completed`（2026-12-21 已完工验收、合并 `main` 并打 Tag `v2.2.0`；`ADR-028` 归档，`contracts/` 已重锁）
 - **目标版本（Target Release）**：`v2.2.0`（排在 `RFC-005` `v2.1.1` 模块拆包之后）
 - **提出日期**：2026-12-19
 - **所属里程碑**：`M2.2 — V2.0 双时间轴仿真底座与实时逻辑不确定性演化`
@@ -25,12 +25,12 @@
 3. **实时投研缺少“未来不确定性”建模**：财务事实指向过去、永不改变；而投资逻辑永远指向不确定的未来。目前逻辑只有文本覆盖，没有“兑现时间窗口、概率/不确定性评级、被哪条新消息冲击、最终是印证/证伪还是到期未决”的结构化演进链，未来很难做认知校准度（Calibration）复盘。
 
 ### 1.2 本次目标（Goals）
-- [ ] 新建纯确定性 L0 基础设施模块 `modules/virtual_clock/`：提供统一 `ResearchClock`（`LIVE` / `VIRTUAL_PAST` / `VIRTUAL_FUTURE`）、实时公网硬闸门、物理隔离的仿真沙箱运行时，以及严格按 `filing_date <= as_of` 的 Point-in-Time（PoT）只读数据视图。
-- [ ] 严格区分 **基础设施墙钟**（OAuth 过期、HTTP 超时、Job ETA、审计 `recorded_at`，永远用真实系统时间）与 **研究逻辑时钟**（数据切片、逻辑提交、到期扫描、回测截面，统一注入 `ResearchClock`）。
-- [ ] 在 L2 `modules/logic_vcs/` 扩展 `logic_claims`（指向未来的可检验预期）与 `claim_event_impacts`（新消息冲击桥）表及确定性生命周期引擎：
+- [x] 新建纯确定性 L0 基础设施模块 `modules/virtual_clock/`：提供统一 `ResearchClock`（`LIVE` / `VIRTUAL_PAST` / `VIRTUAL_FUTURE`）、实时公网硬闸门、物理隔离的仿真沙箱运行时，以及严格按 `filing_date <= as_of` 的 Point-in-Time（PoT）只读数据视图。
+- [x] 严格区分 **基础设施墙钟**（OAuth 过期、HTTP 超时、Job ETA、审计 `recorded_at`，永远用真实系统时间）与 **研究逻辑时钟**（数据切片、逻辑提交、到期扫描、回测截面，统一注入 `ResearchClock`）。
+- [x] 在 L2 `modules/logic_vcs/` 扩展 `logic_claims`（指向未来的可检验预期）与 `claim_event_impacts`（新消息冲击桥）表及确定性生命周期引擎：
   - 实时场景：新消息到达时，在 L2 层精准匹配并提示受影响的 `open` 预期，支持 Owner 修正逻辑时一键串联 `resulting_commit_id` 与 `supersedes_claim_id`；
   - 时间推进场景：纯确定性 `clock_tick` 扫描全部 `open` 逻辑与预期，输出 `fresh / due_for_review / stale / horizon_expired / upstream_drifted` 体检面板（0 LLM 消耗）。
-- [ ] 保持 `ADR-011` L1 盲审隔离绝对完整：`modules/virtual_clock/` 绝不读 `04_owner_notes/`；所有与 Owner 逻辑/预期对撞的动作全部留在 L2。
+- [x] 保持 `ADR-011` L1 盲审隔离绝对完整：`modules/virtual_clock/` 绝不读 `04_owner_notes/`；所有与 Owner 逻辑/预期对撞的动作全部留在 L2。
 
 ### 1.3 明确非目标（Non-Goals，防范围蔓延）
 - **不修改既有 L0 采集与算账引擎的线上实时行为**：`LIVE` 模式下 `sec_ingestor`、`market_ingestor`、`metrics_engine` 行为 100% 保持不变。
