@@ -12,6 +12,7 @@ from modules.core_store import AppConfig, get_db_connection, load_archetypes
 from modules.core_store.logging_utils import utc_now_iso
 from modules.core_store.manifest import file_lock
 from modules.logic_vcs.bridge import validate_and_pack_vcs_metadata
+from modules.logic_vcs.claims import validate_claims_ops
 from modules.logic_vcs.vocab import LogicVcsError
 
 from .common import (
@@ -91,9 +92,10 @@ def _build_proposal_payload(
     existing_md: str | None,
     proposed_md: str,
     vcs_meta: dict[str, Any],
+    claims_ops: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Build persisted proposal payload (extension seam for RFC-002 claims_ops)."""
-    return {
+    """Build persisted proposal payload (with optional RFC-002 claims_ops)."""
+    payload: dict[str, Any] = {
         "schema_version": "1.2.0",
         "proposal_id": proposal_id,
         "status": "pending",
@@ -114,6 +116,9 @@ def _build_proposal_payload(
         "proposed_content": proposed_md,
         "vcs_meta": vcs_meta,
     }
+    if claims_ops:
+        payload["claims_ops"] = claims_ops
+    return payload
 
 
 def propose_owner_note_update(
@@ -139,6 +144,7 @@ def propose_owner_note_update(
     holding_horizon: str | None = None,
     next_review_date: str | None = None,
     display_title: str | None = None,
+    claims_ops: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """
     第一阶段（Dry-Run 预览）：
@@ -189,6 +195,7 @@ def propose_owner_note_update(
         and norm_risk_traits is None
         and norm_archetype is None
         and not has_section_edits
+        and not claims_ops
     ):
         raise OwnerNotesError(
             "至少需要提供 investment_thesis_and_horizon（或 cycle_horizon_judgment）、"
@@ -290,6 +297,7 @@ def propose_owner_note_update(
             next_review_date=next_review_date,
             display_title=display_title,
         )
+        validated_claims_ops = validate_claims_ops(config, claims_ops)
     except LogicVcsError as exc:
         raise OwnerNotesError(str(exc)) from exc
 
@@ -308,6 +316,7 @@ def propose_owner_note_update(
         existing_md=existing_md,
         proposed_md=proposed_md,
         vcs_meta=vcs_meta,
+        claims_ops=validated_claims_ops,
     )
     p_path = _proposals_dir(config) / f"{proposal_id}.json"
     with file_lock(config.owner_notes_dir / f".{target['history_prefix']}lock"):

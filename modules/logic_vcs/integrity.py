@@ -9,7 +9,13 @@ from typing import Any
 
 from modules.core_store import AppConfig
 
-from .schema import EXPECTED_TABLES, EXPECTED_TRIGGERS, get_vcs_connection
+from .schema import (
+    CLAIMS_TABLES,
+    CLAIMS_TRIGGERS,
+    EXPECTED_TABLES,
+    EXPECTED_TRIGGERS,
+    get_vcs_connection,
+)
 from .store import build_unified_diff, compute_commit_id
 
 
@@ -64,6 +70,18 @@ def verify_chain(config: AppConfig, *, db_path: Path | None = None) -> dict[str,
             errors.append(
                 f"Missing append-only immutability triggers: {', '.join(sorted(missing_triggers))}"
             )
+
+        if tables & CLAIMS_TABLES:
+            missing_claims_tables = CLAIMS_TABLES - tables
+            if missing_claims_tables:
+                errors.append(
+                    f"Missing RFC-002 claims tables: {', '.join(sorted(missing_claims_tables))}"
+                )
+            missing_claims_triggers = CLAIMS_TRIGGERS - triggers
+            if missing_claims_triggers:
+                errors.append(
+                    f"Missing RFC-002 claims immutability triggers: {', '.join(sorted(missing_claims_triggers))}"
+                )
 
         blobs_by_hash: dict[str, str] = {}
         for row in conn.execute("SELECT blob_hash, content, byte_size FROM logic_blobs").fetchall():

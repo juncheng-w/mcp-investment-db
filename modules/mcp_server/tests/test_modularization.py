@@ -116,6 +116,9 @@ class TestRfc005Modularization(unittest.TestCase):
             "time_travel_logic",
             "tag_logic_state",
             "sync_manual_logic_notes",
+            "get_logic_health_tick",
+            "list_logic_claims",
+            "link_event_to_claims",
         ]
         cfg = load_config()
         with tempfile.TemporaryDirectory() as td:
@@ -145,10 +148,10 @@ class TestRfc005Modularization(unittest.TestCase):
 
             reg_ext = McpToolRegistry(cfg, jm, tool_groups=(*_TOOL_GROUPS, g3_extra))
             ext_names = [t["name"] for t in reg_ext.list_tools()]
-            self.assertEqual(len(ext_names), 24)
+            self.assertEqual(len(ext_names), 27)
             self.assertEqual(ext_names[-1], "future_clock_tool")
             self.assertEqual(ext_names[0], "list_companies")
-            self.assertEqual(ext_names[-2], "sync_manual_logic_notes")
+            self.assertEqual(ext_names[-2], "link_event_to_claims")
 
     def test_registry_list_tools_consistency_guards_and_mock_patch(self) -> None:
         from unittest import mock

@@ -1,99 +1,38 @@
-"""ClockProtocol seam and default LiveClock/FixedClock for RFC-001 & RFC-002.
+"""ClockProtocol seam re-exported from L0 modules.virtual_clock (RFC-001 & RFC-002).
 
-IMPORTANT: This is the ONLY file in modules/logic_vcs/ permitted to call datetime.now().
-All other files must accept/use an injected ClockProtocol instance.
+IMPORTANT: No bare datetime.now()/date.today() calls are allowed inside modules/logic_vcs/.
+All live wall-clock access delegates to modules.virtual_clock.clock.
 """
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from pathlib import Path
-from typing import Protocol, runtime_checkable
 
-
-@runtime_checkable
-class ClockProtocol(Protocol):
-    """Minimal clock interface shared between RFC-001 (logic_vcs) and RFC-002 (virtual_clock)."""
-
-    @property
-    def mode(self) -> str: ...
-
-    @property
-    def is_virtual(self) -> bool: ...
-
-    @property
-    def sandbox_id(self) -> str | None: ...
-
-    def now_utc(self) -> datetime: ...
-
-    def today(self) -> date: ...
-
-    def as_of_date(self) -> str: ...
-
-    def wall_now_utc(self) -> datetime: ...
-
-    def assert_live_network_allowed(self, action: str) -> None: ...
-
-    def assert_write_target_allowed(
-        self, target_path: Path, prod_data_dir: Path | None = None
-    ) -> None: ...
-
-
-def normalize_utc_dt(dt: datetime) -> datetime:
-    """Normalize a datetime to timezone-aware UTC."""
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt.astimezone(timezone.utc)
-
-
-def format_utc_iso(dt: datetime) -> str:
-    """Format a datetime as canonical UTC ISO-8601 string (YYYY-MM-DDTHH:MM:SSZ)."""
-    return normalize_utc_dt(dt).strftime("%Y-%m-%dT%H:%M:%SZ")
+from modules.virtual_clock.clock import (
+    ClockProtocol,
+    ResearchClock,
+    ensure_research_clock,
+    format_utc_iso,
+    normalize_utc_dt,
+    parse_as_of_utc,
+)
+from modules.virtual_clock.network_gate import (
+    VirtualClockNetworkBlockedError,
+    VirtualClockWriteViolationError,
+)
 
 
 def parse_iso_utc(raw: str) -> datetime:
     """Parse an ISO-8601 timestamp string into timezone-aware UTC datetime."""
-    cleaned = raw.strip()
-    if cleaned.endswith("Z"):
-        cleaned = cleaned[:-1] + "+00:00"
-    dt = datetime.fromisoformat(cleaned)
-    return normalize_utc_dt(dt)
+    return parse_as_of_utc(raw)
 
 
-class LiveClock:
+class LiveClock(ResearchClock):
     """Default real-time UTC clock (mode='live', zero virtual overrides)."""
 
-    @property
-    def mode(self) -> str:
-        return "live"
-
-    @property
-    def is_virtual(self) -> bool:
-        return False
-
-    @property
-    def sandbox_id(self) -> str | None:
-        return None
-
-    def now_utc(self) -> datetime:
-        return datetime.now(timezone.utc)
-
-    def today(self) -> date:
-        return self.now_utc().date()
-
-    def as_of_date(self) -> str:
-        return self.today().isoformat()
-
-    def wall_now_utc(self) -> datetime:
-        return datetime.now(timezone.utc)
-
-    def assert_live_network_allowed(self, action: str) -> None:
-        _ = action
-
-    def assert_write_target_allowed(
-        self, target_path: Path, prod_data_dir: Path | None = None
-    ) -> None:
-        _ = (target_path, prod_data_dir)
+    def __init__(self) -> None:
+        super().__init__()
 
 
 class FixedClock:
@@ -154,11 +93,13 @@ class FixedClock:
     def wall_now_utc(self) -> datetime:
         if self._wall_override is not None:
             return self._wall_override
-        return datetime.now(timezone.utc)
+        return ResearchClock.live().wall_now_utc()
 
     def assert_live_network_allowed(self, action: str) -> None:
         if self._is_virtual:
-            raise RuntimeError(f"Live network action blocked under virtual clock: {action}")
+            raise VirtualClockNetworkBlockedError(
+                f"Live network action blocked under virtual clock: {action}"
+            )
 
     def assert_write_target_allowed(
         self, target_path: Path, prod_data_dir: Path | None = None
@@ -171,11 +112,23 @@ class FixedClock:
             resolved_target.relative_to(resolved_prod)
         except ValueError:
             return
-        raise RuntimeError(
+        raise VirtualClockWriteViolationError(
             f"Virtual clock blocked write inside production data dir: {resolved_target}"
         )
 
 
 def ensure_clock(clock: ClockProtocol | None = None) -> ClockProtocol:
-    """Return the provided clock or instantiate a default LiveClock."""
-    return clock if clock is not None else LiveClock()
+    """Return the provided clock or instantiate a default LiveClock (ResearchClock.live())."""
+    return ensure_research_clock(clock)
+
+
+__all__ = [
+    "ClockProtocol",
+    "FixedClock",
+    "LiveClock",
+    "ResearchClock",
+    "ensure_clock",
+    "format_utc_iso",
+    "normalize_utc_dt",
+    "parse_iso_utc",
+]

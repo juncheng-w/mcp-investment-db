@@ -14,6 +14,7 @@ from ..owner_notes import (
     read_owner_notes,
     rollback_owner_note,
 )
+from ..clock_tools import get_propose_claims_schema_properties
 from ..vcs_tools import get_propose_vcs_schema_properties
 from .common import ToolExecutionError, _ANNOT_LOCAL_WRITE, _ANNOT_READ_ONLY
 
@@ -162,6 +163,7 @@ def list_tool_definitions(config: AppConfig) -> list[dict[str, Any]]:
                         ),
                     },
                     **get_propose_vcs_schema_properties(config),
+                    **get_propose_claims_schema_properties(config),
                 },
                 "required": ["action_type", "reason_summary"],
             },
@@ -255,6 +257,7 @@ def dispatch_tool(
             holding_horizon=args.get("holding_horizon"),
             next_review_date=args.get("next_review_date"),
             display_title=args.get("display_title"),
+            claims_ops=args.get("claims_ops"),
         )
 
     if name == "commit_owner_note_update":

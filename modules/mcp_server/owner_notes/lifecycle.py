@@ -17,6 +17,10 @@ from modules.logic_vcs.bridge import (
     resolve_rollback_source,
     sync_and_record_owner_commit,
 )
+from modules.logic_vcs.claims import (
+    apply_claims_ops_in_commit,
+    preflight_claims_ops,
+)
 from modules.logic_vcs.vocab import LogicVcsError
 
 from .common import (
@@ -49,7 +53,21 @@ def _apply_commit_hooks(
         if (target["scope"] == "ticker" and target["ticker"] and arch_to_sync in valid_arch)
         else None
     )
-    return sync_and_record_owner_commit(
+    claims_ops = proposal.get("claims_ops") or []
+    try:
+        validated_ops = (
+            preflight_claims_ops(
+                config,
+                scope=target["scope"],
+                target_id=target["target_id"],
+                claims_ops=claims_ops,
+            )
+            if claims_ops
+            else []
+        )
+    except LogicVcsError as exc:
+        raise OwnerNotesError(str(exc)) from exc
+    vcs_res = sync_and_record_owner_commit(
         config,
         scope=target["scope"],
         target_id=target["target_id"],
@@ -59,6 +77,18 @@ def _apply_commit_hooks(
         note_path=note_path,
         archetype_to_sync=sync_arch,
     )
+    if validated_ops:
+        try:
+            vcs_res["claims_result"] = apply_claims_ops_in_commit(
+                config,
+                commit_id=vcs_res["logic_commit_id"],
+                scope=target["scope"],
+                target_id=target["target_id"],
+                claims_ops=validated_ops,
+            )
+        except LogicVcsError as exc:
+            raise OwnerNotesError(str(exc)) from exc
+    return vcs_res
 
 
 def commit_owner_note_update(
@@ -150,6 +180,8 @@ def commit_owner_note_update(
         "logic_commit_id": vcs_res["logic_commit_id"],
         "upstream_refs": vcs_res["upstream_refs"],
     }
+    if "claims_result" in vcs_res:
+        resp["claims_result"] = vcs_res["claims_result"]
     if target["scope"] in ("macro", "theme"):
         resp["affected_tickers"] = find_affected_tickers_for_scope(
             config, scope=target["scope"], theme_id=target["theme_id"]

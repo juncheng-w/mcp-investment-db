@@ -6,7 +6,7 @@ from typing import Any, Sequence
 
 from modules.core_store import AppConfig
 
-from .. import vcs_tools
+from .. import clock_tools, vcs_tools
 from ..jobs import JobManager
 from . import group_dispatch, group_notes, group_query, group_tracking
 from .common import ToolExecutionError, ToolGroup
@@ -17,6 +17,7 @@ _TOOL_GROUPS: tuple[ToolGroup, ...] = (
     group_dispatch,
     group_tracking,
     vcs_tools,
+    clock_tools,
 )
 
 # Canonical ordering preserving exact v2.1.0 list_tools() sequence;

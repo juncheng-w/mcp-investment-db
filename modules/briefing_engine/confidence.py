@@ -8,6 +8,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from modules.core_store import AppConfig, get_db_connection, load_manifest, validate_ticker
+from modules.virtual_clock.clock import ClockProtocol
 
 # ADR-010/016: 标准行业与主题中继枢纽节点（消除跨公司 O(N^2) 边爆炸；全市场宏观独立存于 04_owner_notes/_macro/MARKET.md）
 STANDARD_THEME_HUBS: dict[str, str] = {
@@ -405,13 +406,17 @@ def compute_period_alignment(bundle: dict[str, Any]) -> dict[str, Any]:
 
 
 def estimate_upcoming_catalysts(
-    bundle: dict[str, Any], *, as_of_date: date | None = None, window_days: int = 30
+    bundle: dict[str, Any],
+    *,
+    as_of_date: date | None = None,
+    window_days: int = 30,
+    clock: ClockProtocol | None = None,
 ) -> list[dict[str, Any]]:
     """
     ADR-010: 基于 SEC submissions 历史同季度 10-Q / 10-K 披露节奏，
     确定性推算未来 window_days（默认 30 天）内即将到来的财报窗口。
     """
-    today = as_of_date or date.today()
+    today = as_of_date or (clock.today() if clock is not None else date.today())
     subs = bundle.get("submissions")
     if not isinstance(subs, dict):
         return []
@@ -432,6 +437,8 @@ def estimate_upcoming_catalysts(
         try:
             fdate = date.fromisoformat(fdate_s)
         except ValueError:
+            continue
+        if fdate > today:
             continue
         actual_dates_by_form.setdefault(form, []).append(fdate)
         parsed_rows.append((form, fdate_s, fdate))
@@ -576,10 +583,13 @@ def evaluate_hard_exclusions(
 
 
 def build_confidence_audit(
-    bundle: dict[str, Any], *, as_of_date: date | None = None
+    bundle: dict[str, Any],
+    *,
+    as_of_date: date | None = None,
+    clock: ClockProtocol | None = None,
 ) -> dict[str, Any]:
     """生成透明、客观的信源覆盖度与时效体检报告（ADR-009/010）。"""
-    today = as_of_date or date.today()
+    today = as_of_date or (clock.today() if clock is not None else date.today())
     manifest = bundle.get("manifest") or {}
     ok_arts = [a for a in manifest.get("artifacts", []) if a.get("status") == "ok"]
     doc_types = [a.get("doc_type") for a in ok_arts]
@@ -594,10 +604,11 @@ def build_confidence_audit(
     has_def14a = "sec_def14a" in doc_types
     ex99_count = sum(1 for a in ok_arts if "_ex99_1" in str(a.get("relative_path") or ""))
 
+    today_iso = today.isoformat()
     filing_dates = [
         a["filing_date"]
         for a in ok_arts
-        if a.get("source") == "sec_edgar" and a.get("filing_date")
+        if a.get("source") == "sec_edgar" and a.get("filing_date") and a["filing_date"] <= today_iso
     ]
     latest_filing_date = max(filing_dates) if filing_dates else None
     latest_snapshot_date = snap.get("snapshot_date")
@@ -653,7 +664,7 @@ def build_confidence_audit(
             fm = str(forms[i] or "").strip()
             fd = str(fdates[i] or "").strip()
             it = str(items_list[i] or "") if i < len(items_list) else ""
-            if not fd or fd <= latest_bs_end:
+            if not fd or fd <= latest_bs_end or fd > today_iso:
                 continue
             is_cap_event = fm in (
                 "424B2", "424B3", "424B5", "S-3", "S-3ASR", "F-3", "F-3ASR", "F-10"

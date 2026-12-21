@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "virtual_clock.schema.json",
+  "title": "Virtual Clock State & Point-in-Time Filter Contract (RFC-002)",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "mode",
+    "sandbox_id",
+    "initial_as_of",
+    "current_as_of",
+    "step_history",
+    "pot_rules"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "const": "1.0.0" },
+    "mode": {
+      "type": "string",
+      "enum": ["live", "virtual_past", "virtual_future"]
+    },
+    "sandbox_id": { "type": ["string", "null"] },
+    "initial_as_of": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$" },
+    "current_as_of": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$" },
+    "step_history": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["from_as_of", "to_as_of", "recorded_at"],
+        "properties": {
+          "from_as_of": { "type": "string" },
+          "to_as_of": { "type": "string" },
+          "recorded_at": { "type": "string" },
+          "note": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "pot_rules": {
+      "type": "object",
+      "required": ["financial_periods", "insider_trades", "market_bars", "event_inbox"],
+      "properties": {
+        "financial_periods": { "type": "string", "const": "filing_date IS NOT NULL AND filing_date <= as_of" },
+        "insider_trades": { "type": "string", "const": "filing_date IS NOT NULL AND filing_date <= as_of" },
+        "market_bars": { "type": "string", "const": "date <= as_of" },
+        "event_inbox": { "type": "string", "const": "published_at <= as_of" }
+      }
+    },
+    "isolation": {
+      "type": "object",
+      "properties": {
+        "live_network_blocked": { "type": "boolean" },
+        "production_writes_blocked": { "type": "boolean" },
+        "prod_data_dir": { "type": "string" },
+        "sandbox_dir": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

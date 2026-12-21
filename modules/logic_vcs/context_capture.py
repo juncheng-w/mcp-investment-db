@@ -14,6 +14,10 @@ from modules.briefing_engine import extract_theme_mentions
 from modules.core_store import AppConfig
 from modules.delta_monitor.policy import load_tracking_policy
 from modules.qualitative_curator import ALLOWED_RISK_TRAITS
+from modules.virtual_clock.pit_reader import (
+    read_latest_financial_period_pit,
+    read_latest_price_pit,
+)
 
 from .clock import ClockProtocol, ensure_clock, format_utc_iso
 
@@ -87,36 +91,7 @@ def _open_metrics_ro(config: AppConfig) -> sqlite3.Connection | None:
 def _capture_raw_vault_price(
     config: AppConfig, ticker: str, effective_date: str
 ) -> tuple[float | None, str | None]:
-    hist_path = config.raw_vault_dir / ticker / "market" / "quote_history_10y.json"
-    if not hist_path.is_file():
-        return None, None
-    try:
-        doc = json.loads(hist_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None, None
-    bars = doc.get("daily_bars") if isinstance(doc, dict) else None
-    if not isinstance(bars, list):
-        return None, None
-
-    best_date: str | None = None
-    best_close: float | None = None
-    for bar in bars:
-        if not isinstance(bar, dict):
-            continue
-        b_date = bar.get("date")
-        b_close = bar.get("close")
-        if not isinstance(b_date, str) or b_date > effective_date:
-            continue
-        if b_close is None:
-            continue
-        try:
-            close_f = float(b_close)
-        except (TypeError, ValueError):
-            continue
-        if best_date is None or b_date > best_date:
-            best_date = b_date
-            best_close = close_f
-    return best_close, best_date
+    return read_latest_price_pit(config, ticker, as_of=effective_date)
 
 
 def _format_fiscal_period(fiscal_year: Any, fiscal_period: Any) -> str | None:
@@ -179,27 +154,18 @@ def capture_context_snapshot(
     snap["price"] = price
     snap["price_date"] = price_date
 
-    conn = _open_metrics_ro(config)
-    if conn is not None:
-        try:
-            # Strict PoT: filter by public filing_date, NEVER period_end_date
-            fp_row = conn.execute(
-                """
-                SELECT fiscal_year, fiscal_period, filing_date
-                FROM financial_periods
-                WHERE ticker = ? AND filing_date IS NOT NULL AND filing_date <= ?
-                ORDER BY filing_date DESC, period_end_date DESC
-                LIMIT 1
-                """,
-                (target_id, effective_date),
-            ).fetchone()
-            if fp_row is not None:
-                snap["latest_fiscal_period"] = _format_fiscal_period(
-                    fp_row["fiscal_year"], fp_row["fiscal_period"]
-                )
-                snap["latest_filing_date"] = str(fp_row["filing_date"])
+    # Strict PoT: filter by public filing_date, NEVER period_end_date (via L0 pit_reader)
+    fp_row = read_latest_financial_period_pit(config, target_id, as_of=effective_date)
+    if fp_row is not None:
+        snap["latest_fiscal_period"] = _format_fiscal_period(
+            fp_row.get("fiscal_year"), fp_row.get("fiscal_period")
+        )
+        snap["latest_filing_date"] = str(fp_row["filing_date"])
 
-            if not is_backfilled:
+    if not is_backfilled:
+        conn = _open_metrics_ro(config)
+        if conn is not None:
+            try:
                 col_sql = ", ".join(_VALUATION_COLS)
                 vs_row = conn.execute(
                     f"""
@@ -221,8 +187,8 @@ def capture_context_snapshot(
                     ):
                         snap["price"] = float(vs_price)
                         snap["price_date"] = vs_date
-        finally:
-            conn.close()
+            finally:
+                conn.close()
 
     if not is_backfilled:
         policy_file = config.curated_kb_dir / "tracking_policy.json"

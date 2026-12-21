@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.0.0",
+  "schema_version": "1.1.0",
   "scopes": [
     "macro",
     "theme",
@@ -48,5 +48,53 @@
     "manual_sync",
     "revert",
     "genesis_import"
+  ],
+  "claim_types": [
+    "fundamental_metric",
+    "industry_cycle",
+    "competitive_moat",
+    "catalyst_event",
+    "macro_regime",
+    "kill_condition"
+  ],
+  "uncertainty_bands": [
+    "low",
+    "medium",
+    "high",
+    "extreme"
+  ],
+  "claim_statuses": [
+    "open",
+    "under_review",
+    "confirmed",
+    "partially_confirmed",
+    "falsified",
+    "expired_unresolved",
+    "superseded"
+  ],
+  "horizon_precisions": [
+    "day",
+    "month",
+    "quarter",
+    "event",
+    "open_ended"
+  ],
+  "impact_directions": [
+    "reinforces",
+    "challenges",
+    "invalidates",
+    "inconclusive"
+  ],
+  "impact_weights": [
+    "low",
+    "medium",
+    "high"
+  ],
+  "event_sources": [
+    "sec_filing",
+    "delta_event_inbox",
+    "earnings_call",
+    "synthetic_sim",
+    "manual"
   ]
 }

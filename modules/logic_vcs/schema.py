@@ -26,6 +26,15 @@ EXPECTED_TABLES: frozenset[str] = frozenset(
     }
 )
 
+CLAIMS_TABLES: frozenset[str] = frozenset(
+    {
+        "logic_claims",
+        "claim_event_impacts",
+    }
+)
+
+ALL_VCS_TABLES: frozenset[str] = EXPECTED_TABLES | CLAIMS_TABLES
+
 EXPECTED_TRIGGERS: frozenset[str] = frozenset(
     {
         "trg_logic_blobs_no_update",
@@ -36,6 +45,16 @@ EXPECTED_TRIGGERS: frozenset[str] = frozenset(
         "trg_commit_context_snapshots_no_delete",
         "trg_commit_upstream_refs_no_update",
         "trg_commit_upstream_refs_no_delete",
+    }
+)
+
+CLAIMS_TRIGGERS: frozenset[str] = frozenset(
+    {
+        "trg_logic_claims_no_delete",
+        "trg_logic_claims_terminal_immutable",
+        "trg_logic_claims_core_immutable",
+        "trg_claim_event_impacts_no_delete",
+        "trg_claim_event_impacts_no_update",
     }
 )
 
@@ -95,6 +114,8 @@ def init_vcs_db(
     if not sql_path.is_file():
         raise LogicVcsError(f"Missing Logic VCS DDL contract: {sql_path}")
     ddl = sql_path.read_text(encoding="utf-8")
+    claims_sql_path = config.contracts_dir / "logic_claims_tables.sql"
+    claims_ddl = claims_sql_path.read_text(encoding="utf-8") if claims_sql_path.is_file() else ""
 
     def _run_init() -> None:
         resolved.parent.mkdir(parents=True, exist_ok=True)
@@ -105,6 +126,8 @@ def init_vcs_db(
             except sqlite3.OperationalError as exc:
                 _LOGGER.warning("Skipping WAL mode on %s: %s", resolved, exc)
             conn.executescript(ddl)
+            if claims_ddl:
+                conn.executescript(claims_ddl)
             rows = conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';"
             ).fetchall()
@@ -112,7 +135,8 @@ def init_vcs_db(
         finally:
             conn.close()
 
-        missing = EXPECTED_TABLES - existing_tables
+        expected = ALL_VCS_TABLES if claims_ddl else EXPECTED_TABLES
+        missing = expected - existing_tables
         if missing:
             raise LogicVcsIntegrityError(
                 f"Logic VCS DB missing expected tables after init: {', '.join(sorted(missing))}"

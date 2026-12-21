@@ -7,15 +7,15 @@
 
 ## 1. Current Focus（当前聚焦）
 
-- **Active Milestone**：`M2.1.1 RFC-005（已完成 v2.1.1，消债 TD-001 & TD-003） → 待 Owner 冻结 RFC-002（目标 v2.2.0）`
+- **Active Milestone**：`M2.2 RFC-002（已完成 v2.2.0） → 待 Owner 冻结 RFC-003（目标 v2.3.0）`
 - **RFC 状态总览（不可变 ID + 目标版本解耦）**：
   - [RFC-004-llm-routing-free-tier-and-decisions.md](rfcs/RFC-004-llm-routing-free-tier-and-decisions.md)（`Completed` / `ADR-025` — Gemini Free Tier 双 Key 隐私隔离、Helium 升级、429 降级链与 Decisions API 概率门控）
   - [RFC-001-logic-version-control.md](rfcs/RFC-001-logic-version-control.md)（`Completed` / **`v2.1.0`** / `ADR-026` — Git-like 不可变逻辑版本库 `modules/logic_vcs/`、PoT 客观锚点、5 个 MCP 工具与线上创世导入）
   - [RFC-005-mcp-tools-and-owner-notes-modularization.md](rfcs/RFC-005-mcp-tools-and-owner-notes-modularization.md)（`Completed` / **`v2.1.1`** / `ADR-027` — `owner_notes/` 6 文件与 `tools/` 9 文件 + `ToolGroup` 注册表拆包，消债 `TD-001` & `TD-003`，零锁区零行为改动）
-  - [RFC-002-virtual-clock-and-uncertainty.md](rfcs/RFC-002-virtual-clock-and-uncertainty.md)（`Draft` / **目标 `v2.2.0`** — 虚拟时钟过去/未来仿真与逻辑未来不确定性生命周期）
+  - [RFC-002-virtual-clock-and-uncertainty.md](rfcs/RFC-002-virtual-clock-and-uncertainty.md)（`Completed` / **`v2.2.0`** / `ADR-028` — 虚拟时钟过去/未来仿真与逻辑未来不确定性生命周期、`clock_tools` 与 `build_bitemporal_horizon_view`）
   - [RFC-003-modular-frontend-and-horizon-viz.md](rfcs/RFC-003-modular-frontend-and-horizon-viz.md)（`Draft` / **目标 `v2.3.0`** — 模块化前端重构与「双态时空逻辑图」只读可视化 MVP，回测仅留 5.0+ 钩子）
-- **Active Branch**：`main`（合并 `refactor/rfc-005-mcp-modularization` 后打 Tag `v2.1.1`）
-- **Last Verified Baseline**：`v2.1.1`（前序里程碑 `v2.1.0` / `557c612`）
+- **Active Branch**：`main`（合并 `feat/rfc-002-virtual-clock` 后打 Tag `v2.2.0`）
+- **Last Verified Baseline**：`v2.2.0`（前序里程碑 `v2.1.1` / `95553fd`）
 
 ---
 
@@ -33,7 +33,7 @@
 | `RFC-001-S1..S5` | 落地 `modules/logic_vcs/` 6 表不可变版本库、PoT 上下文、创世导入、原子桥接、5 个 MCP 工具、红队修复与门禁升级 | `DONE` | `contracts/logic_vcs_*`, `modules/logic_vcs/`, `modules/mcp_server/{owner_notes,vcs_tools,tools,server}.py`, `scripts/verify.py`, `docs/` | 严禁裸调墙钟；财报 PoT 严禁按 `period_end_date` 过滤；单文件 `<450L`；`owner_notes`/`tools`/`server` 净增 `+4/+11/+7`；独立红队审查全部 H/M 修复并复测全绿 | `7a17b98`..`b9e85aa` |
 | `RFC-005-Design` | 完成 `mcp_server` 咽喉拆包宽设计（`tools.py` + `owner_notes.py`，目标 `v2.1.1`） | `DONE` | `docs/rfcs/RFC-005-mcp-tools-and-owner-notes-modularization.md`, `docs/rfcs/{TEMPLATE,README}.md`, `ROADMAP.md`, `docs/BOARD.md` | 只设计不写代码；锁死 `mock.patch` 兼容与单文件 `<500L` 红线 | *(本提交)* |
 | `RFC-005-S1..S3` | 拆包 `owner_notes/`（6 文件 `<400L`）与 `tools/`（9 文件 `<470L` + `ToolGroup` 注册表），加固 L1 相对子模块导入门禁，清债 `TD-001`/`TD-003`（`v2.1.1`） | `DONE` | `modules/mcp_server/{owner_notes/,tools/,vcs_tools.py}`, `scripts/verify.py`, `docs/` | 零锁区、零行为变动；既有单测一行不改直过；`>800L` 基线从 9 降至 7；红队审查 1H/1M 全修 | `328e92d`..`3ad55d4` |
-| `RFC-002-S1..S5` | 交由后续施工 Agent 按 Slice 1→5 落地 `modules/virtual_clock/` 与 `logic_claims`（目标 `v2.2.0`） | `TODO` | 见 `RFC-002` 各 Slice 清单 | `VIRTUAL` 模式必须封死实时公网与生产 `data/` 写入；落齐 `short_label`/`horizon_precision`/`milestones_json`/`build_bitemporal_horizon_view`（纯 JSON 零 HTML） | — |
+| `RFC-002-S1..S5` | 落地 `modules/virtual_clock/`、`logic_claims`/`claim_event_impacts`、`tick.py`、3 个 MCP `clock_tools`、`claims_ops` 透传、红队加固与门禁升级（`v2.2.0`） | `DONE` | `contracts/{virtual_clock,logic_claims_tables,logic_vcs_vocab}`, `modules/virtual_clock/`, `modules/logic_vcs/`, `modules/briefing_engine/confidence.py`, `modules/delta_monitor/`, `modules/mcp_server/`, `scripts/verify.py`, `docs/` | `VIRTUAL` 封死公网与生产 `data/`；`link_event_to_claims` 禁直改状态；红队 6H/5M 全修并补回归测试；`contracts/` 已重锁 | `bb2ec04`..`26573f3` |
 | `RFC-003-S1..S4` | 交由后续施工 Agent 按 Slice 1→4 落地 `modules/web_console/` 与原生 SVG 时空图 MVP（目标 `v2.3.0`） | `TODO` | 见 `RFC-003` 各 Slice 清单 | 严禁把 JS/CSS 塞回 `web_ui.py`；严禁直连 SQL/正则刮 MD；严禁提前造 5.0+ 回测功能；收尾清债 `TD-004` | — |
 
 > 状态枚举：`TODO` / `IN_PROGRESS` / `IN_REVIEW` / `DONE` / `BLOCKED`
@@ -43,11 +43,10 @@
 ## 3. Session Handoff Notes（新对话秒级接力备忘）
 
 - **刚刚完成了什么**：
-  - 已完成并验收归档 [RFC-005](rfcs/RFC-005-mcp-tools-and-owner-notes-modularization.md)（[ADR-027](adr/ADR-027-mcp-tools-and-owner-notes-modularization.md)，Tag `v2.1.1`）：将 `modules/mcp_server/owner_notes.py`（1326L）拆为 6 文件子包（均 `<400L`），将 `modules/mcp_server/tools.py`（2110L）拆为 9 文件子包（均 `<470L`）并建立统一 `ToolGroup` 插件注册表（纳入 `vcs_tools.py`），逐字段验证全部 23 个 MCP 工具顺序与 Schema 与 `v2.1.0` 完全等价、既有单测零修改通过；独立红队审查检出并已修复 L1 相对子模块导入（`from ..mcp_server.owner_notes.reader import ...`）AST 门禁盲区及注册表边界单测；`>800` 行基线文件由 9 个降至 7 个，彻底消债 `TD-001` 与 `TD-003`。
-  - 已完成并验收归档 [RFC-001](rfcs/RFC-001-logic-version-control.md)（[ADR-026](adr/ADR-026-logic-version-control.md)，Tag `v2.1.0`）与 [RFC-004](rfcs/RFC-004-llm-routing-free-tier-and-decisions.md)（[ADR-025](adr/ADR-025-llm-routing-free-tier-and-decisions.md)）。
+  - 已完成并验收归档 [RFC-002](rfcs/RFC-002-virtual-clock-and-uncertainty.md)（[ADR-028](adr/ADR-028-virtual-clock-and-uncertainty.md)，Tag `v2.2.0`）：落地 L0 `modules/virtual_clock/`（`ResearchClock`、公网硬闸门、物理沙箱与严格 `filing_date <= as_of` PoT 视图），全链路注入 `logic_vcs` / `confidence.py` / `delta_monitor`；扩展 `logic_claims` + `claim_event_impacts` 不可变表与触发器、0 LLM 健康体检 `tick.py` 与纯 JSON `build_bitemporal_horizon_view()`；新增 3 个 MCP `clock_tools`（共 26 工具）、两段式 `claims_ops` 透传与 `simulate` CLI；独立红队审查 6H/5M 全修并补回归单测；升级 `scripts/verify.py` 门禁（L0 `virtual_clock`、禁裸墙钟、`logic_claims_tables.sql` CHECK 同步）。
+  - 已完成并验收归档 [RFC-005](rfcs/RFC-005-mcp-tools-and-owner-notes-modularization.md)（[ADR-027](adr/ADR-027-mcp-tools-and-owner-notes-modularization.md)，Tag `v2.1.1`）、[RFC-001](rfcs/RFC-001-logic-version-control.md)（[ADR-026](adr/ADR-026-logic-version-control.md)，Tag `v2.1.0`）与 [RFC-004](rfcs/RFC-004-llm-routing-free-tier-and-decisions.md)（[ADR-025](adr/ADR-025-llm-routing-free-tier-and-decisions.md)）。
 - **下一步入口（给接手施工的 Agent）**：
-  1. 向 Owner 请示冻结 [RFC-002](rfcs/RFC-002-virtual-clock-and-uncertainty.md)（`Draft → Approved`，目标 `v2.2.0`）并授权临时解锁 `contracts/`（仅新增 `virtual_clock.schema.json`、`logic_claims_tables.sql` 并扩展 `logic_vcs_vocab.json`）；
-  2. `RFC-002` 可直接复用 `modules/logic_vcs/clock.py` `ClockProtocol`、`modules/mcp_server/tools/registry.py`（`ToolGroup` 1 行挂接 `clock_tools.py`）与 `modules/mcp_server/owner_notes/{proposals,lifecycle}.py` 接缝。
+  1. 向 Owner 请示冻结 [RFC-003](rfcs/RFC-003-modular-frontend-and-horizon-viz.md)（`Draft → Approved`，目标 `v2.3.0`）并按 Slice 1→4 拆解 `web_ui.py`（消债 `TD-004`）与接入 `build_bitemporal_horizon_view()` 纯 JSON 读模型实现原生 SVG 双态时空逻辑图 MVP。
 - **当前明确提醒**：
   - `STANDARDS.md` 按其宪法条款仅可由 Owner 修改，本次未动。
   - `SPEC.md` 历史 4 原型与 FMP 滞后表述已在 `RFC-001` 收尾时同步更新（`TD-006` 已消化）。

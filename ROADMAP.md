@@ -1,22 +1,22 @@
 # V2.0 演进路线图（ROADMAP.md）
 
 > **文档定位**：一页纸管理 2.0 阶段的大方向、里程碑优先级与聚焦纪律。  
-> **当前生产基线**：`v2.1.1`（V1.0 8 大模块 + `RFC-004` LLM 降本路由 + `RFC-001` Git-like 逻辑版本库 + `RFC-005` `mcp_server` 咽喉拆包稳定运行）。  
+> **当前生产基线**：`v2.2.0`（V1.0 8 大模块 + `RFC-004` LLM 降本路由 + `RFC-001` Git-like 逻辑版本库 + `RFC-005` `mcp_server` 咽喉拆包 + `RFC-002` 虚拟时钟与未来不确定性生命周期稳定运行）。  
 > **推进纪律**：同一时间只允许推进 **1 个 `Now`（Active RFC）**；每个 Epic 必须先冻结 RFC 终局设计与扩展接缝，再按垂直切片施工，且最后一个切片固定为 **《收口、删旧与清债》**。
 
 ---
 
 ## 1. Now（当前唯一聚焦）
 
-- **M2.1.1（`RFC-005` 已完工 `v2.1.1`）→ 下一步聚焦 `M2.2`（`RFC-002` 目标 `v2.2.0`，待 Owner 冻结开工）**
+- **M2.2（`RFC-002` 已完工 `v2.2.0`）→ 下一步聚焦 `M2.3`（`RFC-003` 目标 `v2.3.0`，待 Owner 冻结开工）**
   - 已完成治理闭环：`ROADMAP.md`、`docs/BOARD.md`、`docs/rfcs/TEMPLATE.md`、`ARCHITECTURE.md` Impact Map、`scripts/verify.py`、Git 自动 Hook。
   - 已交付落地：
     - **[RFC-004](docs/rfcs/RFC-004-llm-routing-free-tier-and-decisions.md)**（`Completed` / `ADR-025`）：Gemini Free Tier 双 Key 隐私隔离、有序降级链、Helium 升级与 Decisions API 概率门控。
     - **[RFC-001](docs/rfcs/RFC-001-logic-version-control.md)**（`Completed` / `v2.1.0` / `ADR-026`）：Git-like 逻辑版本管理系统（6 表不可变提交链 + Point-in-Time 客观锚点 + 上游因果引用 + 5 个 MCP 工具 + 回测宽表导出，内嵌 `ClockProtocol`、`filing_date` 与前端时间轴投影接缝）。
     - **[RFC-005](docs/rfcs/RFC-005-mcp-tools-and-owner-notes-modularization.md)**（`Completed` / `v2.1.1` / `ADR-027`）：`mcp_server` 高频咽喉纯结构拆包（拆解 `tools.py` 与 `owner_notes.py`，消债 `TD-001` & `TD-003`，建立统一 `ToolGroup` 插件注册表）。
+    - **[RFC-002](docs/rfcs/RFC-002-virtual-clock-and-uncertainty.md)**（`Completed` / `v2.2.0` / `ADR-028`）：虚拟时钟（过去回拨 / 未来前拨 + 物理沙箱隔离 + 公网硬闸门）与逻辑未来不确定性生命周期（`logic_claims` + 实时新消息冲击 + 统一时空图表 JSON 读模型）。
   - 待按目标版本顺序冻结推进的 RFC：
-    1. **[RFC-002](docs/rfcs/RFC-002-virtual-clock-and-uncertainty.md)**（`Draft` / **目标 `v2.2.0`**）：虚拟时钟（过去回拨 / 未来前拨 + 物理沙箱隔离 + 公网硬闸门）与逻辑未来不确定性生命周期（`logic_claims` + 实时新消息冲击 + 统一时空图表 JSON 读模型）；
-    2. **[RFC-003](docs/rfcs/RFC-003-modular-frontend-and-horizon-viz.md)**（`Draft` / **目标 `v2.3.0`**）：模块化前端拆解（消债 `TD-004`）与「双态时空逻辑图」只读数据可视化 MVP（仅留 5.0+ 回测钩子，不做重型回测引擎）。
+    1. **[RFC-003](docs/rfcs/RFC-003-modular-frontend-and-horizon-viz.md)**（`Draft` / **目标 `v2.3.0`**）：模块化前端拆解（消债 `TD-004`）与「双态时空逻辑图」只读数据可视化 MVP（仅留 5.0+ 回测钩子，不做重型回测引擎）。
 
 ---
 

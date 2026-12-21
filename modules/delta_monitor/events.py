@@ -20,6 +20,7 @@ from modules.core_store import AppConfig, validate_ticker
 from modules.core_store.logging_utils import utc_now_iso
 from modules.core_store.manifest import atomic_write_text, file_lock
 from modules.qualitative_curator.llm_client import urlopen_with_proxy_fallback
+from modules.virtual_clock import ClockProtocol, assert_live_network_allowed, format_utc_iso
 
 RSS_MAX_BYTES = 2 * 1024 * 1024
 
@@ -138,9 +139,9 @@ def is_high_signal_event(title: str, summary: str) -> bool:
     return bool(_HIGH_SIGNAL_RE.search(text))
 
 
-def _parse_rss_date(raw_date: str | None) -> str:
+def _parse_rss_date(raw_date: str | None, *, clock: ClockProtocol | None = None) -> str:
     if not raw_date or not raw_date.strip():
-        return utc_now_iso()
+        return format_utc_iso(clock.now_utc()) if clock is not None else utc_now_iso()
     try:
         dt = parsedate_to_datetime(raw_date.strip())
         if dt.tzinfo is not None:
@@ -150,7 +151,13 @@ def _parse_rss_date(raw_date: str | None) -> str:
         return raw_date.strip()[:32]
 
 
-def parse_yahoo_rss_xml(ticker: str, xml_bytes: bytes, *, max_items: int = 15) -> list[dict[str, Any]]:
+def parse_yahoo_rss_xml(
+    ticker: str,
+    xml_bytes: bytes,
+    *,
+    max_items: int = 15,
+    clock: ClockProtocol | None = None,
+) -> list[dict[str, Any]]:
     """纯标准库解析 Yahoo Finance RSS XML，返回标准化候选事件列表。"""
     norm_t = validate_ticker(ticker)
     try:
@@ -163,7 +170,7 @@ def parse_yahoo_rss_xml(ticker: str, xml_bytes: bytes, *, max_items: int = 15) -
         title = _clean_text(item.findtext("title"))
         summary = _clean_text(item.findtext("description"))
         link = (item.findtext("link") or "").strip()
-        pub_at = _parse_rss_date(item.findtext("pubDate"))
+        pub_at = _parse_rss_date(item.findtext("pubDate"), clock=clock)
         if not title:
             continue
         events.append(
@@ -183,8 +190,10 @@ def fetch_yahoo_rss_events(
     *,
     max_items: int = 15,
     timeout_sec: float = 15.0,
+    clock: ClockProtocol | None = None,
 ) -> list[dict[str, Any]]:
     """通过免费 Yahoo Finance 官方个股 RSS 抓取最新动态（零第三方依赖）。"""
+    assert_live_network_allowed(clock, "yahoo_rss")
     norm_t = validate_ticker(ticker)
     url = YAHOO_RSS_URL_TEMPLATE.format(ticker=urllib.parse.quote(norm_t))
     req = urllib.request.Request(
@@ -203,7 +212,7 @@ def fetch_yahoo_rss_events(
         raise EventInboxError(f"抓取 {norm_t} Yahoo RSS 失败: {type(exc).__name__}: {exc}") from exc
     if len(raw) > RSS_MAX_BYTES:
         raise EventInboxError(f"{norm_t} Yahoo RSS 响应超过上限 ({RSS_MAX_BYTES} bytes)")
-    return parse_yahoo_rss_xml(norm_t, raw, max_items=max_items)
+    return parse_yahoo_rss_xml(norm_t, raw, max_items=max_items, clock=clock)
 
 
 def load_event_inbox(config: AppConfig, ticker: str) -> list[dict[str, Any]]:
@@ -244,6 +253,8 @@ def ingest_events(
     config: AppConfig,
     ticker: str,
     raw_events: list[dict[str, Any]],
+    *,
+    clock: ClockProtocol | None = None,
 ) -> dict[str, Any]:
     """
     将一批候选事件幂等写入标的收件箱：
@@ -252,10 +263,12 @@ def ingest_events(
       - 有效新事件标记为 status='pending'，等待批量撞针。
     """
     norm_t = validate_ticker(ticker)
+    if clock is not None and clock.is_virtual:
+        clock.assert_write_target_allowed(config.curated_kb_dir, config.data_dir)
     added_pending: list[dict[str, Any]] = []
     filtered_noise: list[dict[str, Any]] = []
     duplicates_skipped = 0
-    now_iso = utc_now_iso()
+    now_iso = format_utc_iso(clock.now_utc()) if clock is not None else utc_now_iso()
 
     with file_lock(inbox_lock_path(config, norm_t)):
         existing = load_event_inbox(config, norm_t)
@@ -323,10 +336,12 @@ def ingest_manual_event(
     source: str = "manual",
     url: str | None = None,
     published_at: str | None = None,
+    clock: ClockProtocol | None = None,
 ) -> dict[str, Any]:
     """人工或外部战略 AI（经由 MCP）投喂一条动态市场事件进入收件箱。"""
     if not title or not title.strip():
         raise EventInboxError("事件 title 不能为空")
+    fallback_iso = format_utc_iso(clock.now_utc()) if clock is not None else utc_now_iso()
     return ingest_events(
         config,
         ticker,
@@ -336,7 +351,8 @@ def ingest_manual_event(
                 "title": title,
                 "summary": summary or "",
                 "url": url,
-                "published_at": published_at or utc_now_iso(),
+                "published_at": published_at or fallback_iso,
             }
         ],
+        clock=clock,
     )
