@@ -30,7 +30,10 @@ POT_RULES: dict[str, str] = {
 def _open_ro_sqlite(db_path: Path) -> sqlite3.Connection | None:
     if not db_path.is_file():
         return None
-    uri = f"file:{quote(str(db_path.resolve()))}?mode=ro"
+    wal_path = db_path.with_name(db_path.name + "-wal")
+    has_active_wal = wal_path.is_file() and wal_path.stat().st_size > 0
+    params = "mode=ro" if has_active_wal else "mode=ro&immutable=1"
+    uri = f"file:{quote(str(db_path.resolve()))}?{params}"
     conn = sqlite3.connect(uri, uri=True, timeout=15.0)
     conn.row_factory = sqlite3.Row
     return conn

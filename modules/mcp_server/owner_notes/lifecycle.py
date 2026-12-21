@@ -17,6 +17,11 @@ from modules.logic_vcs.bridge import (
     resolve_rollback_source,
     sync_and_record_owner_commit,
 )
+from modules.logic_vcs.claims import (
+    TERMINAL_CLAIM_STATUSES,
+    apply_claims_ops_in_commit,
+    get_claim,
+)
 from modules.logic_vcs.vocab import LogicVcsError
 
 from .common import (
@@ -49,7 +54,18 @@ def _apply_commit_hooks(
         if (target["scope"] == "ticker" and target["ticker"] and arch_to_sync in valid_arch)
         else None
     )
-    return sync_and_record_owner_commit(
+    claims_ops = proposal.get("claims_ops") or []
+    for raw_op in claims_ops:
+        ref_id = raw_op.get("supersedes_claim_id") or raw_op.get("claim_id")
+        if ref_id:
+            existing_clm = get_claim(config, str(ref_id))
+            if existing_clm is None:
+                raise OwnerNotesError(f"Referenced claim not found: {ref_id}")
+            if existing_clm["status"] in TERMINAL_CLAIM_STATUSES:
+                raise OwnerNotesError(
+                    f"Referenced claim {ref_id} is already in terminal status {existing_clm['status']!r}"
+                )
+    vcs_res = sync_and_record_owner_commit(
         config,
         scope=target["scope"],
         target_id=target["target_id"],
@@ -59,6 +75,15 @@ def _apply_commit_hooks(
         note_path=note_path,
         archetype_to_sync=sync_arch,
     )
+    if claims_ops:
+        vcs_res["claims_result"] = apply_claims_ops_in_commit(
+            config,
+            commit_id=vcs_res["logic_commit_id"],
+            scope=target["scope"],
+            target_id=target["target_id"],
+            claims_ops=claims_ops,
+        )
+    return vcs_res
 
 
 def commit_owner_note_update(
@@ -150,6 +175,8 @@ def commit_owner_note_update(
         "logic_commit_id": vcs_res["logic_commit_id"],
         "upstream_refs": vcs_res["upstream_refs"],
     }
+    if "claims_result" in vcs_res:
+        resp["claims_result"] = vcs_res["claims_result"]
     if target["scope"] in ("macro", "theme"):
         resp["affected_tickers"] = find_affected_tickers_for_scope(
             config, scope=target["scope"], theme_id=target["theme_id"]
