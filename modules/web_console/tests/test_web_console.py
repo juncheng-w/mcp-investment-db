@@ -2,15 +2,26 @@
 
 from __future__ import annotations
 
+import http.cookiejar
 import importlib
+import json
 import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 from modules.core_store import init_workspace, load_config
+from modules.logic_vcs import (
+    FixedClock,
+    create_claim,
+    init_vcs_db,
+    record_claim_impact,
+    record_commit,
+    resolve_claim,
+)
 from modules.mcp_server.config import McpServerConfig, SmtpConfig
 from modules.mcp_server.jobs import JobManager
 from modules.mcp_server.server import create_http_server
@@ -168,6 +179,153 @@ class TestWebConsoleSlice1(unittest.TestCase):
             (mod_dir.parent / "mcp_server" / "web_ui.py").read_text(encoding="utf-8").splitlines()
         )
         self.assertLess(shim_lines, 60, f"web_ui.py shim too large ({shim_lines}L)")
+
+
+class TestWebConsoleHorizonApi(unittest.TestCase):
+    def _login_opener(self, base: str, password: str) -> urllib.request.OpenerDirector:
+        cj = http.cookiejar.CookieJar()
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+        import re
+
+        login_html = urllib.request.urlopen(f"{base}/ui", timeout=5).read().decode("utf-8")
+        tok = re.search(r'name="csrf_token"\s+value="([^"]+)"', login_html).group(1)
+        data = urllib.parse.urlencode({"csrf_token": tok, "owner_password": password}).encode("utf-8")
+        opener.open(urllib.request.Request(f"{base}/ui/login", data=data, method="POST"), timeout=5).read()
+        return opener
+
+    def test_horizon_api_empty_commits_only_pot_and_errors(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cfg = _make_cfg(Path(td))
+            jm = JobManager(cfg.state_dir / "jobs", notifier=None)
+            srv = create_http_server(cfg, job_manager=jm)
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+            try:
+                # 1. Unauthenticated requests MUST return 401
+                for ep in (
+                    "/api/ui/logic-horizon",
+                    "/api/ui/logic-commit/abcd1234",
+                    "/api/ui/logic-claim/clm_12345678",
+                ):
+                    with self.assertRaises(urllib.error.HTTPError) as ctx:
+                        urllib.request.urlopen(f"{base}{ep}", timeout=5)
+                    self.assertEqual(ctx.exception.code, 401)
+
+                opener = self._login_opener(base, cfg.owner_password)
+
+                # 2. Empty DB -> valid empty JSON with overlays: []
+                empty = json.loads(opener.open(f"{base}/api/ui/logic-horizon", timeout=5).read().decode("utf-8"))
+                self.assertEqual(empty["lanes"], [])
+                self.assertEqual(empty["past_commits"], [])
+                self.assertEqual(empty["future_bars"], [])
+                self.assertEqual(empty["overlays"], [])
+
+                # 3. Commits-only (no claims) -> valid JSON
+                t0 = FixedClock("2026-01-10T10:00:00Z")
+                init_vcs_db(cfg.app, clock=t0)
+                c_macro = record_commit(
+                    cfg.app, scope="macro", target_id="MARKET", content="# Macro\nRates.\n",
+                    action_type="create", commit_message="Init macro", source_channel="mcp_commit", clock=t0,
+                )
+                c_tkr = record_commit(
+                    cfg.app, scope="ticker", target_id="ACME", content="# ACME v1\nThesis.\n",
+                    action_type="create", commit_message="Init ACME", source_channel="mcp_commit", clock=t0,
+                )
+                only_commits = json.loads(opener.open(f"{base}/api/ui/logic-horizon", timeout=5).read().decode("utf-8"))
+                self.assertEqual(len(only_commits["lanes"]), 2)
+                self.assertEqual(len(only_commits["past_commits"]), 2)
+                self.assertEqual(only_commits["future_bars"], [])
+
+                # 4. Add claim, impact, future commit & resolution
+                clm = create_claim(
+                    cfg.app, created_commit_id=c_tkr["commit_id"], scope="ticker", target_id="ACME",
+                    short_label="FY26 Margin >= 50%", claim_text="Gross margin stays >= 50%.",
+                    claim_type="fundamental_metric", horizon_end_date="2026-12-31",
+                    review_date="2026-06-30", prob_estimate=0.75, uncertainty_band="medium",
+                    observable_metric="gross_margin", falsification_rule="Below 47%", clock=t0,
+                )
+                imp = record_claim_impact(
+                    cfg.app, claim_id=clm["claim_id"], event_source="manual", event_ref="evt_1",
+                    event_published_at="2026-01-12T08:00:00Z", impact_direction="challenges",
+                    impact_weight="high", summary="Cost pressure", clock=FixedClock("2026-01-12T10:00:00Z"),
+                )
+                t2 = FixedClock("2026-03-01T10:00:00Z")
+                c_tkr2 = record_commit(
+                    cfg.app, scope="ticker", target_id="ACME", content="# ACME v2\nResolved.\n",
+                    action_type="confirm_review", commit_message="Confirm claim", source_channel="mcp_commit", clock=t2,
+                )
+                resolve_claim(
+                    cfg.app, claim_id=clm["claim_id"], resolved_by_commit_id=c_tkr2["commit_id"],
+                    status="confirmed", resolution_note="Achieved 51%", clock=t2,
+                )
+                # Link impact to future commit via direct API
+                record_claim_impact(
+                    cfg.app, claim_id=clm["claim_id"], event_source="manual", event_ref="evt_1",
+                    event_published_at="2026-01-12T08:00:00Z", impact_direction="challenges",
+                    impact_weight="high", summary="Cost pressure",
+                    resulting_commit_id=c_tkr2["commit_id"], clock=t2,
+                )
+
+                # Past as_of rewind (2026-01-20) hides future commit, resolution & future resulting_commit_id
+                past_h = json.loads(
+                    opener.open(f"{base}/api/ui/logic-horizon?as_of=2026-01-20", timeout=5).read().decode("utf-8")
+                )
+                self.assertEqual(past_h["clock_mode"], "virtual_past")
+                self.assertEqual(len(past_h["past_commits"]), 2)
+                self.assertEqual(past_h["future_bars"][0]["status"], "open")
+                self.assertIsNone(past_h["event_impacts"][0]["resulting_commit_id"])
+
+                past_c = json.loads(
+                    opener.open(f"{base}/api/ui/logic-claim/{clm['claim_id']}?as_of=2026-01-20", timeout=5)
+                    .read().decode("utf-8")
+                )
+                self.assertEqual(past_c["status"], "open")
+                self.assertIsNone(past_c["resolved_at"])
+                self.assertIsNone(past_c["resolution_note"])
+                self.assertIsNone(past_c["impacts"][0]["resulting_commit_id"])
+
+                # Earlier as_of before claim creation -> 404 (zero lookahead)
+                with self.assertRaises(urllib.error.HTTPError) as ctx_pre:
+                    opener.open(f"{base}/api/ui/logic-claim/{clm['claim_id']}?as_of=2026-01-01", timeout=5)
+                self.assertEqual(ctx_pre.exception.code, 404)
+
+                # Full view & filters
+                full_h = json.loads(
+                    opener.open(f"{base}/api/ui/logic-horizon?tickers=ACME&include_resolved=false", timeout=5)
+                    .read().decode("utf-8")
+                )
+                self.assertEqual(full_h["future_bars"], [])
+                full_all = json.loads(
+                    opener.open(f"{base}/api/ui/logic-horizon?as_of=2026-04-01", timeout=5).read().decode("utf-8")
+                )
+                self.assertEqual(full_all["future_bars"][0]["status"], "confirmed")
+                self.assertEqual(full_all["event_impacts"][0]["resulting_commit_id"], c_tkr2["commit_id"])
+                self.assertEqual(full_all["event_impacts"][0]["impact_id"], imp["impact_id"])
+
+                # Commit detail includes diff & linked claims
+                det = json.loads(
+                    opener.open(f"{base}/api/ui/logic-commit/{c_tkr2['commit_id']}", timeout=5).read().decode("utf-8")
+                )
+                self.assertIn("+Resolved.", det["diff_from_parent"])
+                self.assertEqual(len(det["resolved_claims"]), 1)
+                self.assertEqual(c_macro["scope"], "macro")
+
+                # Error boundaries: 400 invalid as_of/ticker/id, 404 missing commit/claim
+                for bad_url, expected in (
+                    (f"{base}/api/ui/logic-horizon?as_of=2026-99-99", 400),
+                    (f"{base}/api/ui/logic-horizon?include_resolved=maybe", 400),
+                    (f"{base}/api/ui/logic-horizon?tickers=BAD!TICKER", 400),
+                    (f"{base}/api/ui/logic-commit/missing_commit_id", 404),
+                    (f"{base}/api/ui/logic-claim/missing_claim_id", 404),
+                    (f"{base}/api/ui/logic-commit/a", 400),
+                ):
+                    with self.assertRaises(urllib.error.HTTPError) as ctx_err:
+                        opener.open(bad_url, timeout=5)
+                    self.assertEqual(ctx_err.exception.code, expected, f"{bad_url} -> {ctx_err.exception.code}")
+            finally:
+                srv.shutdown()
+                srv.server_close()
 
 
 if __name__ == "__main__":

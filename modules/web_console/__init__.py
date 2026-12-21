@@ -12,6 +12,11 @@ from .api import (
     handle_policy_sync,
     handle_policy_update,
 )
+from .horizon_api import (
+    handle_get_logic_claim,
+    handle_get_logic_commit,
+    handle_get_logic_horizon,
+)
 from .static_server import (
     ALLOWED_EXT_MIME,
     STATIC_DIR,
@@ -30,6 +35,9 @@ __all__ = [
     "dispatch_ui_post_api",
     "handle_dispatch_tracking",
     "handle_get_briefing",
+    "handle_get_logic_claim",
+    "handle_get_logic_commit",
+    "handle_get_logic_horizon",
     "handle_policy_batch",
     "handle_policy_sync",
     "handle_policy_update",

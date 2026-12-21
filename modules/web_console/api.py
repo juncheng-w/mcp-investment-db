@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import unquote
 
 from modules.core_store import get_db_connection, init_workspace, validate_ticker
 from modules.delta_monitor import (
@@ -430,6 +431,18 @@ def dispatch_ui_get_api(
         return {"jobs": recent_jobs, "active_job": active_job}
     if path == "/api/ui/briefing":
         return handle_get_briefing(config, qs.get("name"))
+    if path == "/api/ui/logic-horizon":
+        from .horizon_api import handle_get_logic_horizon
+
+        return handle_get_logic_horizon(config, qs)
+    if path.startswith("/api/ui/logic-commit/"):
+        from .horizon_api import handle_get_logic_commit
+
+        return handle_get_logic_commit(config, unquote(path[len("/api/ui/logic-commit/"):]))
+    if path.startswith("/api/ui/logic-claim/"):
+        from .horizon_api import handle_get_logic_claim
+
+        return handle_get_logic_claim(config, unquote(path[len("/api/ui/logic-claim/"):]), qs)
     raise WebUiNotFoundError(f"Unknown endpoint: {path}")
 
 
