@@ -161,6 +161,56 @@ class TestVerifyGates(unittest.TestCase):
             self.assertFalse(res.passed)
             self.assertTrue(any("DECISIONS.md" in e for e in res.errors))
 
+    def test_isolation_blocks_l0_and_l1_logic_vcs_import(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_minimal_repo(root)
+            (root / "modules/metrics_engine/bad_vcs.py").write_text(
+                "from modules.logic_vcs import get_commit_log\n",
+                encoding="utf-8",
+            )
+            (root / "modules/delta_monitor/bad_vcs.py").write_text(
+                "import modules.logic_vcs\n",
+                encoding="utf-8",
+            )
+            res = verify.check_architecture_isolation(root)
+            self.assertFalse(res.passed)
+            self.assertTrue(any("L0-NO-LLM" in e and "logic_vcs" in e for e in res.errors))
+            self.assertTrue(any("L1-BLIND" in e and "logic_vcs" in e for e in res.errors))
+
+    def test_contract_sync_detects_logic_vcs_vocab_sql_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_minimal_repo(root)
+            (root / "contracts/logic_vcs_vocab.json").write_text(
+                json.dumps(
+                    {
+                        "scopes": ["macro", "theme", "ticker"],
+                        "action_types": ["create", "revise"],
+                        "driver_categories": ["other"],
+                        "stances": ["constructive", "cautious"],
+                        "confidence_levels": ["high"],
+                        "holding_horizons": ["long"],
+                        "source_channels": ["mcp_commit"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (root / "contracts/logic_vcs_tables.sql").write_text(
+                "CREATE TABLE logic_commits (\n"
+                "scope TEXT CHECK (scope IN ('macro', 'theme', 'ticker')),\n"
+                "action_type TEXT CHECK (action_type IN ('create')),\n"
+                "driver_category TEXT CHECK (driver_category IN ('other') OR driver_category IS NULL),\n"
+                "stance TEXT CHECK (stance IN ('constructive', 'cautious') OR stance IS NULL),\n"
+                "confidence TEXT CHECK (confidence IN ('high') OR confidence IS NULL),\n"
+                "holding_horizon TEXT CHECK (holding_horizon IN ('long') OR holding_horizon IS NULL),\n"
+                "source_channel TEXT CHECK (source_channel IN ('mcp_commit'))\n);\n",
+                encoding="utf-8",
+            )
+            res = verify.check_contract_sync(root)
+            self.assertFalse(res.passed)
+            self.assertTrue(any("logic_vcs_tables.sql CHECK(action_type)" in e for e in res.errors))
+
 
 if __name__ == "__main__":
     unittest.main()

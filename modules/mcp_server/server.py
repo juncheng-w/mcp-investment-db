@@ -79,7 +79,10 @@ _SERVER_INSTRUCTIONS = (
     "When updating an existing note, prefer `patch_mode='append'` or `section_edits` in "
     "`propose_owner_note_update`, present `diff_preview` (plus full text only for new notes or when "
     "requested) for explicit user approval, and call `commit_owner_note_update(confirmed=true)` only "
-    "after explicit approval.\n"
+    "after explicit approval. Optionally attach attribution/stance metadata (`driver_category`, `stance`, "
+    "`confidence`, `holding_horizon`, `next_review_date`, `display_title`) on proposals; use read-only "
+    "`get_logic_history`, `diff_logic_commits`, and `time_travel_logic` to inspect past logic states and "
+    "frozen objective context.\n"
     "5. Async background jobs: after calling any `dispatch_*` tool—or when `get_job_status` returns "
     "`queued` or `running`—report the `job_id`, progress, and estimated completion time immediately "
     "and end your turn. Never poll `get_job_status` in a loop within the same turn, and never run "
@@ -111,6 +114,10 @@ _SAFE_LOG_ARG_KEYS = (
     "limit",
     "with_ai",
     "refresh_sec",
+    "commit_id",
+    "as_of",
+    "tag_name",
+    "dry_run",
 )
 
 

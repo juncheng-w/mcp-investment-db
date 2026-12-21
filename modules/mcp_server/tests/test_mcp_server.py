@@ -554,7 +554,7 @@ class McpServerTests(unittest.TestCase):
         )
         lines = [json.loads(line) for line in proc.stdout.strip().splitlines()]
         self.assertEqual(len(lines), 3)
-        self.assertEqual(len(lines[1]["result"]["tools"]), 18)
+        self.assertEqual(len(lines[1]["result"]["tools"]), 23)
         stdio_tool_names = {t["name"] for t in lines[1]["result"]["tools"]}
         self.assertIn("get_api_cost_summary", stdio_tool_names)
         self.assertIn("get_owner_notes", stdio_tool_names)
@@ -1347,7 +1347,7 @@ class McpServerTests(unittest.TestCase):
         tools_resp = proto.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         assert tools_resp is not None
         tools = tools_resp["result"]["tools"]
-        self.assertEqual(len(tools), 18)
+        self.assertEqual(len(tools), 23)
         read_only_names = {
             "list_companies",
             "get_decision_dossier",
@@ -1357,6 +1357,9 @@ class McpServerTests(unittest.TestCase):
             "get_latest_briefing",
             "get_job_status",
             "get_api_cost_summary",
+            "get_logic_history",
+            "diff_logic_commits",
+            "time_travel_logic",
         }
         for tool_def in tools:
             ann = tool_def.get("annotations")

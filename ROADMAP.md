@@ -8,12 +8,14 @@
 
 ## 1. Now（当前唯一聚焦）
 
-- **M2.0 工程治理骨架（已完成）→ M2.1 / M2.2 宽设计草案就绪（待 Owner 冻结后派发施工）**
-  - 已完成治理闭环：`ROADMAP.md`、`docs/BOARD.md`、`docs/rfcs/TEMPLATE.md`、`ARCHITECTURE.md` Impact Map、`scripts/verify.py`。
-  - 已起草并完成三段式联动的三份基础 RFC（均为 `Draft`，待 Owner 审批后按顺序交由施工 Agent 逐片执行）：
-    1. **[RFC-001](docs/rfcs/RFC-001-logic-version-control.md)**：Git-like 逻辑版本管理系统（不可变提交链 + Point-in-Time 客观锚点 + 上游因果引用 + 回测数据积累底座，已内嵌 `ClockProtocol`、`filing_date` 与前端时间轴投影接缝）；
-    2. **[RFC-002](docs/rfcs/RFC-002-virtual-clock-and-uncertainty.md)**：虚拟时钟（过去回拨 / 未来前拨 + 物理沙箱隔离 + 公网硬闸门）与逻辑未来不确定性生命周期（`logic_claims` + 实时新消息冲击 + 统一时空图表 JSON 读模型）；
-    3. **[RFC-003](docs/rfcs/RFC-003-modular-frontend-and-horizon-viz.md)**：模块化前端拆解（消债 `TD-004`）与「双态时空逻辑图」只读数据可视化 MVP（仅留 5.0+ 回测钩子，不做重型回测引擎）。
+- **M2.0 治理骨架（已完成）→ M2.1（`RFC-001` 已完工 `v2.1.0`）→ 下一步聚焦 `M2.2`（`RFC-002` 待 Owner 冻结开工）**
+  - 已完成治理闭环：`ROADMAP.md`、`docs/BOARD.md`、`docs/rfcs/TEMPLATE.md`、`ARCHITECTURE.md` Impact Map、`scripts/verify.py`、Git 自动 Hook。
+  - 已交付落地：
+    - **[RFC-004](docs/rfcs/RFC-004-llm-routing-free-tier-and-decisions.md)**（`Completed` / `ADR-025`）：Gemini Free Tier 双 Key 隐私隔离、有序降级链、Helium 升级与 Decisions API 概率门控。
+    - **[RFC-001](docs/rfcs/RFC-001-logic-version-control.md)**（`Completed` / `v2.1.0` / `ADR-026`）：Git-like 逻辑版本管理系统（6 表不可变提交链 + Point-in-Time 客观锚点 + 上游因果引用 + 5 个 MCP 工具 + 回测宽表导出，内嵌 `ClockProtocol`、`filing_date` 与前端时间轴投影接缝）。
+  - 待冻结后续基础 RFC：
+    1. **[RFC-002](docs/rfcs/RFC-002-virtual-clock-and-uncertainty.md)**（`Draft`）：虚拟时钟（过去回拨 / 未来前拨 + 物理沙箱隔离 + 公网硬闸门）与逻辑未来不确定性生命周期（`logic_claims` + 实时新消息冲击 + 统一时空图表 JSON 读模型）；
+    2. **[RFC-003](docs/rfcs/RFC-003-modular-frontend-and-horizon-viz.md)**（`Draft`）：模块化前端拆解（消债 `TD-004`）与「双态时空逻辑图」只读数据可视化 MVP（仅留 5.0+ 回测钩子，不做重型回测引擎）。
 
 ---
 

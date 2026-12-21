@@ -35,11 +35,13 @@
 不同类型公司的核心定价逻辑、自由现金流口径（如 SBC 是否视作真实现金成本）以及定性证伪逻辑差异巨大。因此系统采用**“底层客观全集 + 上层分型分析”**：
 
 1. **底层 `Metrics DB` 不做选择题**：所有核心口径并行计算并存储（例如同时计算 `fcf_standard = OCF - CapEx` 与 `fcf_ex_sbc = OCF - CapEx - SBC`，同时存储 `P/B`、`EV/Sales`、`EV/EBITDA`、`CapEx/折旧`、`DIO`、`Net Debt/EBITDA` 等）。
-2. **上层引入公司研究原型（`Archetype`）**：每家公司入库时标记其所属原型（可由 AI 建议，**由 Owner 拍板确认**）。V1 定义 4 个核心原型（详见 `contracts/archetypes.json`）：
+2. **上层引入公司研究原型（`Archetype`）**：每家公司入库时标记其所属原型（可由 AI 建议，**由 Owner 拍板确认**）。现行系统定义 6 个主原型（唯一权威定义见 `contracts/archetypes.json`，并辅以确定性 `risk_traits` 标签）：
    - **`compounder`**（高质量复利/轻资产收租，黄金样本：`V`）：重点盯防扣 SBC 后真实 FCF 转化率、ROIC、净股本缩减率、护城河与监管/替代轨道侵蚀。
    - **`cyclical`**（重资产/库存周期，黄金样本：`MU`）：屏蔽底部失真的静态 PE，重点看 P/B 与 EV/Sales 历史周期分位、毛利率周期区间、库存天数（DIO）、`CapEx/折旧` 及行业供给收缩纪律。
    - **`transition_capex`**（转型扩张/重资本投入，黄金样本：`ORCL`）：重点看增量 ROIC、积压订单（RPO）兑现度、OCF 对 CapEx 的覆盖度、高杠杆下的利息覆盖与债务到期墙。
    - **`deep_value`**（困境反转/资产折价）：重点看破净程度（P/TBV）、净现金安全垫、止血现金流与“暂时逆风 vs 价值陷阱”的证伪区分。
+   - **`real_asset_royalty`**（实物资产/特许权收租）：重点盯净资产/储量价值、通胀定价传导与资本开支极低特性下的真实分红现金流。
+   - **`cyclical_compounder`**（周期性复利）：兼顾周期位置分位与跨周期 ROIC/份额提升纪律。
 
 ---
 
@@ -66,10 +68,10 @@
 
 | 层级 | 存储内容 | 载体 | 写入权限 | 核心原则 |
 | :--- | :--- | :--- | :--- | :--- |
-| **Layer 1: Raw Vault**<br>（原始底稿仓） | FMP 标准化报表与电话会全文 JSON、SEC `10-K`/`10-Q`/`8-K`/`DEF 14A`/`Form 4` 原文 | 本地文件（按 Ticker 分目录 + manifest 索引） | **采集脚本追加写入**<br>AI 与其他模块**只读** | 永不覆盖历史原文，作为最终审计依据 |
+| **Layer 1: Raw Vault**<br>（原始底稿仓） | SEC EDGAR（`10-K`/`20-F`/`40-F`/`10-Q`/`8-K`/`6-K`/`DEF 14A`/`Form 4`）、Yahoo 10 年日线行情与手工电话会全文 JSON | 本地文件（按 Ticker 分目录 + manifest 索引） | **采集脚本追加写入**<br>AI 与其他模块**只读** | 永不覆盖历史原文，作为最终审计依据（FMP 仅作可选扩展） |
 | **Layer 2: Metrics DB**<br>（硬指标数据库） | 公司主表、季度/年度财务指标、周期指标、估值分位、内部人交易流水 | 本地 SQLite + 导出 CSV | **仅确定性计算脚本写入**<br>AI **严禁写入或篡改** | 零 AI 算账，所有公式透明且可复算 |
 | **Layer 3: Curated Knowledge**<br>（AI 维护定性知识库） | 商业模式卡片、季度周期信号时间线、管理层信誉账本、风险与证伪清单 | 结构化 JSON / Markdown | **AI 按契约增量追加**<br>须经校验门禁（Validation Gate） | 每条结论必须附带原文出处锚点；不覆盖历史时间线 |
-| **Layer 4: Owner Notes**<br>（人类判断区） | 你的行业笔记、Archetype 确认、估值心理锚、买卖复盘 | Markdown / JSON | **仅人类 Owner 读写**<br>AI **只读** | 保护人类独立判断不被 AI 叙事洗掉 |
+| **Layer 4: Owner Notes**<br>（人类判断区 + 不可变逻辑版本库） | 宏观/行业 Theme/个股三层笔记、Archetype 确认、估值心理锚与 `logic_vcs.sqlite` Point-in-Time 提交链 | Markdown + SQLite（`_vcs/logic_vcs.sqlite`） | **仅人类 Owner 读写（两段式提交）**<br>L1 AI **严禁读取** | 保护人类独立判断不被 AI 叙事洗掉，支持任意日期无偏回溯 |
 
 ---
 

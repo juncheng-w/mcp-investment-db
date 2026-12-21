@@ -50,6 +50,8 @@ L0_FORBIDDEN_IMPORTS: frozenset[str] = frozenset(
         "anthropic",
         "litellm",
         "google.genai",
+        "logic_vcs",
+        "modules.logic_vcs",
     }
 )
 
@@ -58,6 +60,8 @@ L1_FORBIDDEN_IMPORTS: frozenset[str] = frozenset(
         "owner_notes",
         "modules.mcp_server",
         "modules.mcp_server.owner_notes",
+        "logic_vcs",
+        "modules.logic_vcs",
     }
 )
 
@@ -344,9 +348,52 @@ def check_contract_sync(root: Path) -> CheckResult:
                 f"must be a non-empty subset of ALLOWED_TRACKING_TIERS ({allowed_tiers})"
             )
 
+    # 6. logic_vcs vocab SSOT <-> SQL CHECK sync (when logic_vcs exists in repo)
+    vcs_vocab_path = root / "contracts/logic_vcs_vocab.json"
+    vcs_sql_path = root / "contracts/logic_vcs_tables.sql"
+    vcs_mod_dir = root / "modules/logic_vcs"
+    vcs_summary = ""
+    if vcs_vocab_path.is_file() or vcs_sql_path.is_file() or vcs_mod_dir.is_dir():
+        vcs_col_map = (
+            ("scope", "scopes"),
+            ("action_type", "action_types"),
+            ("driver_category", "driver_categories"),
+            ("stance", "stances"),
+            ("confidence", "confidence_levels"),
+            ("holding_horizon", "holding_horizons"),
+            ("source_channel", "source_channels"),
+        )
+        if not vcs_vocab_path.is_file() or not vcs_sql_path.is_file():
+            errors.append(
+                "logic_vcs contract incomplete: both contracts/logic_vcs_vocab.json and "
+                "contracts/logic_vcs_tables.sql are required"
+            )
+        else:
+            try:
+                vcs_vocab = json.loads(vcs_vocab_path.read_text(encoding="utf-8"))
+                vcs_sql = vcs_sql_path.read_text(encoding="utf-8")
+                for col, vkey in vcs_col_map:
+                    expected_vals = set(vcs_vocab.get(vkey) or [])
+                    if not expected_vals:
+                        errors.append(f"contracts/logic_vcs_vocab.json missing or empty '{vkey}'")
+                        continue
+                    m = re.search(rf"CHECK\s*\(\s*{col}\s+IN\s*\(([^)]+)\)", vcs_sql, re.IGNORECASE)
+                    if not m:
+                        errors.append(f"contracts/logic_vcs_tables.sql missing CHECK ({col} IN (...))")
+                        continue
+                    sql_vals = set(re.findall(r"'([^']+)'", m.group(1)))
+                    if sql_vals != expected_vals:
+                        errors.append(
+                            f"logic_vcs_tables.sql CHECK({col}) drift vs vocab.{vkey}: "
+                            f"missing={sorted(expected_vals - sql_vals)}, extra={sorted(sql_vals - expected_vals)}"
+                        )
+                vcs_summary = " + logic_vcs vocab synced"
+            except Exception as exc:
+                errors.append(f"failed to validate logic_vcs contracts: {exc}")
+
     passed = not errors
     summary = (
-        f"PASS ({len(ssot_archetypes)} archetypes synced across 5 definitions + tracking tiers valid)"
+        f"PASS ({len(ssot_archetypes)} archetypes synced across 5 definitions + tracking tiers valid{vcs_summary})"
         if passed
         else f"FAIL ({len(errors)} contract drift error(s))"
     )

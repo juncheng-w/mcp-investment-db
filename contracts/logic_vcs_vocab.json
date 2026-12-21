@@ -1,0 +1,52 @@
+{
+  "schema_version": "1.0.0",
+  "scopes": [
+    "macro",
+    "theme",
+    "ticker"
+  ],
+  "action_types": [
+    "create",
+    "add",
+    "revise",
+    "overturn",
+    "confirm_review",
+    "revert",
+    "genesis_import"
+  ],
+  "driver_categories": [
+    "initial_thesis",
+    "earnings_or_filing",
+    "macro_shift",
+    "industry_cycle",
+    "valuation_change",
+    "kill_criteria_triggered",
+    "management_credibility",
+    "periodic_review",
+    "other"
+  ],
+  "stances": [
+    "high_conviction",
+    "constructive",
+    "neutral_watch",
+    "cautious",
+    "falsified",
+    "excluded"
+  ],
+  "confidence_levels": [
+    "high",
+    "medium",
+    "low"
+  ],
+  "holding_horizons": [
+    "short",
+    "medium",
+    "long"
+  ],
+  "source_channels": [
+    "mcp_commit",
+    "manual_sync",
+    "revert",
+    "genesis_import"
+  ]
+}

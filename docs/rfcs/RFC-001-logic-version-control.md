@@ -1,6 +1,6 @@
 # RFC-001：Git-like 逻辑版本管理系统（面向 Point-in-Time 回测底座）
 
-- **状态**：`Draft`（待 Owner 审阅冻结；与 [RFC-002](RFC-002-virtual-clock-and-uncertainty.md) 深度联动）
+- **状态**：`Completed`（2026-12-21 已全量完成 Slice 1–5、红队审查修复、门禁升级与线上创世导入，归档 `ADR-026` 并打里程碑 Tag `v2.1.0`；`contracts/` 已重锁）
 - **提出日期**：2026-12-19
 - **所属里程碑**：`M2.1 — V2.0 逻辑时间维度与回测数据底座`（对应 `ROADMAP.md` Epic B 基础层，并为 `RFC-002` 虚拟时钟/未来不确定性与 Epic A 逻辑分析层预留扩展缝）
 - **联动依赖**：与 [RFC-002（虚拟时钟与逻辑未来不确定性生命周期）](RFC-002-virtual-clock-and-uncertainty.md) 共享 `ClockProtocol` 接口、双时间戳语义（`recorded_at` vs `committed_at`/`effective_date`）与 `contracts/logic_vcs_vocab.json` 词表文件；两者可按 `RFC-001 → RFC-002` 顺序平滑交付，无需推翻返工。
@@ -19,11 +19,11 @@
 3. **回滚破坏历史审计链**：传统覆盖式回退容易混淆“真实历史判断”与“事后修改”，污染未来回测样本。
 
 ### 1.2 本次目标（Goals）
-- [ ] 建立独立 L2 模块 `modules/logic_vcs/` 与不可变 SQLite 版本库 `data/04_owner_notes/_vcs/logic_vcs.sqlite`，保留现有 `04_owner_notes/*.md` 作为人类/Obsidian 可读工作区视图。
-- [ ] 覆盖三层 Owner 逻辑（`macro` / `theme` / `ticker`），每次逻辑提交自动冻结当时的客观上下文（股价、估值分位、最新财报期、`tracking_tier`、关联宏观/主题当前 `commit_id`、L1 定性库与双链指纹）。
-- [ ] 采集轻量结构化回测头信息（变更类型、变更驱动归因，以及可选的逻辑立场、置信度、持有期、下次检视日期），兼顾日常低负担与未来量化回测。
-- [ ] 支持 Git 核心主干能力：`commit`（不可变链）、`log`、`diff`、非破坏性 `revert`、命名 `tag`、任意日期全局 `time-travel` 还原、`status`/`sync` 捕获 Obsidian 手工编辑，以及回测数据集确定性导出（JSONL/CSV）。
-- [ ] 支持将线上存量 20+ 份笔记与 40 份 `_history/` 快照按防未来函数原则幂等导入为创世基线（显式标注 `is_backfilled=1`）。
+- [x] 建立独立 L2 模块 `modules/logic_vcs/` 与不可变 SQLite 版本库 `data/04_owner_notes/_vcs/logic_vcs.sqlite`，保留现有 `04_owner_notes/*.md` 作为人类/Obsidian 可读工作区视图。
+- [x] 覆盖三层 Owner 逻辑（`macro` / `theme` / `ticker`），每次逻辑提交自动冻结当时的客观上下文（股价、估值分位、最新财报期、`tracking_tier`、关联宏观/主题当前 `commit_id`、L1 定性库与双链指纹）。
+- [x] 采集轻量结构化回测头信息（变更类型、变更驱动归因，以及可选的逻辑立场、置信度、持有期、下次检视日期），兼顾日常低负担与未来量化回测。
+- [x] 支持 Git 核心主干能力：`commit`（不可变链）、`log`、`diff`、非破坏性 `revert`、命名 `tag`、任意日期全局 `time-travel` 还原、`status`/`sync` 捕获 Obsidian 手工编辑，以及回测数据集确定性导出（JSONL/CSV）。
+- [x] 支持将线上存量 20+ 份笔记与 40 份 `_history/` 快照按防未来函数原则幂等导入为创世基线（显式标注 `is_backfilled=1`）。
 
 ### 1.3 明确非目标（Non-Goals，防范围蔓延）
 - **暂不实现完整多分支合并（`branch` / `checkout` / `merge` 工作流）**：终局 Schema 预留 `branch` 与 `merge_parent_id` 扩展缝，一期默认全部落于 `main`。
@@ -247,6 +247,6 @@
 
 ## 7. Owner 审批记录
 
-- **Owner 拍板结论**：`[ ] 同意冻结并按 Slice 1 开工` / `[ ] 需修订`
-- **锁区解锁授权**：`[ ] 同意仅临时解锁 contracts/（新增 logic_vcs_tables.sql 与 logic_vcs_vocab.json，不改动既有 L0 契约），完成后重锁`
-- **补充意见**：
+- **Owner 拍板结论**：`[x] 同意冻结并按 Slice 1 开工` / `[ ] 需修订`（2026-12-21 Owner 指令："你来把RFC-001完成"）
+- **锁区解锁授权**：`[x] 同意仅临时解锁 contracts/（新增 logic_vcs_tables.sql 与 logic_vcs_vocab.json，不改动既有 L0 契约），完成后重锁`
+- **补充意见**：因 `ADR-025` 已被 `RFC-004` 占用，本 RFC 归档决策编号顺延为 `ADR-026-logic-version-control.md`。
