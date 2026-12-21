@@ -1,6 +1,6 @@
 # RFC-002：虚拟时钟（过去回拨 / 未来前拨）与逻辑未来不确定性生命周期
 
-- **状态**：`Draft`（待 Owner 审阅冻结；与 [RFC-001](RFC-001-logic-version-control.md) 深度联动）
+- **状态**：`In Progress`（Owner 已于 2026-12-21 明确批准冻结并解锁 `contracts/` 启动施工；目标版本 `v2.2.0`）
 - **目标版本（Target Release）**：`v2.2.0`（排在 `RFC-005` `v2.1.1` 模块拆包之后）
 - **提出日期**：2026-12-19
 - **所属里程碑**：`M2.2 — V2.0 双时间轴仿真底座与实时逻辑不确定性演化`
@@ -259,7 +259,7 @@
 
 ## 7. Owner 审批记录
 
-- **Owner 拍板结论**：`[ ] 同意冻结并按既定切片顺序开工` / `[ ] 需修订`
-- **锁区解锁授权**：`[ ] 同意仅临时解锁 contracts/（新增 virtual_clock.schema.json、logic_claims_tables.sql 并扩展 logic_vcs_vocab.json），完成后重锁`
-- **执行顺序偏好**：`[ ] 先做 RFC-001 再做 RFC-002（推荐，零阻塞积累数据）` / `[ ] 先做 RFC-002 Slice 1 时钟底座再做 RFC-001`
+- **Owner 拍板结论**：`[x] 同意冻结并按既定切片顺序开工` / `[ ] 需修订`（2026-12-21 Owner 回复 "没问题。" 批准冻结 `RFC-002`）
+- **锁区解锁授权**：`[x] 同意仅临时解锁 contracts/（新增 virtual_clock.schema.json、logic_claims_tables.sql 并扩展 logic_vcs_vocab.json），完成后重锁`
+- **执行顺序偏好**：`[x] 先做 RFC-001 再做 RFC-002（已完成 RFC-001 v2.1.0 与前置拆包 RFC-005 v2.1.1）` / `[ ] 先做 RFC-002 Slice 1 时钟底座再做 RFC-001`
 - **补充意见**：

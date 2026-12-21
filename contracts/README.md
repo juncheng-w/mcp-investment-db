@@ -13,4 +13,5 @@
 | [evidence_links.schema.json](evidence_links.schema.json) | `briefing_engine`, `delta_monitor` | ADR-009 轻量双链证据网索引规范（支持 `supports` / `contradicts` / `depends_on` / `falsifies` 双向查询与 A/B/C 信源分级） |
 | [research_mandate.schema.json](research_mandate.schema.json) | `briefing_engine` | 人类 Owner 下发给系统的《研究委托单》输入格式（领域 + 持有周期 + 周期假设 + 硬排雷） |
 | [logic_vcs_tables.sql](logic_vcs_tables.sql) | `logic_vcs` | Layer 4 / L2 逻辑版本库（`04_owner_notes/_vcs/logic_vcs.sqlite`）终局 6 表权威 DDL 与不可变触发器 |
-| [logic_vcs_vocab.json](logic_vcs_vocab.json) | `logic_vcs`, `mcp_server` | 逻辑版本库受控词表单一事实源（`scopes` / `action_types` / `driver_categories` / `stances` / `confidence_levels` / `holding_horizons` / `source_channels`） |
+| [logic_vcs_vocab.json](logic_vcs_vocab.json) | `logic_vcs`, `mcp_server` | 逻辑版本库受控词表单一事实源（`scopes` / `action_types` / `driver_categories` / `stances` / `confidence_levels` / `holding_horizons` / `source_channels` / `RFC-002` 预期与冲击词表） |
+| [virtual_clock.schema.json](virtual_clock.schema.json) | `virtual_clock`, `logic_vcs`, `delta_monitor`, `briefing_engine` | `RFC-002` 虚拟时钟状态、`live`/`virtual_past`/`virtual_future` 模式与严格 Point-in-Time 过滤规则契约 |
