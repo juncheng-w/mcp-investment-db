@@ -66,6 +66,7 @@ from .owner_notes import (
     read_owner_notes,
     rollback_owner_note,
 )
+from .vcs_tools import VCS_TOOL_NAMES, dispatch_vcs_tool, get_propose_vcs_schema_properties, get_vcs_tool_definitions
 
 _ANNOT_READ_ONLY = {
     "readOnlyHint": True,
@@ -1107,6 +1108,7 @@ class McpToolRegistry:
                                 "(updates companies.archetype upon commit)."
                             ),
                         },
+                        **get_propose_vcs_schema_properties(self.config),
                     },
                     "required": ["action_type", "reason_summary"],
                 },
@@ -1146,6 +1148,7 @@ class McpToolRegistry:
                         "ticker": {"type": "string", "description": "Required when scope='ticker'."},
                         "theme_id": {"type": "string", "description": "Required when scope='theme'."},
                         "snapshot_filename": {"type": "string"},
+                        "commit_id": {"type": "string", "description": "Optional logic commit ID to revert to (non-destructive)."},
                         "confirmed": {"type": "boolean", "default": False},
                     },
                 },
@@ -1364,6 +1367,7 @@ class McpToolRegistry:
                     },
                 },
             },
+            *get_vcs_tool_definitions(self.config),
         ]
 
     def call_tool(self, name: str, arguments: dict[str, Any] | None) -> dict[str, Any]:
@@ -1479,6 +1483,9 @@ class McpToolRegistry:
                 archetype=args.get("archetype"),
                 patch_mode=str(args.get("patch_mode") or "replace"),
                 section_edits=se_val,
+                driver_category=args.get("driver_category"), stance=args.get("stance"),
+                confidence=args.get("confidence"), holding_horizon=args.get("holding_horizon"),
+                next_review_date=args.get("next_review_date"), display_title=args.get("display_title"),
             )
 
         if name == "commit_owner_note_update":
@@ -1495,8 +1502,12 @@ class McpToolRegistry:
                 ticker=str(args.get("ticker") or ""),
                 theme_id=args.get("theme_id"),
                 snapshot_filename=args.get("snapshot_filename"),
+                commit_id=args.get("commit_id"),
                 confirmed=bool(args.get("confirmed", False)),
             )
+
+        if name in VCS_TOOL_NAMES:
+            return dispatch_vcs_tool(self.config, name, args)
 
         if name == "dispatch_ingest_and_metrics":
             tickers = _safe_tickers(args.get("tickers"))

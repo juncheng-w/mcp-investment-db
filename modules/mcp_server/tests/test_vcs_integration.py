@@ -143,6 +143,97 @@ class TestOwnerNotesVcsIntegration(unittest.TestCase):
             self.assertEqual(len(get_commit_log(cfg, scope="ticker", target_id="ACME")), 5)
             self.assertTrue(verify_chain(cfg)["ok"])
 
+    def test_mcp_protocol_vcs_tools_and_error_boundaries(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cfg = _make_cfg(Path(td))
+            self._seed_company(cfg, "ACME", "compounder")
+            reg = McpToolRegistry(cfg, JobManager(cfg.runs_dir / "jobs.json"))
+            proto = McpProtocolHandler(reg)
+
+            def _rpc(tool_name: str, args: dict):
+                resp = proto.handle_message(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {"name": tool_name, "arguments": args},
+                    }
+                )
+                assert resp is not None
+                return resp["result"]
+
+            # Verify neutral English tool schemas and annotations
+            listed = proto.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+            assert listed is not None
+            tools = listed["result"]["tools"]
+            self.assertEqual(len(tools), 23)
+            tools_blob = json.dumps(tools, ensure_ascii=False)
+            self.assertIsNone(re.search(r"[\u4e00-\u9fff]", tools_blob))
+
+            # Commit two versions via MCP propose -> commit
+            p1 = json.loads(
+                _rpc(
+                    "propose_owner_note_update",
+                    {
+                        "ticker": "ACME",
+                        "action_type": "add",
+                        "reason_summary": "Initial view",
+                        "investment_thesis_and_horizon": " Thesis v1",
+                        "driver_category": "initial_thesis",
+                        "stance": "constructive",
+                    },
+                )["content"][0]["text"]
+            )
+            c1 = json.loads(
+                _rpc("commit_owner_note_update", {"proposal_id": p1["proposal_id"], "confirmed": True})[
+                    "content"
+                ][0]["text"]
+            )
+            cid1 = c1["logic_commit_id"]
+
+            # Out-of-band manual edit detected by sync_manual_logic_notes(dry_run=True), committed when False
+            note_path = cfg.owner_notes_dir / "ACME.md"
+            note_path.write_text(note_path.read_text(encoding="utf-8") + "\nManual tweak\n", encoding="utf-8")
+            sync_dry = json.loads(_rpc("sync_manual_logic_notes", {"dry_run": True})["content"][0]["text"])
+            self.assertTrue(sync_dry["dry_run"])
+            self.assertEqual(sync_dry["modified_count"], 1)
+            sync_apply = json.loads(
+                _rpc("sync_manual_logic_notes", {"dry_run": False, "commit_message": "Sync tweak"})["content"][0][
+                    "text"
+                ]
+            )
+            self.assertEqual(sync_apply["committed_count"], 1)
+            cid2 = sync_apply["committed"][0]["commit_id"]
+
+            # get_logic_history
+            hist = json.loads(
+                _rpc("get_logic_history", {"scope": "ticker", "target_id": "ACME"})["content"][0]["text"]
+            )
+            self.assertEqual(hist["count"], 2)
+
+            # diff_logic_commits
+            diff_res = json.loads(
+                _rpc("diff_logic_commits", {"commit_a": cid1, "commit_b": cid2})["content"][0]["text"]
+            )
+            self.assertIn("+Manual tweak", diff_res["text_diff"])
+
+            # time_travel_logic
+            today_iso = hist["commits"][0]["effective_date"]
+            tt = json.loads(_rpc("time_travel_logic", {"as_of": today_iso})["content"][0]["text"])
+            self.assertEqual(len(tt["tickers"]), 1)
+
+            # tag_logic_state (global + duplicate error)
+            tag_ok = json.loads(
+                _rpc("tag_logic_state", {"tag_name": "review-v1", "note": "Baseline"})["content"][0]["text"]
+            )
+            self.assertEqual(tag_ok["tag_type"], "global_snapshot")
+            tag_dup = _rpc("tag_logic_state", {"tag_name": "review-v1"})
+            self.assertTrue(tag_dup.get("isError"))
+
+            # Boundary errors: invalid commit_id & invalid date
+            self.assertTrue(_rpc("diff_logic_commits", {"commit_a": "missing", "commit_b": cid1}).get("isError"))
+            self.assertTrue(_rpc("time_travel_logic", {"as_of": "2026-99-99"}).get("isError"))
+
 
 if __name__ == "__main__":
     unittest.main()
