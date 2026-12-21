@@ -24,16 +24,14 @@ from .notifier import EmailNotifier
 from .oauth import ACCESS_TOKEN_TTL_SEC, OAuthError, OAuthManager
 from .prompts import McpPromptRegistry, PromptError
 from .tools import McpToolRegistry
-from .web_ui import (
+from modules.web_console import (
     WebUiError,
-    build_dashboard_payload,
-    handle_dispatch_tracking,
-    handle_get_briefing,
-    handle_policy_batch,
-    handle_policy_sync,
-    handle_policy_update,
+    WebUiNotFoundError,
+    dispatch_ui_get_api,
+    dispatch_ui_post_api,
     render_ui_app_page,
     render_ui_login_page,
+    serve_static_asset,
 )
 
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-11-25", "2025-03-26", "2024-11-05")
@@ -560,6 +558,18 @@ def create_http_server(
             self.end_headers()
             self.wfile.write(body)
 
+        def _send_static(
+            self, status: int, content_type: str, body: bytes, extra_headers: dict[str, str] | None = None
+        ) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            if extra_headers:
+                for k, v in extra_headers.items():
+                    self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(body)
+
         def _send_empty(self, status: int, extra_headers: dict[str, str] | None = None) -> None:
             self.send_response(status)
             self.send_header("Content-Length", "0")
@@ -619,50 +629,23 @@ def create_http_server(
                     )
                 return
 
-            if path == "/api/ui/dashboard":
-                if not self._require_ui_api_auth(require_csrf=False):
-                    return
-                try:
-                    self._send_json(HTTPStatus.OK, build_dashboard_payload(config, jobs), allow_cors=False)
-                except Exception as exc:
-                    self._send_json(
-                        HTTPStatus.INTERNAL_SERVER_ERROR,
-                        {"error": "dashboard_error", "error_description": f"{type(exc).__name__}: {exc}"},
-                        allow_cors=False,
-                    )
+            if path.startswith("/ui/assets/"):
+                st, ctype, raw, hdrs = serve_static_asset(path[len("/ui/assets/"):])
+                self._send_static(st, ctype, raw, hdrs)
                 return
 
-            if path == "/api/ui/jobs":
-                if not self._require_ui_api_auth(require_csrf=False):
-                    return
-                recent_jobs = jobs.list_jobs(limit=12)
-                active_job = next(
-                    (j for j in recent_jobs if j.get("status") in ("queued", "running")),
-                    None,
-                )
-                self._send_json(
-                    HTTPStatus.OK,
-                    {"jobs": recent_jobs, "active_job": active_job},
-                    allow_cors=False,
-                )
-                return
-
-            if path == "/api/ui/briefing":
+            if path.startswith("/api/ui/"):
                 if not self._require_ui_api_auth(require_csrf=False):
                     return
                 qs = {k: v[0] for k, v in parse_qs(parsed.query, keep_blank_values=True).items()}
                 try:
-                    self._send_json(
-                        HTTPStatus.OK,
-                        handle_get_briefing(config, qs.get("name")),
-                        allow_cors=False,
-                    )
+                    self._send_json(HTTPStatus.OK, dispatch_ui_get_api(path, qs, config=config, jobs=jobs), allow_cors=False)
+                except WebUiNotFoundError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found", "error_description": str(exc)}, allow_cors=False)
                 except WebUiError as exc:
-                    self._send_json(
-                        HTTPStatus.BAD_REQUEST,
-                        {"error": "invalid_request", "error_description": str(exc)},
-                        allow_cors=False,
-                    )
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": "invalid_request", "error_description": str(exc)}, allow_cors=False)
+                except Exception as exc:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "internal_error", "error_description": f"{type(exc).__name__}: {exc}"}, allow_cors=False)
                 return
 
             if path in (
@@ -786,18 +769,10 @@ def create_http_server(
                     body = json.loads(raw_body or "{}")
                     if not isinstance(body, dict):
                         raise WebUiError("请求体必须为 JSON 对象")
-                    if path == "/api/ui/policy/update":
-                        res = handle_policy_update(config, body)
-                    elif path == "/api/ui/policy/batch":
-                        res = handle_policy_batch(config, body)
-                    elif path == "/api/ui/policy/sync":
-                        res = handle_policy_sync(config)
-                    elif path == "/api/ui/tracking/run":
-                        res = handle_dispatch_tracking(config, jobs, body)
-                    else:
-                        self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found"}, allow_cors=False)
-                        return
+                    res = dispatch_ui_post_api(path, body, config=config, jobs=jobs)
                     self._send_json(HTTPStatus.OK, res, allow_cors=False)
+                except WebUiNotFoundError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": "not_found", "error_description": str(exc)}, allow_cors=False)
                 except WebUiError as exc:
                     self._send_json(
                         HTTPStatus.BAD_REQUEST,

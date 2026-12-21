@@ -50,8 +50,7 @@ L0_FORBIDDEN_IMPORTS: frozenset[str] = frozenset(
         "anthropic",
         "litellm",
         "google.genai",
-        "logic_vcs",
-        "modules.logic_vcs",
+        "logic_vcs", "modules.logic_vcs", "web_console", "modules.web_console",
     }
 )
 
@@ -60,8 +59,7 @@ L1_FORBIDDEN_IMPORTS: frozenset[str] = frozenset(
         "owner_notes",
         "modules.mcp_server",
         "modules.mcp_server.owner_notes",
-        "logic_vcs",
-        "modules.logic_vcs",
+        "logic_vcs", "modules.logic_vcs", "web_console", "modules.web_console",
     }
 )
 

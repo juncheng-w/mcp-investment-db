@@ -7,15 +7,15 @@
 
 ## 1. Current Focus（当前聚焦）
 
-- **Active Milestone**：`M2.2 RFC-002（已完成 v2.2.0） → 待 Owner 冻结 RFC-003（目标 v2.3.0）`
+- **Active Milestone**：`M2.3 RFC-003（已完成 v2.3.0，消债 TD-004） → 下一步立项 Epic A（候选 RFC-006，目标 v2.4.0）`
 - **RFC 状态总览（不可变 ID + 目标版本解耦）**：
   - [RFC-004-llm-routing-free-tier-and-decisions.md](rfcs/RFC-004-llm-routing-free-tier-and-decisions.md)（`Completed` / `ADR-025` — Gemini Free Tier 双 Key 隐私隔离、Helium 升级、429 降级链与 Decisions API 概率门控）
   - [RFC-001-logic-version-control.md](rfcs/RFC-001-logic-version-control.md)（`Completed` / **`v2.1.0`** / `ADR-026` — Git-like 不可变逻辑版本库 `modules/logic_vcs/`、PoT 客观锚点、5 个 MCP 工具与线上创世导入）
   - [RFC-005-mcp-tools-and-owner-notes-modularization.md](rfcs/RFC-005-mcp-tools-and-owner-notes-modularization.md)（`Completed` / **`v2.1.1`** / `ADR-027` — `owner_notes/` 6 文件与 `tools/` 9 文件 + `ToolGroup` 注册表拆包，消债 `TD-001` & `TD-003`，零锁区零行为改动）
   - [RFC-002-virtual-clock-and-uncertainty.md](rfcs/RFC-002-virtual-clock-and-uncertainty.md)（`Completed` / **`v2.2.0`** / `ADR-028` — 虚拟时钟过去/未来仿真与逻辑未来不确定性生命周期、`clock_tools` 与 `build_bitemporal_horizon_view`）
-  - [RFC-003-modular-frontend-and-horizon-viz.md](rfcs/RFC-003-modular-frontend-and-horizon-viz.md)（`Draft` / **目标 `v2.3.0`** — 模块化前端重构与「双态时空逻辑图」只读可视化 MVP，回测仅留 5.0+ 钩子）
-- **Active Branch**：`main`（合并 `feat/rfc-002-virtual-clock` 后打 Tag `v2.2.0`）
-- **Last Verified Baseline**：`v2.2.0`（前序里程碑 `v2.1.1` / `95553fd`）
+  - [RFC-003-modular-frontend-and-horizon-viz.md](rfcs/RFC-003-modular-frontend-and-horizon-viz.md)（`Completed` / **`v2.3.0`** / `ADR-029` — 模块化前端 `modules/web_console/` 拆解与零依赖原生 SVG「双态时空逻辑图」只读 MVP，消债 `TD-004`）
+- **Active Branch**：`main`（合并 `feat/rfc-003-modular-horizon-viz` 后打 Tag `v2.3.0`）
+- **Last Verified Baseline**：`v2.3.0`（前序里程碑 `v2.2.0` / `15aa22b`）
 
 ---
 
@@ -34,7 +34,7 @@
 | `RFC-005-Design` | 完成 `mcp_server` 咽喉拆包宽设计（`tools.py` + `owner_notes.py`，目标 `v2.1.1`） | `DONE` | `docs/rfcs/RFC-005-mcp-tools-and-owner-notes-modularization.md`, `docs/rfcs/{TEMPLATE,README}.md`, `ROADMAP.md`, `docs/BOARD.md` | 只设计不写代码；锁死 `mock.patch` 兼容与单文件 `<500L` 红线 | *(本提交)* |
 | `RFC-005-S1..S3` | 拆包 `owner_notes/`（6 文件 `<400L`）与 `tools/`（9 文件 `<470L` + `ToolGroup` 注册表），加固 L1 相对子模块导入门禁，清债 `TD-001`/`TD-003`（`v2.1.1`） | `DONE` | `modules/mcp_server/{owner_notes/,tools/,vcs_tools.py}`, `scripts/verify.py`, `docs/` | 零锁区、零行为变动；既有单测一行不改直过；`>800L` 基线从 9 降至 7；红队审查 1H/1M 全修 | `328e92d`..`3ad55d4` |
 | `RFC-002-S1..S5` | 落地 `modules/virtual_clock/`、`logic_claims`/`claim_event_impacts`、`tick.py`、3 个 MCP `clock_tools`、`claims_ops` 透传、红队加固与门禁升级（`v2.2.0`） | `DONE` | `contracts/{virtual_clock,logic_claims_tables,logic_vcs_vocab}`, `modules/virtual_clock/`, `modules/logic_vcs/`, `modules/briefing_engine/confidence.py`, `modules/delta_monitor/`, `modules/mcp_server/`, `scripts/verify.py`, `docs/` | `VIRTUAL` 封死公网与生产 `data/`；`link_event_to_claims` 禁直改状态；红队 6H/5M 全修并补回归测试；`contracts/` 已重锁 | `bb2ec04`..`26573f3` |
-| `RFC-003-S1..S4` | 交由后续施工 Agent 按 Slice 1→4 落地 `modules/web_console/` 与原生 SVG 时空图 MVP（目标 `v2.3.0`） | `TODO` | 见 `RFC-003` 各 Slice 清单 | 严禁把 JS/CSS 塞回 `web_ui.py`；严禁直连 SQL/正则刮 MD；严禁提前造 5.0+ 回测功能；收尾清债 `TD-004` | — |
+| `RFC-003-S1..S4` | 落地 `modules/web_console/`（零构建 ES Modules + 安全静态服务）、只读 Horizon API、原生 SVG 时空逻辑图 MVP、红队加固与门禁升级，清债 `TD-004`（`v2.3.0`） | `DONE` | `modules/web_console/`, `modules/mcp_server/{web_ui.py,server.py}`, `scripts/verify.py`, `docs/` | 零锁区零外网 CDN 零 `fetch()`（图表）；`>800L` 基线 `7→6`；红队 1H/6M 全修并补回归单测 | `0bc43dc`..`33a1863` |
 
 > 状态枚举：`TODO` / `IN_PROGRESS` / `IN_REVIEW` / `DONE` / `BLOCKED`
 
@@ -43,10 +43,10 @@
 ## 3. Session Handoff Notes（新对话秒级接力备忘）
 
 - **刚刚完成了什么**：
-  - 已完成并验收归档 [RFC-002](rfcs/RFC-002-virtual-clock-and-uncertainty.md)（[ADR-028](adr/ADR-028-virtual-clock-and-uncertainty.md)，Tag `v2.2.0`）：落地 L0 `modules/virtual_clock/`（`ResearchClock`、公网硬闸门、物理沙箱与严格 `filing_date <= as_of` PoT 视图），全链路注入 `logic_vcs` / `confidence.py` / `delta_monitor`；扩展 `logic_claims` + `claim_event_impacts` 不可变表与触发器、0 LLM 健康体检 `tick.py` 与纯 JSON `build_bitemporal_horizon_view()`；新增 3 个 MCP `clock_tools`（共 26 工具）、两段式 `claims_ops` 透传与 `simulate` CLI；独立红队审查 6H/5M 全修并补回归单测；升级 `scripts/verify.py` 门禁（L0 `virtual_clock`、禁裸墙钟、`logic_claims_tables.sql` CHECK 同步）。
-  - 已完成并验收归档 [RFC-005](rfcs/RFC-005-mcp-tools-and-owner-notes-modularization.md)（[ADR-027](adr/ADR-027-mcp-tools-and-owner-notes-modularization.md)，Tag `v2.1.1`）、[RFC-001](rfcs/RFC-001-logic-version-control.md)（[ADR-026](adr/ADR-026-logic-version-control.md)，Tag `v2.1.0`）与 [RFC-004](rfcs/RFC-004-llm-routing-free-tier-and-decisions.md)（[ADR-025](adr/ADR-025-llm-routing-free-tier-and-decisions.md)）。
+  - 已完成并验收归档 [RFC-003](rfcs/RFC-003-modular-frontend-and-horizon-viz.md)（[ADR-029](adr/ADR-029-modular-web-console-and-horizon-viz.md)，Tag `v2.3.0`）：将 `modules/mcp_server/web_ui.py`（1290L）拆出为独立 L2 `modules/web_console/`（`api.py` / `horizon_api.py` / `static_server.py` / 原生 ES Modules + CSS Tokens + `horizon_chart.js` 纯原生 SVG 组件），`web_ui.py` 瘦身为 33L 兼容薄壳、`server.py` 净减 25L、`>800L` 基线从 `7` 降至 `6`，彻底消债 `TD-004`；独立红队审查检出并已修复 1 项 High（`logic-commit?as_of=` 未来态/漂移泄露）与 6 项 Medium（模板 XSS/跨占位符注入、可空日期/`NaN` SVG 防护、泳道文字点击遮挡、异步竞态与 Tab 失步、筛选后冲击与梯度 ID 隔离、空日期 fail-closed 与阈值 `NaN` 误清）；`scripts/verify.py` 已把 `web_console` 纳入 L0/L1 禁止导入门禁。
+  - 已完成并验收归档 [RFC-002](rfcs/RFC-002-virtual-clock-and-uncertainty.md)（[ADR-028](adr/ADR-028-virtual-clock-and-uncertainty.md)，Tag `v2.2.0`）、[RFC-005](rfcs/RFC-005-mcp-tools-and-owner-notes-modularization.md)（[ADR-027](adr/ADR-027-mcp-tools-and-owner-notes-modularization.md)，Tag `v2.1.1`）、[RFC-001](rfcs/RFC-001-logic-version-control.md)（[ADR-026](adr/ADR-026-logic-version-control.md)，Tag `v2.1.0`）与 [RFC-004](rfcs/RFC-004-llm-routing-free-tier-and-decisions.md)（[ADR-025](adr/ADR-025-llm-routing-free-tier-and-decisions.md)）。
 - **下一步入口（给接手施工的 Agent）**：
-  1. 向 Owner 请示冻结 [RFC-003](rfcs/RFC-003-modular-frontend-and-horizon-viz.md)（`Draft → Approved`，目标 `v2.3.0`）并按 Slice 1→4 拆解 `web_ui.py`（消债 `TD-004`）与接入 `build_bitemporal_horizon_view()` 纯 JSON 读模型实现原生 SVG 双态时空逻辑图 MVP。
+  1. 可按 [ROADMAP.md](../ROADMAP.md) 进入 `Next` 主线，与 Owner 对齐并起草 **Epic A（`RFC-006`：逻辑分析层与逻辑门建模，目标 `v2.4.0`）**，或按需安排 `TD-002`/`TD-005` 清债。
 - **当前明确提醒**：
   - `STANDARDS.md` 按其宪法条款仅可由 Owner 修改，本次未动。
   - `SPEC.md` 历史 4 原型与 FMP 滞后表述已在 `RFC-001` 收尾时同步更新（`TD-006` 已消化）。
@@ -62,6 +62,6 @@
 | `TD-001` | `modules/mcp_server/tools.py` (2110 行) | ~~单文件过大，混合查询/派单/笔记/事件工具~~ **已清理（`RFC-005` 拆分为 9 文件 `tools/` + `ToolGroup`）** | High | 已完成（2026-12-21 / `v2.1.1`） |
 | `TD-002` | `modules/briefing_engine/briefing.py` (1734 行) | 单文件过大，混合数据组装、Prompt 构建、Map-Reduce 与渲染 | Medium | 触及简报 2.0 改造前先拆层 |
 | `TD-003` | `modules/mcp_server/owner_notes.py` (1326 行) | ~~承担三层笔记读写、Diff 提案、快照回滚与原型切换~~ **已清理（`RFC-005` 拆分为 6 文件 `owner_notes/`）** | High | 已完成（2026-12-21 / `v2.1.1`） |
-| `TD-004` | `modules/mcp_server/web_ui.py` (1300+ 行) | Web 控制台目前寄生在 `mcp_server` 单文件内，2.0 交互复杂化后将难以维护 | Medium | Web 控制台 2.0 演进时独立成模块 |
+| `TD-004` | `modules/mcp_server/web_ui.py` (1300+ 行) | ~~Web 控制台目前寄生在 `mcp_server` 单文件内，2.0 交互复杂化后将难以维护~~ **已清理（`RFC-003` 迁至 `modules/web_console/`，仅留 33L 兼容薄壳）** | Medium | 已完成（2026-12-21 / `v2.3.0`） |
 | `TD-005` | `tracking_tier` / `risk_traits` 契约散落 | `ALLOWED_TRACKING_TIERS` 定义在 `delta_monitor/policy.py`，`RISK_TRAIT_GUIDANCE` 定义在 `qualitative_curator/locale.py`，尚未收口到 `contracts/` 单一事实源 | Medium | 2.0 契约升级 RFC 时统一收口到 `contracts/` |
 | `TD-006` | `SPEC.md` 局部文案滞后 | ~~仍残留 V1.0 初期的 4 原型与 FMP 表述~~ **已清理（`RFC-001-S5`）** | Low | 已完成（2026-12-21） |

@@ -184,18 +184,22 @@ class TestVerifyGates(unittest.TestCase):
             _init_minimal_repo(root)
             (root / "modules/delta_monitor/rel_leak.py").write_text(
                 "from ..mcp_server.owner_notes.reader import read_owner_notes\n"
-                "from ..logic_vcs.store import record_commit\n",
+                "from ..logic_vcs.store import record_commit\n"
+                "from ..web_console.horizon_api import handle_get_logic_horizon\n",
                 encoding="utf-8",
             )
             (root / "modules/qualitative_curator/abs_leak.py").write_text(
-                "from modules.mcp_server.owner_notes.common import _resolve_note_target\n",
+                "from modules.mcp_server.owner_notes.common import _resolve_note_target\n"
+                "import modules.web_console\n",
                 encoding="utf-8",
             )
             res = verify.check_architecture_isolation(root)
             self.assertFalse(res.passed)
             self.assertTrue(any("rel_leak.py" in e and "owner_notes.reader" in e for e in res.errors))
             self.assertTrue(any("rel_leak.py" in e and "logic_vcs.store" in e for e in res.errors))
+            self.assertTrue(any("rel_leak.py" in e and "web_console.horizon_api" in e for e in res.errors))
             self.assertTrue(any("abs_leak.py" in e and "owner_notes.common" in e for e in res.errors))
+            self.assertTrue(any("abs_leak.py" in e and "web_console" in e for e in res.errors))
 
     def test_contract_sync_detects_logic_vcs_vocab_sql_drift(self) -> None:
         with tempfile.TemporaryDirectory() as td:
