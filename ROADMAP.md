@@ -31,7 +31,7 @@
 3. **Epic C — 剩余大模块拆分与 SSOT 治理清债（候选 `RFC-008`）**
    - 解决痛点：按需拆解 `briefing_engine/briefing.py`（1734 行）、`qualitative_curator/curator.py`（1139 行），并将 `tracking_tier` 与 `risk_traits` 枚举提升至 `contracts/` 单一事实源（`TD-005`）。
 4. **Epic D — 结构化 SSOT 升级、TradingView 式二级详情页与历史文本抽提工人 LLM**
-   - 解决痛点：落地 [INTENT.md](INTENT.md)「保真确定 + 清晰直觉 + 低摩擦协同」原则：新增专职工人 LLM 模块（可审计、严禁静默覆写）从存量历史 Markdown 抽提结构化数据入库；前端构建高可读、允许人类直改（点击保存隐式确认直写 `logic_vcs`）的标的/主题二级详情页；推广类似现有“巡检选中标的”的一键混合编排入口。
+   - 解决痛点：落地 [INTENT.md](INTENT.md) 与 `ADR-030`（共享领域底座 + 前端/MCP 双轨分治）：先将结构化读写与混合编排下沉为共享领域服务（含可审计的历史 Markdown 抽提工人 LLM）；前端轨构建高可读、允许人类直改（点击保存隐式确认直写 `logic_vcs`）的标的/主题二级详情页与一键混合编排入口；外部 AI 轨提供对等 MCP 工具使外部 AI 可替人类完成同类读取与代理操作。
 
 ---
 

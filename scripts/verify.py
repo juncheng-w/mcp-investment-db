@@ -22,6 +22,8 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent)) if str(Path(__file__).resolve().parent.parent) not in sys.path else None
+from scripts.verify_l2 import check_l2_dual_track_isolation
 
 LOCKED_PREFIXES: tuple[str, ...] = (
     "contracts/",
@@ -239,7 +241,7 @@ def check_architecture_isolation(root: Path) -> CheckResult:
                 errors.append(f"{rel}:{node.lineno} [CLOCK-ISO] bare wall-clock call '{fn.value.id}.{fn.attr}()' forbidden; inject ResearchClock")
             elif isinstance(fn, ast.Name) and fn.id == "utc_now_iso":
                 errors.append(f"{rel}:{node.lineno} [CLOCK-ISO] bare 'utc_now_iso()' forbidden; inject ResearchClock")
-
+    errors.extend(check_l2_dual_track_isolation(root))
     passed = not errors
     summary = (
         f"PASS ({scanned} L0/L1 source files verified)"

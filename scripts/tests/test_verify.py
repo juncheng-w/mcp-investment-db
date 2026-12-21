@@ -303,6 +303,40 @@ class TestVerifyGates(unittest.TestCase):
             self.assertFalse(cs.passed)
             self.assertTrue(any("logic_claims_tables.sql CHECK(claim_type)" in e for e in cs.errors))
 
+    def test_l2_dual_track_isolation_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_minimal_repo(root)
+            (root / "modules/web_console").mkdir(parents=True)
+            (root / "modules/mcp_server/tools").mkdir(parents=True)
+
+            # Allowed plumbing imports pass
+            (root / "modules/web_console/api.py").write_text(
+                "from modules.mcp_server.config import McpServerConfig\n"
+                "from modules.mcp_server.jobs import JobManager\n",
+                encoding="utf-8",
+            )
+            (root / "modules/mcp_server/server.py").write_text(
+                "from modules.web_console import build_dashboard_payload\n",
+                encoding="utf-8",
+            )
+            res_ok = verify.check_architecture_isolation(root)
+            self.assertTrue(res_ok.passed, res_ok.errors)
+
+            # Forbidden cross-track business imports fail
+            (root / "modules/web_console/bad_api.py").write_text(
+                "from modules.mcp_server.tools import McpToolRegistry\n",
+                encoding="utf-8",
+            )
+            (root / "modules/mcp_server/tools/bad_group.py").write_text(
+                "from ...web_console import horizon_api\n",
+                encoding="utf-8",
+            )
+            res_bad = verify.check_architecture_isolation(root)
+            self.assertFalse(res_bad.passed)
+            self.assertTrue(any("L2-DUAL-TRACK" in e and "bad_api.py" in e for e in res_bad.errors))
+            self.assertTrue(any("L2-DUAL-TRACK" in e and "bad_group.py" in e for e in res_bad.errors))
+
 
 if __name__ == "__main__":
     unittest.main()

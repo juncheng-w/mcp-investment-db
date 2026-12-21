@@ -17,6 +17,7 @@
 3. **底层全量算账 + 上层分型路由（`ADR-005` / `ADR-020` / `ADR-021`）**：底层并行存全量硬指标，上层按 6 大主原型 + 确定性 `risk_traits` 路由分析与红队框架。
 4. **信源分级与 $O(N)$ Theme 中继双链（`ADR-009` / `ADR-010` / `ADR-016`）**：证据按 Grade A/B/C 分级，跨公司关联经 `Theme:<Slug>` 枢纽路由；驾驶舱按“全市场宏观 / 行业 Theme 中观 / 单标的微观”三层解耦并自动继承。
 5. **2.0 演进基准（`ADR-024`）**：1.0 MVP 已完工归档，废除“极简零依赖”教条，2.0 聚焦**逻辑分析层**与**时间维度模型**（依赖仍需 Owner 审批并锁版本，且尊重宿主机物理内存上限）。
+6. **L2 共享底座 + 前端/MCP 双轨分治（`ADR-030`）**：外部 L3 AI 定位为可替人类完成前端同类读取与操作的助手；`web_console`（人类可视化与点击保存隐式确认）与 `mcp_server`（LLM 紧凑协议与两段式确认）共享同一套数据库与领域服务底座，交互逻辑严格分轨、禁止反向耦合。
 
 ---
 
@@ -29,6 +30,7 @@
 | `ADR-027` | 2026-12-21 | Accepted | 零行为改动拆包 `mcp_server/owner_notes/`（6 文件）与 `mcp_server/tools/`（9 文件 + `ToolGroup` 注册表），清债 `TD-001`/`TD-003` 并加固 L1 相对子模块导入门禁 | [ADR-027](docs/adr/ADR-027-mcp-tools-and-owner-notes-modularization.md) |
 | `ADR-028` | 2026-12-21 | Accepted | 新增 L0 `modules/virtual_clock/` 仿真底座与 L2 `logic_claims`/`claim_event_impacts` 不确定性生命周期、3 个 MCP `clock_tools` 与 `build_bitemporal_horizon_view`（`contracts/` 已重锁） | [ADR-028](docs/adr/ADR-028-virtual-clock-and-uncertainty.md) |
 | `ADR-029` | 2026-12-21 | Accepted | 拆包 `web_ui.py` 为独立 L2 `modules/web_console/`（消债 `TD-004`，`>800L` 基线 `7→6`），落地零依赖原生 SVG「双态时空逻辑图」MVP 与只读 Horizon API（零锁区零依赖） | [ADR-029](docs/adr/ADR-029-modular-web-console-and-horizon-viz.md) |
+| `ADR-030` | 2026-12-21 | Accepted | 确立 2.0「L2 共享领域底座 + 人类前端（`web_console`）/ 外部 AI（`mcp_server`）双轨分治」架构与能力对等纪律，并新增 AST 双轨隔离门禁 | [ADR-030](docs/adr/ADR-030-dual-track-l2-surfaces.md) |
 
 ---
 
