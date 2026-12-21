@@ -71,12 +71,13 @@ function svgEl(tag, attrs = {}, text = null) {
   return el;
 }
 
-function stackBars(bars) {
-  const sorted = [...bars].sort((a, b) => (a.horizon_start_date || '').localeCompare(b.horizon_start_date || ''));
+function stackBars(bars, fallbackMs) {
+  const sorted = [...bars].sort((a, b) => String(a.horizon_start_date || a.as_of_date || '').localeCompare(String(b.horizon_start_date || b.as_of_date || '')));
   const rowEnds = [];
   const placed = [];
   for (const bar of sorted) {
-    const startMs = parseDayMs(bar.horizon_start_date || bar.as_of_date);
+    const rawStart = parseDayMs(bar.horizon_start_date || bar.as_of_date);
+    const startMs = Number.isFinite(rawStart) ? rawStart : fallbackMs;
     const endRaw = parseDayMs(bar.horizon_end_date || bar.review_date);
     const endMs = Number.isFinite(endRaw) ? Math.max(endRaw, startMs + 14 * DAY_MS) : startMs + 90 * DAY_MS;
     let rowIdx = rowEnds.findIndex((lastEnd) => startMs > lastEnd + 7 * DAY_MS);
@@ -99,8 +100,12 @@ function barOpacity(bar) {
   return bandMap[bar.uncertainty_band] || 0.68;
 }
 
+let _chartInstanceSeq = 0;
+
 export class HorizonChart {
   constructor(containerEl, options = {}) {
+    _chartInstanceSeq += 1;
+    this._uid = `hz${_chartInstanceSeq}`;
     this.container = containerEl;
     this.options = options;
     this.data = null;
@@ -160,9 +165,9 @@ export class HorizonChart {
     const barsByLane = new Map();
     const claimToLane = new Map();
     for (const b of d.future_bars || []) {
-      claimToLane.set(b.claim_id, b.lane_id);
       if (this.filters.statuses && !this.filters.statuses.has(b.status)) continue;
       if (this.filters.alertOnly && !ALERT_HEALTHS.has(b.health_status)) continue;
+      claimToLane.set(b.claim_id, b.lane_id);
       if (!barsByLane.has(b.lane_id)) barsByLane.set(b.lane_id, []);
       barsByLane.get(b.lane_id).push(b);
     }
@@ -243,7 +248,7 @@ export class HorizonChart {
     for (const ln of model.lanes) {
       const collapsed = this.collapsedLanes.has(ln.lane_id);
       const bars = model.barsByLane.get(ln.lane_id) || [];
-      const stacked = collapsed ? { placed: [], rowCount: 0 } : stackBars(bars);
+      const stacked = collapsed ? { placed: [], rowCount: 0 } : stackBars(bars, asOfMs);
       const h = collapsed ? 36 : Math.max(LANE_MIN_H, 28 + stacked.rowCount * (BAR_H + BAR_GAP));
       layouts.push({ lane: ln, y: curY, h, collapsed, stacked });
       curY += h;
@@ -255,7 +260,7 @@ export class HorizonChart {
     const svg = svgEl('svg', { class: 'horizon-svg', width: svgW, height: svgH, viewBox: `0 0 ${svgW} ${svgH}` });
     const defs = svgEl('defs');
     for (const [key, col] of Object.entries({ ...HEALTH_COLOR_VAR, ...STATUS_COLOR_VAR, default: 'var(--blue)' })) {
-      const grad = svgEl('linearGradient', { id: `hz-fade-${key}`, x1: '0%', y1: '0%', x2: '100%', y2: '0%' });
+      const grad = svgEl('linearGradient', { id: `${this._uid}-fade-${key}`, x1: '0%', y1: '0%', x2: '100%', y2: '0%' });
       grad.appendChild(svgEl('stop', { offset: '0%', 'stop-color': col, 'stop-opacity': '0.82' }));
       grad.appendChild(svgEl('stop', { offset: '65%', 'stop-color': col, 'stop-opacity': '0.45' }));
       grad.appendChild(svgEl('stop', { offset: '100%', 'stop-color': col, 'stop-opacity': '0.04' }));
@@ -304,9 +309,9 @@ export class HorizonChart {
       const y1 = yForLane(e.from_lane);
       const y2 = yForLane(e.to_lane);
       if (y1 === null || y2 === null) continue;
-      const xStart = LABEL_COL_W + 6;
-      const span = Math.min(90, Math.max(28, Math.abs(y2 - y1) * 0.45));
-      const dPath = `M ${xStart} ${y1} C ${xStart - span} ${y1}, ${xStart - span} ${y2}, ${xStart} ${y2}`;
+      const xStart = LABEL_COL_W + 4;
+      const span = Math.min(72, Math.max(22, Math.abs(y2 - y1) * 0.35));
+      const dPath = `M ${xStart} ${y1} C ${xStart + span} ${y1}, ${xStart + span} ${y2}, ${xStart} ${y2}`;
       const arc = svgEl('path', { class: `hz-dep-arc${e.is_drifted ? ' drifted' : ''}`, d: dPath });
       arc.dataset.fromLane = e.from_lane;
       arc.dataset.toLane = e.to_lane;
@@ -331,10 +336,12 @@ export class HorizonChart {
     for (const item of layouts) {
       if (item.collapsed) continue;
       const laneY = item.y + item.h / 2;
-      const commits = [...(model.commitsByLane.get(item.lane.lane_id) || [])].sort((a, b) => a.effective_date.localeCompare(b.effective_date));
+      const commits = [...(model.commitsByLane.get(item.lane.lane_id) || [])].sort((a, b) => String(a.effective_date || '').localeCompare(String(b.effective_date || '')));
       let prevPt = null;
       for (const c of commits) {
-        const cx = xScale(parseDayMs(c.effective_date));
+        const cMs = parseDayMs(c.effective_date);
+        if (!Number.isFinite(cMs)) continue;
+        const cx = xScale(cMs);
         const cy = laneY;
         commitCoord.set(c.commit_id, { x: cx, y: cy });
         if (prevPt) pastGroup.appendChild(svgEl('line', { class: 'hz-commit-chain', x1: prevPt.x, y1: prevPt.y, x2: cx, y2: cy }));
@@ -356,7 +363,9 @@ export class HorizonChart {
       }
 
       for (const imp of model.impactsByLane.get(item.lane.lane_id) || []) {
-        const ix = xScale(parseDayMs(imp.event_published_at));
+        const iMs = parseDayMs(imp.event_published_at);
+        if (!Number.isFinite(iMs)) continue;
+        const ix = xScale(iMs);
         const iy = item.y + 13;
         const sz = imp.impact_weight === 'high' ? 7 : (imp.impact_weight === 'low' ? 4.5 : 5.8);
         if (imp.resulting_commit_id && commitCoord.has(imp.resulting_commit_id)) {
@@ -369,7 +378,7 @@ export class HorizonChart {
           class: `hz-impact-node${sel ? ' selected' : ''}`, points: pts,
           fill: IMPACT_COLOR_VAR[imp.impact_direction] || 'var(--impact-inconclusive)',
         });
-        dm.appendChild(svgEl('title', {}, `[${imp.impact_direction}/${imp.impact_weight}] ${imp.event_published_at.slice(0, 10)}: ${imp.summary}`));
+        dm.appendChild(svgEl('title', {}, `[${imp.impact_direction}/${imp.impact_weight}] ${String(imp.event_published_at || '').slice(0, 10)}: ${imp.summary}`));
         dm.addEventListener('click', (ev) => {
           ev.stopPropagation();
           this.selected = { kind: 'impact', id: imp.impact_id, laneId: item.lane.lane_id };
@@ -395,7 +404,7 @@ export class HorizonChart {
         const isResolved = TERMINAL_STATUSES.has(bar.status);
         const isOpenEnded = bar.horizon_precision === 'open_ended' || !bar.horizon_end_date;
         const gradKey = isResolved ? bar.status : (bar.health_status || 'default');
-        const fill = isOpenEnded ? `url(#hz-fade-${HEALTH_COLOR_VAR[gradKey] || STATUS_COLOR_VAR[gradKey] ? gradKey : 'default'})` : barFillColor(bar);
+        const fill = isOpenEnded ? `url(#${this._uid}-fade-${HEALTH_COLOR_VAR[gradKey] || STATUS_COLOR_VAR[gradKey] ? gradKey : 'default'})` : barFillColor(bar);
         const alertCls = !isResolved && ALERT_HEALTHS.has(bar.health_status) ? `alert-${bar.health_status}` : '';
         const grp = svgEl('g', { class: `hz-claim-group${sel ? ' selected' : ''}` });
         grp.appendChild(svgEl('rect', {
@@ -418,7 +427,9 @@ export class HorizonChart {
         }
 
         for (const ms of bar.milestones || []) {
-          const mx = xScale(parseDayMs(ms.date));
+          const mMs = parseDayMs(ms.date);
+          if (!Number.isFinite(mMs)) continue;
+          const mx = xScale(mMs);
           const my = by + BAR_H;
           const flag = svgEl('polygon', { class: 'hz-milestone', points: `${mx},${my - 5} ${mx + 4.5},${my} ${mx},${my + 4} ${mx - 4.5},${my}` });
           flag.appendChild(svgEl('title', {}, `Milestone ${ms.date}: ${ms.label}`));

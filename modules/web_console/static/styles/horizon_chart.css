@@ -46,12 +46,12 @@
 .hz-lane-bg-theme { fill: var(--scope-theme-bg); }
 .hz-lane-bg-ticker { fill: var(--scope-ticker-bg); }
 .hz-lane-sep { stroke: var(--row-border); stroke-width: 1; }
-.hz-lane-title { font-size: 12px; font-weight: 700; fill: var(--text-strong); cursor: pointer; }
-.hz-lane-scope { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; }
+.hz-lane-title { font-size: 12px; font-weight: 700; fill: var(--text-strong); pointer-events: none; }
+.hz-lane-scope { font-size: 10px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; pointer-events: none; }
 .hz-lane-scope-macro { fill: var(--scope-macro); }
 .hz-lane-scope-theme { fill: var(--scope-theme); }
 .hz-lane-scope-ticker { fill: var(--scope-ticker); }
-.hz-lane-toggle { font-size: 10px; fill: var(--muted); cursor: pointer; }
+.hz-lane-toggle { font-size: 10px; fill: var(--muted); pointer-events: none; }
 
 /* Axes & NOW line */
 .hz-axis-line { stroke: var(--border-strong); stroke-width: 1; }

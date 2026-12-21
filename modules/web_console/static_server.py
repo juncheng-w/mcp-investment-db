@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import json
+import re
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -62,23 +63,46 @@ def serve_static_asset(rel_path: str) -> tuple[int, str, bytes, dict[str, str]]:
     if not resolved.is_file():
         return 404, "application/json; charset=utf-8", b'{"error":"asset_not_found"}', dict(_STATIC_HEADERS)
 
-    return 200, mime, resolved.read_bytes(), dict(_STATIC_HEADERS)
+    hdrs = dict(_STATIC_HEADERS)
+    if ext == ".svg":
+        hdrs["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'"
+    return 200, mime, resolved.read_bytes(), hdrs
+
+
+def _safe_replace(template: str, mapping: dict[str, str]) -> str:
+    """Single-pass placeholder replacement preventing cross-placeholder injection."""
+    pat = re.compile("|".join(re.escape(k) for k in mapping))
+    return pat.sub(lambda m: mapping[m.group(0)], template)
 
 
 def render_ui_login_page(csrf_token: str, *, error_msg: str | None = None) -> str:
     """Render Owner login HTML page from static/login.html."""
     tpl = (STATIC_DIR / "login.html").read_text(encoding="utf-8")
     err_html = f'<div class="err">{html.escape(error_msg)}</div>' if error_msg else ""
-    return tpl.replace("__ERROR_HTML__", err_html).replace("__CSRF_TOKEN__", html.escape(csrf_token))
+    return _safe_replace(
+        tpl,
+        {
+            "__ERROR_HTML__": err_html,
+            "__CSRF_TOKEN__": html.escape(csrf_token),
+        },
+    )
 
 
 def render_ui_app_page(*, csrf_secret: str, auth_required: bool) -> str:
     """Render modular ES-module web console shell from static/index.html."""
     tpl = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-    csrf_json = json.dumps(csrf_secret)
+    csrf_json = (
+        json.dumps(csrf_secret)
+        .replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+    )
     auth_req_json = "true" if auth_required else "false"
-    return (
-        tpl.replace("__CSRF_JSON__", csrf_json)
-        .replace("__AUTH_REQ_JSON__", auth_req_json)
-        .replace("__CSRF_ATTR__", html.escape(csrf_secret))
+    return _safe_replace(
+        tpl,
+        {
+            "__CSRF_JSON__": csrf_json,
+            "__AUTH_REQ_JSON__": auth_req_json,
+            "__CSRF_ATTR__": html.escape(csrf_secret),
+        },
     )

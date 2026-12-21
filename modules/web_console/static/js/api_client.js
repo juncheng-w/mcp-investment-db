@@ -30,7 +30,7 @@ export function showToast(msg, type = 'ok') {
 export async function apiFetch(url, options = {}) {
   const { csrfSecret } = getBootConfig();
   const headers = Object.assign({}, options.headers || {});
-  if (options.method && options.method !== 'GET') {
+  if (options.method && String(options.method).toUpperCase() !== 'GET') {
     headers['Content-Type'] = 'application/json';
     if (csrfSecret) headers['X-CSRF-Token'] = csrfSecret;
   }

@@ -141,7 +141,7 @@ const TEMPLATE = `
   </div>
 `;
 
-let state = { dashboard: null, filter: 'all', selected: new Set(), notesTicker: null, runSubsetMode: false, pollTimer: null, mounted: false };
+let state = { dashboard: null, filter: 'all', selected: new Set(), notesTicker: null, runSubsetMode: false, pollTimer: null, mounted: false, mountEpoch: 0 };
 
 function stopPoll() {
   if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
@@ -301,8 +301,10 @@ function updateJobBanner(activeJob) {
 
 async function pollActiveJob() {
   if (!state.mounted) { stopPoll(); return; }
+  const epoch = state.mountEpoch;
   try {
     const data = await apiFetch('/api/ui/jobs');
+    if (!state.mounted || epoch !== state.mountEpoch) { stopPoll(); return; }
     if (data.active_job) updateJobBanner(data.active_job);
     else { updateJobBanner(null); showToast('后台巡检任务已完成，已刷新最新数据'); await loadDashboard(); }
   } catch { /* transient poll jitter */ }
@@ -310,12 +312,14 @@ async function pollActiveJob() {
 
 async function loadDashboard() {
   if (!state.mounted) return;
+  const epoch = state.mountEpoch;
   try {
-    state.dashboard = await apiFetch('/api/ui/dashboard');
-    if (!state.mounted) return;
+    const dash = await apiFetch('/api/ui/dashboard');
+    if (!state.mounted || epoch !== state.mountEpoch) return;
+    state.dashboard = dash;
     renderKpis(); renderTable(); renderBriefingAndOps();
     updateJobBanner(state.dashboard.active_job);
-  } catch (e) { showToast(`加载失败: ${e.message}`, 'err'); }
+  } catch (e) { if (state.mounted && epoch === state.mountEpoch) showToast(`加载失败: ${e.message}`, 'err'); }
 }
 
 async function updateSingle(ticker, patch) {
@@ -415,7 +419,10 @@ function bindEvents(root) {
     else if (act === 'auto_esc') updateSingle(ticker, { auto_escalate: e.target.checked });
     else if (act === 'pctile') {
       const s = String(e.target.value || '').trim();
-      updateSingle(ticker, s ? { strike_zone_val_pctile: Number(s) } : { clear_strike_zone_pctile: true });
+      if (!s) { updateSingle(ticker, { clear_strike_zone_pctile: true }); return; }
+      const n = Number(s);
+      if (!Number.isFinite(n) || n <= 0 || n > 1) { showToast('分位阈值必须为 (0, 1] 之间的数字', 'err'); return; }
+      updateSingle(ticker, { strike_zone_val_pctile: n });
     }
   });
   qs('ticker-tbody').addEventListener('click', (e) => {
@@ -460,6 +467,9 @@ export const dashboardView = {
   label: '控制台 (Dashboard)',
   mount(root) {
     state.mounted = true;
+    state.mountEpoch += 1;
+    state.filter = 'all';
+    state.selected = new Set();
     root.innerHTML = TEMPLATE;
     bindEvents(root);
     loadDashboard();

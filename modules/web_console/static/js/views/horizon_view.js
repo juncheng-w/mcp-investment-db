@@ -53,6 +53,9 @@ let state = {
   asOfQuery: '',
   scopes: new Set(['macro', 'theme', 'ticker']),
   mounted: false,
+  mountEpoch: 0,
+  loadReqId: 0,
+  drawerReqId: 0,
 };
 
 function qs(id) { return document.getElementById(id); }
@@ -105,10 +108,13 @@ function openDrawerHtml(innerHtml) {
 }
 
 async function inspectCommit(commitId) {
+  const reqId = ++state.drawerReqId;
+  const epoch = state.mountEpoch;
   openDrawerHtml(`<div class="hz-drawer-head"><h3 class="hz-drawer-title">加载提交详情...</h3><button class="btn btn-sm" data-hz-close>关闭</button></div>`);
   try {
-    const det = await apiFetch(`/api/ui/logic-commit/${encodeURIComponent(commitId)}`);
-    if (!state.mounted) return;
+    const query = state.asOfQuery ? `?as_of=${encodeURIComponent(state.asOfQuery)}` : '';
+    const det = await apiFetch(`/api/ui/logic-commit/${encodeURIComponent(commitId)}${query}`);
+    if (!state.mounted || epoch !== state.mountEpoch || reqId !== state.drawerReqId) return;
     const snap = det.context_snapshot || {};
     const created = det.created_claims || [];
     const resolved = det.resolved_claims || [];
@@ -142,16 +148,20 @@ async function inspectCommit(commitId) {
       <pre class="hz-diff-pre">${escapeHtml(det.diff_from_parent || '(无差异)')}</pre>
     `);
   } catch (e) {
+    if (!state.mounted || epoch !== state.mountEpoch || reqId !== state.drawerReqId) return;
+    openDrawerHtml(`<div class="hz-drawer-head"><h3 class="hz-drawer-title">加载失败</h3><button class="btn btn-sm" data-hz-close>关闭</button></div><div class="hz-text-box">${escapeHtml(e.message)}</div>`);
     showToast(`读取提交失败: ${e.message}`, 'err');
   }
 }
 
 async function inspectClaim(claimId) {
+  const reqId = ++state.drawerReqId;
+  const epoch = state.mountEpoch;
   openDrawerHtml(`<div class="hz-drawer-head"><h3 class="hz-drawer-title">加载未来预期...</h3><button class="btn btn-sm" data-hz-close>关闭</button></div>`);
   try {
     const query = state.asOfQuery ? `?as_of=${encodeURIComponent(state.asOfQuery)}` : '';
     const c = await apiFetch(`/api/ui/logic-claim/${encodeURIComponent(claimId)}${query}`);
-    if (!state.mounted) return;
+    if (!state.mounted || epoch !== state.mountEpoch || reqId !== state.drawerReqId) return;
     const impacts = c.impacts || [];
     const msList = c.milestones || [];
     openDrawerHtml(`
@@ -181,16 +191,19 @@ async function inspectClaim(claimId) {
       <div class="hz-section-title">消息冲击记录 (${impacts.length})</div>
       ${impacts.length ? impacts.map((imp) => `
         <div class="hz-list-item">
-          <div><span class="hz-tag ${escapeHtml(imp.impact_direction)}">${escapeHtml(imp.impact_direction)}</span> <span class="hz-tag">${escapeHtml(imp.impact_weight)}</span> <span class="hz-drawer-sub">${escapeHtml(imp.event_published_at.slice(0, 10))}</span></div>
+          <div><span class="hz-tag ${escapeHtml(imp.impact_direction)}">${escapeHtml(imp.impact_direction)}</span> <span class="hz-tag">${escapeHtml(imp.impact_weight)}</span> <span class="hz-drawer-sub">${escapeHtml(String(imp.event_published_at || '').slice(0, 10))}</span></div>
           <div>${escapeHtml(imp.summary)}</div>
         </div>`).join('') : '<div class="hz-drawer-sub">暂无关联事件冲击</div>'}
     `);
   } catch (e) {
+    if (!state.mounted || epoch !== state.mountEpoch || reqId !== state.drawerReqId) return;
+    openDrawerHtml(`<div class="hz-drawer-head"><h3 class="hz-drawer-title">加载失败</h3><button class="btn btn-sm" data-hz-close>关闭</button></div><div class="hz-text-box">${escapeHtml(e.message)}</div>`);
     showToast(`读取预期失败: ${e.message}`, 'err');
   }
 }
 
 function inspectImpact(imp) {
+  state.drawerReqId += 1;
   openDrawerHtml(`
     <div class="hz-drawer-head">
       <div>
@@ -203,7 +216,7 @@ function inspectImpact(imp) {
       <div class="hz-kv"><div class="hz-kv-k">冲击方向</div><div class="hz-kv-v"><span class="hz-tag ${escapeHtml(imp.impact_direction)}">${escapeHtml(imp.impact_direction)}</span></div></div>
       <div class="hz-kv"><div class="hz-kv-k">权重</div><div class="hz-kv-v">${escapeHtml(imp.impact_weight)}</div></div>
       <div class="hz-kv"><div class="hz-kv-k">来源</div><div class="hz-kv-v">${escapeHtml(imp.event_source)}</div></div>
-      <div class="hz-kv"><div class="hz-kv-k">发布 / 观测</div><div class="hz-kv-v">${escapeHtml(imp.event_published_at.slice(0, 10))} / ${escapeHtml(imp.observed_at.slice(0, 10))}</div></div>
+      <div class="hz-kv"><div class="hz-kv-k">发布 / 观测</div><div class="hz-kv-v">${escapeHtml(String(imp.event_published_at || '').slice(0, 10))} / ${escapeHtml(String(imp.observed_at || '').slice(0, 10))}</div></div>
     </div>
     <div class="hz-section-title">事件摘要</div>
     <div class="hz-text-box">${escapeHtml(imp.summary)}</div>
@@ -228,17 +241,21 @@ function applyChartFilters() {
 
 async function loadHorizonData() {
   if (!state.mounted) return;
+  const reqId = ++state.loadReqId;
+  const epoch = state.mountEpoch;
   const params = new URLSearchParams();
   if (state.asOfQuery) params.set('as_of', state.asOfQuery);
   params.set('include_resolved', qs('hz-include-resolved')?.checked ? 'true' : 'false');
   try {
     const url = `/api/ui/logic-horizon${params.toString() ? `?${params.toString()}` : ''}`;
-    state.data = await apiFetch(url);
-    if (!state.mounted) return;
+    const data = await apiFetch(url);
+    if (!state.mounted || epoch !== state.mountEpoch || reqId !== state.loadReqId) return;
+    state.data = data;
     renderStats(state.data);
     state.chart.setData(state.data);
     applyChartFilters();
   } catch (e) {
+    if (!state.mounted || epoch !== state.mountEpoch || reqId !== state.loadReqId) return;
     showToast(`加载时空逻辑图失败: ${e.message}`, 'err');
   }
 }
@@ -273,6 +290,9 @@ export const horizonView = {
   label: '时空逻辑图 (Horizon)',
   mount(root) {
     state.mounted = true;
+    state.mountEpoch += 1;
+    state.asOfQuery = '';
+    state.scopes = new Set(['macro', 'theme', 'ticker']);
     root.innerHTML = TEMPLATE;
     state.chart = new HorizonChart(qs('hz-chart-container'), {
       onSelectCommit: (cid) => inspectCommit(cid),

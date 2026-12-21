@@ -18,6 +18,7 @@ from modules.logic_vcs import (
     get_claim,
     get_commit_detail,
     list_claims,
+    time_travel,
     validate_iso_date,
 )
 from modules.mcp_server.config import McpServerConfig
@@ -63,6 +64,61 @@ def _parse_tickers_qs(raw: str | None) -> list[str] | None:
     return out or None
 
 
+def _project_claim_as_of(
+    config: McpServerConfig,
+    claim: dict[str, Any],
+    norm_as_of: str,
+    commit_eff_cache: dict[str, str | None],
+) -> dict[str, Any] | None:
+    """Strictly project a claim and its impacts as of norm_as_of (fail-closed on missing dates)."""
+    created_day = str(claim.get("as_of_date") or "")[:10]
+    if not created_day or created_day > norm_as_of:
+        return None
+
+    projected = dict(claim)
+    resolved_at = projected.get("resolved_at")
+    if (
+        resolved_at
+        and str(resolved_at)[:10] > norm_as_of
+        and projected.get("status") in TERMINAL_CLAIM_STATUSES
+    ):
+        projected["status"] = "open"
+        projected["resolved_at"] = None
+        projected["resolved_by_commit_id"] = None
+        projected["resolution_note"] = None
+
+    filtered_impacts: list[dict[str, Any]] = []
+    for imp in projected.get("impacts") or []:
+        pub_day = str(imp.get("event_published_at") or "")[:10]
+        obs_day = str(imp.get("observed_at") or "")[:10]
+        if not pub_day or not obs_day or pub_day > norm_as_of or obs_day > norm_as_of:
+            continue
+        imp_copy = dict(imp)
+        res_cid = imp_copy.get("resulting_commit_id")
+        if res_cid:
+            res_key = str(res_cid)
+            if res_key not in commit_eff_cache:
+                det = get_commit_detail(config.app, res_key)
+                commit_eff_cache[res_key] = str(det["effective_date"])[:10] if det else None
+            eff_date = commit_eff_cache[res_key]
+            if not eff_date or eff_date > norm_as_of:
+                imp_copy["resulting_commit_id"] = None
+        filtered_impacts.append(imp_copy)
+    projected["impacts"] = filtered_impacts
+    return projected
+
+
+def _as_of_heads_map(config: McpServerConfig, norm_as_of: str, branch: str) -> dict[tuple[str, str], str]:
+    tt = time_travel(config.app, as_of=norm_as_of, branch=branch, include_content=False)
+    heads: dict[tuple[str, str], str] = {}
+    if tt.get("macro"):
+        heads[("macro", str(tt["macro"]["target_id"]))] = str(tt["macro"]["commit_id"])
+    for grp in ("themes", "tickers"):
+        for item in tt.get(grp) or []:
+            heads[(str(item["scope"]), str(item["target_id"]))] = str(item["commit_id"])
+    return heads
+
+
 def handle_get_logic_horizon(config: McpServerConfig, qs: dict[str, str]) -> dict[str, Any]:
     """Read-only bitemporal logic horizon JSON view (never mutates global clock or disk)."""
     norm_as_of = _parse_optional_as_of(qs.get("as_of"))
@@ -88,21 +144,54 @@ def handle_get_logic_horizon(config: McpServerConfig, qs: dict[str, str]) -> dic
     return {**view, "overlays": []}
 
 
-def handle_get_logic_commit(config: McpServerConfig, commit_id: str) -> dict[str, Any]:
-    """Read-only commit detail with frozen context snapshot, diff, and linked claims."""
+def handle_get_logic_commit(
+    config: McpServerConfig, commit_id: str, qs: dict[str, str] | None = None
+) -> dict[str, Any]:
+    """Read-only commit detail with optional strict Point-in-Time as_of projection."""
     clean_cid = str(commit_id or "").strip()
     if not _SAFE_ID_RE.fullmatch(clean_cid):
         raise WebUiError(f"Invalid commit_id: {commit_id!r}")
+    norm_as_of = _parse_optional_as_of((qs or {}).get("as_of"))
     detail = get_commit_detail(config.app, clean_cid)
     if detail is None:
         raise WebUiNotFoundError(f"Commit not found: {clean_cid}")
+
+    if norm_as_of is not None and str(detail.get("effective_date") or "")[:10] > norm_as_of:
+        raise WebUiNotFoundError(f"Commit not found as of {norm_as_of}: {clean_cid}")
+
     scope_claims = list_claims(
         config.app,
         scope=detail["scope"],
         target_id=detail["target_id"],
         include_resolved=True,
         branch=detail["branch"],
+        limit=500,
     )
+    commit_eff_cache: dict[str, str | None] = {}
+    if norm_as_of is not None:
+        projected_claims: list[dict[str, Any]] = []
+        for c in scope_claims:
+            proj = _project_claim_as_of(config, c, norm_as_of, commit_eff_cache)
+            if proj is not None:
+                projected_claims.append(proj)
+        scope_claims = projected_claims
+        heads = _as_of_heads_map(config, norm_as_of, detail["branch"])
+        drifted: list[dict[str, Any]] = []
+        for ref in detail.get("upstream_refs") or []:
+            key = (str(ref["upstream_scope"]), str(ref["upstream_target_id"]))
+            curr = heads.get(key)
+            pinned = ref.get("upstream_commit_id")
+            if curr is not None and curr != pinned:
+                drifted.append(
+                    {
+                        "upstream_scope": key[0],
+                        "upstream_target_id": key[1],
+                        "pinned_commit_id": pinned,
+                        "current_head_commit_id": curr,
+                    }
+                )
+        detail = {**detail, "is_drifted": bool(drifted), "drifted_upstreams": drifted}
+
     created_claims = [c for c in scope_claims if c.get("created_commit_id") == clean_cid]
     resolved_claims = [c for c in scope_claims if c.get("resolved_by_commit_id") == clean_cid]
     return {
@@ -127,38 +216,7 @@ def handle_get_logic_claim(
     if norm_as_of is None:
         return claim
 
-    if str(claim.get("as_of_date") or "")[:10] > norm_as_of:
+    projected = _project_claim_as_of(config, claim, norm_as_of, {})
+    if projected is None:
         raise WebUiNotFoundError(f"Claim not found as of {norm_as_of}: {clean_id}")
-
-    projected = dict(claim)
-    resolved_at = projected.get("resolved_at")
-    if (
-        resolved_at
-        and str(resolved_at)[:10] > norm_as_of
-        and projected.get("status") in TERMINAL_CLAIM_STATUSES
-    ):
-        projected["status"] = "open"
-        projected["resolved_at"] = None
-        projected["resolved_by_commit_id"] = None
-        projected["resolution_note"] = None
-
-    commit_eff_cache: dict[str, str | None] = {}
-    filtered_impacts: list[dict[str, Any]] = []
-    for imp in projected.get("impacts") or []:
-        pub_day = str(imp.get("event_published_at") or "")[:10]
-        obs_day = str(imp.get("observed_at") or "")[:10]
-        if pub_day > norm_as_of or obs_day > norm_as_of:
-            continue
-        imp_copy = dict(imp)
-        res_cid = imp_copy.get("resulting_commit_id")
-        if res_cid:
-            res_key = str(res_cid)
-            if res_key not in commit_eff_cache:
-                det = get_commit_detail(config.app, res_key)
-                commit_eff_cache[res_key] = str(det["effective_date"])[:10] if det else None
-            eff_date = commit_eff_cache[res_key]
-            if eff_date is None or eff_date > norm_as_of:
-                imp_copy["resulting_commit_id"] = None
-        filtered_impacts.append(imp_copy)
-    projected["impacts"] = filtered_impacts
     return projected

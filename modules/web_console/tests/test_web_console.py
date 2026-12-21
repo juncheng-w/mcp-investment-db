@@ -121,6 +121,15 @@ class TestWebConsoleSlice1(unittest.TestCase):
         self.assertIn('const CSRF_SECRET = "sec_abc";', app_html)
         self.assertIn('type="module"', app_html)
 
+        # Red-team M2: </script> breakout and cross-placeholder substitution MUST be neutralized
+        xss_html = render_ui_app_page(csrf_secret='"</script><script>alert(1)</script>', auth_required=True)
+        self.assertNotIn("</script><script>alert(1)</script>", xss_html)
+        self.assertIn("\\u003c/script\\u003e", xss_html)
+        cross_login = render_ui_login_page("REAL_SECRET", error_msg="__CSRF_TOKEN__")
+        self.assertIn('<div class="err">__CSRF_TOKEN__</div>', cross_login)
+        cross_app = render_ui_app_page(csrf_secret="__AUTH_REQ_JSON__", auth_required=True)
+        self.assertIn('const CSRF_SECRET = "__AUTH_REQ_JSON__";', cross_app)
+
         shim = importlib.import_module("modules.mcp_server.web_ui")
         for sym in (
             "WebUiError",
@@ -219,13 +228,48 @@ class TestWebConsoleSlice1(unittest.TestCase):
         self.assertNotIn("owner_notes_dir", hapi_txt)
         self.assertNotIn("SELECT ", hapi_txt.upper())
 
-        # 5. Bracket/brace/paren sanity check across JS files (no node binary on host)
+        # 5. Lexer-aware bracket/brace/paren balance check across JS files (no node binary on host)
+        def _strip_js_non_code(text: str) -> str:
+            out: list[str] = []
+            i, n = 0, len(text)
+            while i < n:
+                ch = text[i]
+                nxt = text[i + 1] if i + 1 < n else ""
+                if ch == "/" and nxt == "/":
+                    while i < n and text[i] != "\n":
+                        i += 1
+                elif ch == "/" and nxt == "*":
+                    i += 2
+                    while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                        i += 1
+                    i += 2
+                elif ch == "/" and nxt not in ("/", "*"):
+                    prev = out[-1] if out else ""
+                    # Heuristic regex literal detection after (, =, ,, :, !, [, or whitespace following operator
+                    trimmed = "".join(out).rstrip()
+                    if trimmed and trimmed[-1] in ("(", "=", ",", ":", "!", "[", "?", "&", "|", ";"):
+                        i += 1
+                        while i < n and text[i] not in ("/", "\n"):
+                            i += 2 if text[i] == "\\" else 1
+                        i += 1
+                    else:
+                        out.append(ch)
+                        i += 1
+                elif ch in ("'", '"'):
+                    quote = ch
+                    i += 1
+                    while i < n and text[i] != quote:
+                        i += 2 if text[i] == "\\" else 1
+                    i += 1
+                else:
+                    out.append(ch)
+                    i += 1
+            return "".join(out)
+
         for jf in js_files:
-            src = jf.read_text(encoding="utf-8")
-            # Strip line comments and simple quoted strings isn't perfect for regexes; check net balance
-            no_comments = re.sub(r"//[^\n]*", "", src)
-            self.assertEqual(no_comments.count("{"), no_comments.count("}"), f"Unbalanced {{}} in {jf.name}")
-            self.assertEqual(no_comments.count("("), no_comments.count(")"), f"Unbalanced () in {jf.name}")
+            cleaned = _strip_js_non_code(jf.read_text(encoding="utf-8"))
+            self.assertEqual(cleaned.count("{"), cleaned.count("}"), f"Unbalanced {{}} in {jf.name}")
+            self.assertEqual(cleaned.count("("), cleaned.count(")"), f"Unbalanced () in {jf.name}")
 
 
 class TestWebConsoleHorizonApi(unittest.TestCase):
@@ -358,11 +402,43 @@ class TestWebConsoleHorizonApi(unittest.TestCase):
                 self.assertEqual(len(det["resolved_claims"]), 1)
                 self.assertEqual(c_macro["scope"], "macro")
 
-                # Error boundaries: 400 invalid as_of/ticker/id, 404 missing commit/claim
+                # Red-team H1: logic-commit/<id>?as_of=... must block future commits & project created_claims + drift
+                with self.assertRaises(urllib.error.HTTPError) as ctx_fut_c:
+                    opener.open(f"{base}/api/ui/logic-commit/{c_tkr2['commit_id']}?as_of=2026-01-20", timeout=5)
+                self.assertEqual(ctx_fut_c.exception.code, 404)
+
+                # Add a macro revision AFTER 2026-01-20 to verify live drift is NOT leaked at past as_of
+                record_commit(
+                    cfg.app, scope="macro", target_id="MARKET", content="# Macro v2\nShift.\n",
+                    action_type="revise", commit_message="Macro shift", source_channel="mcp_commit", clock=t2,
+                )
+                det_past = json.loads(
+                    opener.open(f"{base}/api/ui/logic-commit/{c_tkr['commit_id']}?as_of=2026-01-20", timeout=5)
+                    .read().decode("utf-8")
+                )
+                self.assertFalse(det_past["is_drifted"])
+                self.assertEqual(det_past["created_claims"][0]["status"], "open")
+                self.assertIsNone(det_past["created_claims"][0]["resolution_note"])
+                self.assertIsNone(det_past["created_claims"][0]["impacts"][0]["resulting_commit_id"])
+
+                # Red-team M7: empty/missing impact dates fail closed under _project_claim_as_of
+                from modules.web_console.horizon_api import _project_claim_as_of
+
+                proj_fc = _project_claim_as_of(
+                    cfg,
+                    {"as_of_date": "2026-01-10", "status": "open", "impacts": [{"event_published_at": "", "observed_at": ""}]},
+                    "2026-01-20",
+                    {},
+                )
+                self.assertEqual(proj_fc["impacts"], [])
+
+                # Error boundaries: 400 invalid as_of/ticker/id, 404 missing commit/claim/trailing slash
                 for bad_url, expected in (
                     (f"{base}/api/ui/logic-horizon?as_of=2026-99-99", 400),
                     (f"{base}/api/ui/logic-horizon?include_resolved=maybe", 400),
                     (f"{base}/api/ui/logic-horizon?tickers=BAD!TICKER", 400),
+                    (f"{base}/api/ui/logic-commit/", 404),
+                    (f"{base}/api/ui/logic-claim/", 404),
                     (f"{base}/api/ui/logic-commit/missing_commit_id", 404),
                     (f"{base}/api/ui/logic-claim/missing_claim_id", 404),
                     (f"{base}/api/ui/logic-commit/a", 400),

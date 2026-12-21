@@ -436,13 +436,19 @@ def dispatch_ui_get_api(
 
         return handle_get_logic_horizon(config, qs)
     if path.startswith("/api/ui/logic-commit/"):
+        suffix = unquote(path[len("/api/ui/logic-commit/"):]).strip()
+        if not suffix:
+            raise WebUiNotFoundError("Missing commit_id")
         from .horizon_api import handle_get_logic_commit
 
-        return handle_get_logic_commit(config, unquote(path[len("/api/ui/logic-commit/"):]))
+        return handle_get_logic_commit(config, suffix, qs)
     if path.startswith("/api/ui/logic-claim/"):
+        suffix = unquote(path[len("/api/ui/logic-claim/"):]).strip()
+        if not suffix:
+            raise WebUiNotFoundError("Missing claim_id")
         from .horizon_api import handle_get_logic_claim
 
-        return handle_get_logic_claim(config, unquote(path[len("/api/ui/logic-claim/"):]), qs)
+        return handle_get_logic_claim(config, suffix, qs)
     raise WebUiNotFoundError(f"Unknown endpoint: {path}")
 
 
