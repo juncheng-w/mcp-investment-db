@@ -1,6 +1,7 @@
 // Lightweight view_registry router (5.0+ extension seam for adding new views cleanly).
 import { getBootConfig } from './api_client.js';
 import { dashboardView } from './views/dashboard_view.js';
+import { horizonView } from './views/horizon_view.js';
 
 const viewRegistry = new Map();
 let activeViewId = null;
@@ -55,6 +56,7 @@ function initApp() {
     logoutForm.classList.add('hidden');
   }
   registerView(dashboardView);
+  registerView(horizonView);
   const initialHash = (location.hash || '').replace(/^#/, '');
   const initialView = viewRegistry.has(initialHash) ? initialHash : 'dashboard';
   switchView(initialView, { updateHash: false });

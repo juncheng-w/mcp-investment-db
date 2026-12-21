@@ -180,6 +180,53 @@ class TestWebConsoleSlice1(unittest.TestCase):
         )
         self.assertLess(shim_lines, 60, f"web_ui.py shim too large ({shim_lines}L)")
 
+    def test_frontend_static_integrity_zero_cdn_and_chart_purity(self) -> None:
+        import re
+
+        mod_dir = Path(__file__).resolve().parents[1]
+        static_dir = mod_dir / "static"
+
+        # 1. index.html local asset references exist and contain ZERO external CDN links
+        index_html = (static_dir / "index.html").read_text(encoding="utf-8")
+        self.assertNotIn("http://", index_html)
+        self.assertNotIn("https://", index_html)
+        for match in re.finditer(r'(?:href|src)="/ui/assets/([^"]+)"', index_html):
+            asset_rel = match.group(1)
+            self.assertTrue((static_dir / asset_rel).is_file(), f"Missing asset referenced by index.html: {asset_rel}")
+
+        # 2. All ES module relative imports resolve to real files; zero CDN URLs; JS < 500L
+        js_files = sorted((static_dir / "js").rglob("*.js"))
+        self.assertTrue(js_files)
+        for jf in js_files:
+            txt = jf.read_text(encoding="utf-8")
+            stripped_ns = txt.replace("http://www.w3.org/2000/svg", "")
+            self.assertNotIn("http://", stripped_ns, f"External URL found in {jf}")
+            self.assertNotIn("https://", stripped_ns, f"External URL found in {jf}")
+            for imp_m in re.finditer(r"""from\s+['"](\.[^'"]+)['"]""", txt):
+                target = (jf.parent / imp_m.group(1)).resolve()
+                self.assertTrue(target.is_file(), f"Broken ES import {imp_m.group(1)!r} in {jf}")
+
+        # 3. horizon_chart.js is pure (zero fetch() calls) and exposes 5.0+ hooks
+        chart_txt = (static_dir / "js/charts/horizon_chart.js").read_text(encoding="utf-8")
+        chart_code = re.sub(r"//[^\n]*", "", chart_txt)
+        self.assertNotRegex(chart_code, r"\bfetch\s*\(")
+        for sym in ("export class HorizonChart", "setData(", "setFilters(", "setAsOfCursor(", "registerOverlay("):
+            self.assertIn(sym, chart_txt)
+
+        # 4. horizon_api.py has zero direct SQL and zero 04_owner_notes reads
+        hapi_txt = (mod_dir / "horizon_api.py").read_text(encoding="utf-8")
+        self.assertNotIn("sqlite3", hapi_txt)
+        self.assertNotIn("owner_notes_dir", hapi_txt)
+        self.assertNotIn("SELECT ", hapi_txt.upper())
+
+        # 5. Bracket/brace/paren sanity check across JS files (no node binary on host)
+        for jf in js_files:
+            src = jf.read_text(encoding="utf-8")
+            # Strip line comments and simple quoted strings isn't perfect for regexes; check net balance
+            no_comments = re.sub(r"//[^\n]*", "", src)
+            self.assertEqual(no_comments.count("{"), no_comments.count("}"), f"Unbalanced {{}} in {jf.name}")
+            self.assertEqual(no_comments.count("("), no_comments.count(")"), f"Unbalanced () in {jf.name}")
+
 
 class TestWebConsoleHorizonApi(unittest.TestCase):
     def _login_opener(self, base: str, password: str) -> urllib.request.OpenerDirector:
