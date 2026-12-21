@@ -263,6 +263,8 @@ def ingest_events(
       - 有效新事件标记为 status='pending'，等待批量撞针。
     """
     norm_t = validate_ticker(ticker)
+    if clock is not None and clock.is_virtual:
+        clock.assert_write_target_allowed(config.curated_kb_dir, config.data_dir)
     added_pending: list[dict[str, Any]] = []
     filtered_noise: list[dict[str, Any]] = []
     duplicates_skipped = 0

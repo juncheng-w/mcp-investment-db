@@ -438,6 +438,8 @@ def estimate_upcoming_catalysts(
             fdate = date.fromisoformat(fdate_s)
         except ValueError:
             continue
+        if fdate > today:
+            continue
         actual_dates_by_form.setdefault(form, []).append(fdate)
         parsed_rows.append((form, fdate_s, fdate))
 
@@ -602,10 +604,11 @@ def build_confidence_audit(
     has_def14a = "sec_def14a" in doc_types
     ex99_count = sum(1 for a in ok_arts if "_ex99_1" in str(a.get("relative_path") or ""))
 
+    today_iso = today.isoformat()
     filing_dates = [
         a["filing_date"]
         for a in ok_arts
-        if a.get("source") == "sec_edgar" and a.get("filing_date")
+        if a.get("source") == "sec_edgar" and a.get("filing_date") and a["filing_date"] <= today_iso
     ]
     latest_filing_date = max(filing_dates) if filing_dates else None
     latest_snapshot_date = snap.get("snapshot_date")
@@ -661,7 +664,7 @@ def build_confidence_audit(
             fm = str(forms[i] or "").strip()
             fd = str(fdates[i] or "").strip()
             it = str(items_list[i] or "") if i < len(items_list) else ""
-            if not fd or fd <= latest_bs_end:
+            if not fd or fd <= latest_bs_end or fd > today_iso:
                 continue
             is_cap_event = fm in (
                 "424B2", "424B3", "424B5", "S-3", "S-3ASR", "F-3", "F-3ASR", "F-10"

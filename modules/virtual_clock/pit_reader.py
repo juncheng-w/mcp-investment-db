@@ -10,7 +10,9 @@ All visibility filters enforce public availability dates:
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
+from datetime import date
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -30,10 +32,7 @@ POT_RULES: dict[str, str] = {
 def _open_ro_sqlite(db_path: Path) -> sqlite3.Connection | None:
     if not db_path.is_file():
         return None
-    wal_path = db_path.with_name(db_path.name + "-wal")
-    has_active_wal = wal_path.is_file() and wal_path.stat().st_size > 0
-    params = "mode=ro" if has_active_wal else "mode=ro&immutable=1"
-    uri = f"file:{quote(str(db_path.resolve()))}?{params}"
+    uri = f"file:{quote(str(db_path.resolve()))}?mode=ro"
     conn = sqlite3.connect(uri, uri=True, timeout=15.0)
     conn.row_factory = sqlite3.Row
     return conn
@@ -41,7 +40,9 @@ def _open_ro_sqlite(db_path: Path) -> sqlite3.Connection | None:
 
 def _resolve_as_of(as_of: str | None, clock: ClockProtocol | None) -> str:
     if as_of and as_of.strip():
-        return as_of.strip()[:10]
+        day = as_of.strip()[:10]
+        date.fromisoformat(day)
+        return day
     return ensure_research_clock(clock).as_of_date()
 
 
@@ -175,6 +176,8 @@ def read_latest_price_pit(
         try:
             close_f = float(b_close)
         except (TypeError, ValueError):
+            continue
+        if not math.isfinite(close_f):
             continue
         if best_date is None or b_date > best_date:
             best_date = b_date

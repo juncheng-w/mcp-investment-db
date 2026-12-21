@@ -154,6 +154,18 @@ def run_logic_health_tick(
             if extra_cids:
                 refs_map.update(fetch_upstream_refs_map(conn, extra_cids))
 
+            # Check unaddressed challenge/invalidate impacts observed on or before as_of
+            pending_challenges: dict[str, int] = {}
+            for ir in conn.execute(
+                "SELECT claim_id, COUNT(*) AS cnt FROM claim_event_impacts "
+                "WHERE impact_direction IN ('challenges', 'invalidates') "
+                "AND substr(event_published_at, 1, 10) <= ? "
+                "AND substr(observed_at, 1, 10) <= ? "
+                "GROUP BY claim_id",
+                (as_of, as_of),
+            ).fetchall():
+                pending_challenges[str(ir["claim_id"])] = int(ir["cnt"])
+
             for cr in claim_rows:
                 raw_status = str(cr["status"])
                 resolved_at = str(cr["resolved_at"]) if cr["resolved_at"] else None
@@ -185,6 +197,7 @@ def run_logic_health_tick(
                     "horizon_precision": cr["horizon_precision"], "review_date": cr["review_date"],
                     "prob_estimate": cr["prob_estimate"], "uncertainty_band": cr["uncertainty_band"],
                     "health_status": health, "overdue": overdue, "reasons": reasons,
+                    "challenge_impacts_count": pending_challenges.get(str(cr["claim_id"]), 0),
                     "is_drifted": is_drifted or (key in drifted_keys),
                     "drifted_upstreams": drifted_ups,
                 }
@@ -359,6 +372,7 @@ def build_bitemporal_horizon_view(
                 )
 
             if visible_claim_ids:
+                visible_commit_set = set(commit_ids)
                 ph = ", ".join("?" for _ in visible_claim_ids)
                 i_rows = conn.execute(
                     f"SELECT * FROM claim_event_impacts WHERE claim_id IN ({ph}) "
@@ -368,6 +382,8 @@ def build_bitemporal_horizon_view(
                     [*sorted(visible_claim_ids), as_of, as_of],
                 ).fetchall()
                 for ir in i_rows:
+                    res_cid = ir["resulting_commit_id"]
+                    safe_res_cid = res_cid if (res_cid is not None and str(res_cid) in visible_commit_set) else None
                     event_impacts.append(
                         {
                             "impact_id": ir["impact_id"], "claim_id": ir["claim_id"],
@@ -377,7 +393,7 @@ def build_bitemporal_horizon_view(
                             "impact_direction": ir["impact_direction"],
                             "impact_weight": ir["impact_weight"],
                             "summary": ir["summary"],
-                            "resulting_commit_id": ir["resulting_commit_id"],
+                            "resulting_commit_id": safe_res_cid,
                         }
                     )
 

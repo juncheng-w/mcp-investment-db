@@ -87,6 +87,14 @@ def _opt_str(raw: Any) -> str | None:
     return clean or None
 
 
+def _extract_impact_ids(raw_op: dict[str, Any], idx: int) -> list[str] | None:
+    if raw_op.get("impact_ids") is None:
+        return None
+    if not isinstance(raw_op["impact_ids"], list):
+        raise LogicVcsError(f"claims_ops[{idx}].impact_ids must be a list")
+    return [str(x).strip() for x in raw_op["impact_ids"] if str(x).strip()]
+
+
 def validate_claims_ops(
     config: AppConfig,
     claims_ops: Any,
@@ -100,6 +108,7 @@ def validate_claims_ops(
         raise LogicVcsError("claims_ops must be a list of claim operation objects")
     loaded = vocab if vocab is not None else load_vocab(config)
     validated: list[dict[str, Any]] = []
+    seen_target_claims: set[str] = set()
     for idx, raw_op in enumerate(claims_ops):
         if not isinstance(raw_op, dict):
             raise LogicVcsError(f"claims_ops[{idx}] must be an object")
@@ -108,10 +117,14 @@ def validate_claims_ops(
             raise LogicVcsError(
                 f"claims_ops[{idx}].op must be 'create', 'supersede', or 'resolve', got {op_name!r}"
             )
+        impact_ids = _extract_impact_ids(raw_op, idx)
         if op_name == "resolve":
             cid = str(raw_op.get("claim_id") or "").strip()
             if not cid:
                 raise LogicVcsError(f"claims_ops[{idx}] op='resolve' requires claim_id")
+            if cid in seen_target_claims:
+                raise LogicVcsError(f"Duplicate/conflicting claims_ops targeting claim_id={cid!r}")
+            seen_target_claims.add(cid)
             status = validate_vocab_value(
                 "claim_status", raw_op.get("status"), required=True, vocab=loaded
             )
@@ -120,14 +133,15 @@ def validate_claims_ops(
                     f"claims_ops[{idx}].status for resolve must be one of "
                     f"{sorted(RESOLVE_TARGET_STATUSES)}, got {status!r}"
                 )
-            validated.append(
-                {
-                    "op": "resolve",
-                    "claim_id": cid,
-                    "status": status,
-                    "resolution_note": _opt_str(raw_op.get("resolution_note")),
-                }
-            )
+            spec_res: dict[str, Any] = {
+                "op": "resolve",
+                "claim_id": cid,
+                "status": status,
+                "resolution_note": _opt_str(raw_op.get("resolution_note")),
+            }
+            if impact_ids is not None:
+                spec_res["impact_ids"] = impact_ids
+            validated.append(spec_res)
             continue
 
         short_label = validate_short_label(raw_op.get("short_label"))
@@ -137,22 +151,27 @@ def validate_claims_ops(
         claim_type = validate_vocab_value(
             "claim_type", raw_op.get("claim_type"), required=True, vocab=loaded
         )
-        horizon_precision = (
-            validate_vocab_value(
-                "horizon_precision", raw_op.get("horizon_precision"), required=False, vocab=loaded
-            )
-            or "day"
-        )
         horizon_start = validate_iso_date(raw_op.get("horizon_start_date"), "horizon_start_date")
         horizon_end = validate_iso_date(raw_op.get("horizon_end_date"), "horizon_end_date")
         review_date = validate_iso_date(raw_op.get("review_date"), "review_date")
+        raw_prec = validate_vocab_value(
+            "horizon_precision", raw_op.get("horizon_precision"), required=False, vocab=loaded
+        )
+        if horizon_end is None:
+            horizon_precision = raw_prec or "open_ended"
+            if review_date is None:
+                raise LogicVcsError(
+                    f"claims_ops[{idx}] with open-ended horizon_end_date=None must specify review_date"
+                )
+        else:
+            horizon_precision = raw_prec or "day"
+            if horizon_precision == "open_ended":
+                raise LogicVcsError(
+                    f"claims_ops[{idx}] cannot set horizon_precision='open_ended' with horizon_end_date={horizon_end}"
+                )
         if horizon_start and horizon_end and horizon_end < horizon_start:
             raise LogicVcsError(
                 f"claims_ops[{idx}].horizon_end_date ({horizon_end}) < horizon_start_date ({horizon_start})"
-            )
-        if horizon_end is None and review_date is None:
-            raise LogicVcsError(
-                f"claims_ops[{idx}] with open-ended horizon_end_date=None must specify review_date"
             )
         spec: dict[str, Any] = {
             "op": op_name,
@@ -175,13 +194,88 @@ def validate_claims_ops(
             old_id = str(raw_op.get("supersedes_claim_id") or "").strip()
             if not old_id:
                 raise LogicVcsError(f"claims_ops[{idx}] op='supersede' requires supersedes_claim_id")
+            if old_id in seen_target_claims:
+                raise LogicVcsError(f"Duplicate/conflicting claims_ops targeting claim_id={old_id!r}")
+            seen_target_claims.add(old_id)
             spec["supersedes_claim_id"] = old_id
             spec["resolution_note"] = _opt_str(raw_op.get("resolution_note"))
         elif raw_op.get("claim_group_id"):
             spec["claim_group_id"] = str(raw_op["claim_group_id"]).strip()
-        if raw_op.get("impact_ids") is not None:
-            if not isinstance(raw_op["impact_ids"], list):
-                raise LogicVcsError(f"claims_ops[{idx}].impact_ids must be a list")
-            spec["impact_ids"] = [str(x).strip() for x in raw_op["impact_ids"] if str(x).strip()]
+        if impact_ids is not None:
+            spec["impact_ids"] = impact_ids
         validated.append(spec)
     return validated
+
+
+def validate_impact_link_tx(
+    conn: sqlite3.Connection, impact_ids: list[str], *, expected_claim_id: str | None
+) -> None:
+    seen: set[str] = set()
+    for iid in impact_ids:
+        if iid in seen:
+            raise LogicVcsError(f"Duplicate impact_id in claims_ops: {iid}")
+        seen.add(iid)
+        ir = conn.execute(
+            "SELECT impact_id, claim_id, resulting_commit_id FROM claim_event_impacts WHERE impact_id = ?",
+            (iid,),
+        ).fetchone()
+        if ir is None:
+            raise LogicVcsError(f"Event impact not found: {iid}")
+        if ir["resulting_commit_id"] is not None:
+            raise LogicVcsError(
+                f"Event impact {iid} is already linked to commit {ir['resulting_commit_id']}"
+            )
+        if expected_claim_id is not None and str(ir["claim_id"]) != expected_claim_id:
+            raise LogicVcsError(
+                f"Event impact {iid} belongs to claim {ir['claim_id']}, not {expected_claim_id}"
+            )
+
+
+def preflight_claims_ops_tx(
+    conn: sqlite3.Connection | None,
+    *,
+    validated: list[dict[str, Any]],
+    norm_scope: str,
+    norm_target: str,
+    norm_branch: str,
+    as_of: str,
+) -> None:
+    has_tables = conn is not None and claims_tables_exist(conn)
+    for spec in validated:
+        op = spec["op"]
+        if op in ("create", "supersede"):
+            h_start = spec.get("horizon_start_date") or as_of
+            h_end = spec.get("horizon_end_date")
+            if h_end and h_end < h_start:
+                raise LogicVcsError(
+                    f"horizon_end_date ({h_end}) < effective horizon_start_date ({h_start})"
+                )
+        ref_id = (
+            spec.get("supersedes_claim_id")
+            if op == "supersede"
+            else (spec.get("claim_id") if op == "resolve" else None)
+        )
+        if ref_id:
+            if not has_tables or conn is None:
+                raise LogicVcsError(f"Referenced claim not found: {ref_id}")
+            row = conn.execute(
+                "SELECT scope, target_id, branch, status FROM logic_claims WHERE claim_id = ?",
+                (ref_id,),
+            ).fetchone()
+            if row is None:
+                raise LogicVcsError(f"Referenced claim not found: {ref_id}")
+            if (str(row["scope"]), str(row["target_id"]), str(row["branch"])) != (
+                norm_scope,
+                norm_target,
+                norm_branch,
+            ):
+                raise LogicVcsError(
+                    f"Claim {ref_id} belongs to {row['scope']}:{row['target_id']}@{row['branch']}, "
+                    f"not {norm_scope}:{norm_target}@{norm_branch}"
+                )
+            if str(row["status"]) in TERMINAL_CLAIM_STATUSES:
+                raise LogicVcsError(f"Claim {ref_id} is already in terminal status {row['status']!r}")
+        if spec.get("impact_ids"):
+            if not has_tables or conn is None:
+                raise LogicVcsError(f"Event impact not found: {spec['impact_ids'][0]}")
+            validate_impact_link_tx(conn, spec["impact_ids"], expected_claim_id=ref_id)

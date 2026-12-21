@@ -510,8 +510,23 @@ def run_tracking_cycle(
         rss_stats_by_ticker: dict[str, dict[str, Any]] = {}
         refresh_issues: list[dict[str, str]] = []
 
+        def _filter_bundle_pit(b: dict[str, Any], cutoff: str) -> dict[str, Any]:
+            mf = dict(b.get("manifest") or {})
+            mf["artifacts"] = [a for a in (mf.get("artifacts") or []) if not a.get("filing_date") or str(a["filing_date"]) <= cutoff]
+            vs = b.get("valuation_snapshot")
+            return {
+                **b,
+                "manifest": mf,
+                "annuals": [r for r in (b.get("annuals") or []) if r.get("filing_date") and str(r["filing_date"]) <= cutoff],
+                "quarterlies": [r for r in (b.get("quarterlies") or []) if r.get("filing_date") and str(r["filing_date"]) <= cutoff],
+                "insider_trades": [r for r in (b.get("insider_trades") or []) if r.get("filing_date") and str(r["filing_date"]) <= cutoff],
+                "valuation_snapshot": vs if (isinstance(vs, dict) and str(vs.get("snapshot_date") or "") <= cutoff) else None,
+            }
+
         # --- Phase 1: 单并发串行增量采集（单标的故障隔离，绝不拖垮整轮巡检） ---
         if clock is not None and clock.is_virtual:
+            clock.assert_write_target_allowed(config.curated_kb_dir, config.data_dir)
+            clock.assert_write_target_allowed(config.runs_dir, config.data_dir)
             if refresh_sec:
                 assert_live_network_allowed(clock, "sec_ingestor")
             if refresh_market:
@@ -578,6 +593,8 @@ def run_tracking_cycle(
         eff_as_of = as_of_date or (clock.today() if clock is not None else None)
         for t in norm_tickers:
             bundle = gather_ticker_dossier_inputs(config, t, include_owner_notes=False)
+            if clock is not None and clock.is_virtual and eff_as_of is not None:
+                bundle = _filter_bundle_pit(bundle, eff_as_of.isoformat())
             bundles_by_ticker[t] = bundle
             prev_base = load_baseline(config, t)
             dr = detect_ticker_deltas(bundle, prev_base, as_of_date=eff_as_of, clock=clock)

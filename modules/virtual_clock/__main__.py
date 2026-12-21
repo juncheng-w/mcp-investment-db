@@ -17,6 +17,7 @@ from modules.core_store import load_config, validate_ticker
 
 from .network_gate import VirtualClockNetworkBlockedError
 from .pit_reader import (
+    _open_ro_sqlite,
     read_events_pit,
     read_financial_periods_pit,
     read_insider_trades_pit,
@@ -26,17 +27,26 @@ from .sandbox import cleanup_old_sandboxes, create_virtual_session
 
 
 def _fingerprint_prod_data(data_dir: Path) -> dict[str, tuple[int, int]]:
-    """Capture lightweight (size, mtime_ns) snapshot to assert zero prod mutation."""
+    """Capture lightweight (size, mtime_ns) snapshot to assert zero prod mutation.
+
+    Excludes ephemeral SQLite read-mark sidecars (*.sqlite-shm and 0-byte *.sqlite-wal)
+    created by SQLite when opening WAL-mode databases read-only via mode=ro.
+    """
     snap: dict[str, tuple[int, int]] = {}
     if not data_dir.is_dir():
         return snap
     for path in sorted(data_dir.rglob("*")):
-        if path.is_file():
-            try:
-                st = path.stat()
-                snap[str(path.relative_to(data_dir))] = (st.st_size, st.st_mtime_ns)
-            except OSError:
+        if not path.is_file():
+            continue
+        if path.name.endswith(".sqlite-shm"):
+            continue
+        try:
+            st = path.stat()
+            if path.name.endswith(".sqlite-wal") and st.st_size == 0:
                 continue
+            snap[str(path.relative_to(data_dir))] = (st.st_size, st.st_mtime_ns)
+        except OSError:
+            continue
     return snap
 
 
@@ -49,13 +59,12 @@ def run_simulation_cli(args: argparse.Namespace) -> dict[str, Any]:
     cfg = load_config(project_root=Path(args.project_root) if args.project_root else None)
     tickers = [validate_ticker(t) for t in (args.tickers or [])]
     if not tickers and cfg.metrics_db_path.is_file():
-        import sqlite3
-
-        conn = sqlite3.connect(f"file:{cfg.metrics_db_path.resolve()}?mode=ro", uri=True)
-        try:
-            tickers = [str(r[0]) for r in conn.execute("SELECT ticker FROM companies ORDER BY ticker LIMIT 5").fetchall()]
-        finally:
-            conn.close()
+        conn = _open_ro_sqlite(cfg.metrics_db_path)
+        if conn is not None:
+            try:
+                tickers = [str(r[0]) for r in conn.execute("SELECT ticker FROM companies ORDER BY ticker LIMIT 5").fetchall()]
+            finally:
+                conn.close()
 
     before_sha = _digest_fingerprint(_fingerprint_prod_data(cfg.data_dir))
     session = create_virtual_session(

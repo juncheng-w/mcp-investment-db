@@ -22,7 +22,7 @@ from modules.logic_vcs import (
 from modules.virtual_clock import ResearchClock
 
 from .jobs import JobManager
-from .tools.common import ToolExecutionError, _ANNOT_LOCAL_WRITE, _ANNOT_READ_ONLY
+from .tools.common import ToolExecutionError, _ANNOT_LOCAL_IDEMPOTENT, _ANNOT_READ_ONLY
 
 TOOL_NAMES: frozenset[str] = frozenset(
     {
@@ -173,7 +173,7 @@ def list_tool_definitions(config: AppConfig) -> list[dict[str, Any]]:
                 "rewrite note files or close claims; use propose_owner_note_update with claims_ops "
                 "and explicit user confirmation to revise or resolve claims."
             ),
-            "annotations": dict(_ANNOT_LOCAL_WRITE),
+            "annotations": dict(_ANNOT_LOCAL_IDEMPOTENT),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -194,11 +194,6 @@ def list_tool_definitions(config: AppConfig) -> list[dict[str, Any]]:
                         "default": "medium",
                     },
                     "summary": {"type": "string", "description": "Concise summary of the event's impact on the claim."},
-                    "mark_under_review": {
-                        "type": "boolean",
-                        "default": False,
-                        "description": "When true, moves an open claim to under_review for challenging or invalidating impacts.",
-                    },
                 },
                 "required": [
                     "claim_id",
@@ -272,7 +267,6 @@ def dispatch_tool(
                 impact_direction=str(args.get("impact_direction") or ""),
                 impact_weight=str(args.get("impact_weight") or "medium"),
                 summary=str(args.get("summary") or ""),
-                mark_under_review=bool(args.get("mark_under_review", False)),
             )
     except (LogicVcsError, ValueError) as exc:
         raise ToolExecutionError(str(exc)) from exc

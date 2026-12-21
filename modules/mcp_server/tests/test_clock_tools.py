@@ -168,7 +168,6 @@ class TestClockToolsAndCli(unittest.TestCase):
                         "impact_direction": "challenges",
                         "impact_weight": "high",
                         "summary": "Margin headwind noted",
-                        "mark_under_review": True,
                     },
                 )["content"][0]["text"]
             )

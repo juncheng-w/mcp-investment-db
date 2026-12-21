@@ -18,9 +18,8 @@ from modules.logic_vcs.bridge import (
     sync_and_record_owner_commit,
 )
 from modules.logic_vcs.claims import (
-    TERMINAL_CLAIM_STATUSES,
     apply_claims_ops_in_commit,
-    get_claim,
+    preflight_claims_ops,
 )
 from modules.logic_vcs.vocab import LogicVcsError
 
@@ -55,16 +54,19 @@ def _apply_commit_hooks(
         else None
     )
     claims_ops = proposal.get("claims_ops") or []
-    for raw_op in claims_ops:
-        ref_id = raw_op.get("supersedes_claim_id") or raw_op.get("claim_id")
-        if ref_id:
-            existing_clm = get_claim(config, str(ref_id))
-            if existing_clm is None:
-                raise OwnerNotesError(f"Referenced claim not found: {ref_id}")
-            if existing_clm["status"] in TERMINAL_CLAIM_STATUSES:
-                raise OwnerNotesError(
-                    f"Referenced claim {ref_id} is already in terminal status {existing_clm['status']!r}"
-                )
+    try:
+        validated_ops = (
+            preflight_claims_ops(
+                config,
+                scope=target["scope"],
+                target_id=target["target_id"],
+                claims_ops=claims_ops,
+            )
+            if claims_ops
+            else []
+        )
+    except LogicVcsError as exc:
+        raise OwnerNotesError(str(exc)) from exc
     vcs_res = sync_and_record_owner_commit(
         config,
         scope=target["scope"],
@@ -75,14 +77,17 @@ def _apply_commit_hooks(
         note_path=note_path,
         archetype_to_sync=sync_arch,
     )
-    if claims_ops:
-        vcs_res["claims_result"] = apply_claims_ops_in_commit(
-            config,
-            commit_id=vcs_res["logic_commit_id"],
-            scope=target["scope"],
-            target_id=target["target_id"],
-            claims_ops=claims_ops,
-        )
+    if validated_ops:
+        try:
+            vcs_res["claims_result"] = apply_claims_ops_in_commit(
+                config,
+                commit_id=vcs_res["logic_commit_id"],
+                scope=target["scope"],
+                target_id=target["target_id"],
+                claims_ops=validated_ops,
+            )
+        except LogicVcsError as exc:
+            raise OwnerNotesError(str(exc)) from exc
     return vcs_res
 
 

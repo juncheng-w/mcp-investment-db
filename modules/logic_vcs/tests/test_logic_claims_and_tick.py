@@ -122,7 +122,6 @@ class TestLogicClaimsAndTick(unittest.TestCase):
                 impact_direction="challenges",
                 impact_weight="high",
                 summary="Input costs rose 180 bps YoY",
-                mark_under_review=True,
                 clock=clk_t1,
             )
             self.assertFalse(imp1["idempotent_reused"])
@@ -138,7 +137,8 @@ class TestLogicClaimsAndTick(unittest.TestCase):
                 clock=clk_t1,
             )
             self.assertTrue(imp1_dup["idempotent_reused"])
-            self.assertEqual(get_claim(cfg, clm_v1["claim_id"])["status"], "under_review")
+            # Recording an impact must NEVER mutate formal claim status without Owner confirmation
+            self.assertEqual(get_claim(cfg, clm_v1["claim_id"])["status"], "open")
 
             # 3. Supersede claim with revised probability when Owner commits v2
             ticker_c2 = record_commit(
@@ -333,6 +333,26 @@ class TestLogicClaimsAndTick(unittest.TestCase):
                     cfg,
                     [{"op": "resolve", "claim_id": "clm_1", "status": "open"}],
                 )
+            # Space-separated timestamp & cross-target hijacking & open_ended mismatch
+            with self.assertRaises(LogicVcsError):
+                validate_claims_ops(
+                    cfg,
+                    [{"op": "create", "short_label": "ok", "claim_text": "t", "claim_type": "catalyst_event", "horizon_end_date": "2027-01-01", "horizon_precision": "open_ended"}],
+                )
+            with self.assertRaises(LogicVcsError):
+                validate_claims_ops(
+                    cfg,
+                    [
+                        {"op": "resolve", "claim_id": "clm_1", "status": "confirmed"},
+                        {"op": "supersede", "supersedes_claim_id": "clm_1", "short_label": "x", "claim_text": "y", "claim_type": "catalyst_event", "review_date": "2027-01-01"},
+                    ],
+                )
+            # impact_ids preserved on op='resolve'
+            res_ops = validate_claims_ops(
+                cfg,
+                [{"op": "resolve", "claim_id": "clm_1", "status": "confirmed", "impact_ids": ["imp_1"]}],
+            )
+            self.assertEqual(res_ops[0]["impact_ids"], ["imp_1"])
 
 
 if __name__ == "__main__":

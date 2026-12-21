@@ -17,8 +17,10 @@ from .claims_validation import (
     SHORT_LABEL_MAX_CHARS,
     TERMINAL_CLAIM_STATUSES,
     claims_tables_exist as _claims_tables_exist,
+    preflight_claims_ops_tx as _preflight_claims_ops_tx,
     row_to_claim as _row_to_claim,
     validate_claims_ops,
+    validate_impact_link_tx as _validate_impact_link_tx,
 )
 from .clock import ClockProtocol, ensure_clock, format_utc_iso, parse_iso_utc
 from .schema import get_vcs_connection, init_vcs_db, resolve_vcs_db_path, vcs_lock_path
@@ -76,7 +78,10 @@ def _insert_claim_tx(
     return _row_to_claim(row)
 
 
-def _link_impacts_tx(conn: sqlite3.Connection, impact_ids: list[str], commit_id: str) -> int:
+def _link_impacts_tx(
+    conn: sqlite3.Connection, impact_ids: list[str], commit_id: str, *, expected_claim_id: str | None
+) -> int:
+    _validate_impact_link_tx(conn, impact_ids, expected_claim_id=expected_claim_id)
     linked = 0
     for iid in impact_ids:
         cur = conn.execute(
@@ -86,6 +91,36 @@ def _link_impacts_tx(conn: sqlite3.Connection, impact_ids: list[str], commit_id:
         )
         linked += cur.rowcount
     return linked
+
+
+def preflight_claims_ops(
+    config: AppConfig,
+    *,
+    scope: str,
+    target_id: str,
+    claims_ops: list[dict[str, Any]],
+    branch: str = DEFAULT_BRANCH,
+    db_path: Path | None = None,
+    clock: ClockProtocol | None = None,
+) -> list[dict[str, Any]]:
+    """Read-only preflight validating claims_ops against DB state, scope/target/branch, and clock."""
+    if not claims_ops:
+        return []
+    clk = ensure_clock(clock)
+    norm_scope, norm_target = normalize_scope_target(scope, target_id)
+    norm_branch = validate_branch(branch)
+    validated = validate_claims_ops(config, claims_ops)
+    resolved_db = resolve_vcs_db_path(config, db_path)
+    conn = get_vcs_connection(config, db_path=resolved_db, read_only=True) if resolved_db.is_file() else None
+    try:
+        _preflight_claims_ops_tx(
+            conn, validated=validated, norm_scope=norm_scope,
+            norm_target=norm_target, norm_branch=norm_branch, as_of=clk.as_of_date(),
+        )
+    finally:
+        if conn is not None:
+            conn.close()
+    return validated
 
 
 def apply_claims_ops_in_commit(
@@ -120,8 +155,13 @@ def apply_claims_ops_in_commit(
         conn = get_vcs_connection(config, db_path=resolved_db, read_only=False)
         try:
             conn.execute("BEGIN IMMEDIATE;")
+            _preflight_claims_ops_tx(
+                conn, validated=validated, norm_scope=norm_scope,
+                norm_target=norm_target, norm_branch=norm_branch, as_of=as_of,
+            )
             for spec in validated:
                 op = spec["op"]
+                expected_imp_claim: str | None = None
                 if op == "create":
                     created.append(
                         _insert_claim_tx(
@@ -131,13 +171,8 @@ def apply_claims_ops_in_commit(
                     )
                 elif op == "supersede":
                     old_id = spec["supersedes_claim_id"]
-                    old_row = conn.execute("SELECT * FROM logic_claims WHERE claim_id = ?", (old_id,)).fetchone()
-                    if old_row is None:
-                        raise LogicVcsError(f"Claim to supersede not found: {old_id}")
-                    if str(old_row["status"]) in TERMINAL_CLAIM_STATUSES:
-                        raise LogicVcsError(
-                            f"Cannot supersede claim {old_id} already in terminal status {old_row['status']!r}"
-                        )
+                    expected_imp_claim = old_id
+                    old_row = conn.execute("SELECT claim_group_id FROM logic_claims WHERE claim_id = ?", (old_id,)).fetchone()
                     conn.execute(
                         "UPDATE logic_claims SET status='superseded', resolved_at=?, "
                         "resolved_by_commit_id=?, resolution_note=? WHERE claim_id=?",
@@ -154,13 +189,7 @@ def apply_claims_ops_in_commit(
                     )
                 else:
                     cid = spec["claim_id"]
-                    row = conn.execute("SELECT * FROM logic_claims WHERE claim_id = ?", (cid,)).fetchone()
-                    if row is None:
-                        raise LogicVcsError(f"Claim to resolve not found: {cid}")
-                    if str(row["status"]) in TERMINAL_CLAIM_STATUSES:
-                        raise LogicVcsError(
-                            f"Cannot modify claim {cid} already in terminal status {row['status']!r}"
-                        )
+                    expected_imp_claim = cid
                     conn.execute(
                         "UPDATE logic_claims SET status=?, resolved_at=?, "
                         "resolved_by_commit_id=?, resolution_note=? WHERE claim_id=?",
@@ -168,7 +197,9 @@ def apply_claims_ops_in_commit(
                     )
                     resolved_list.append(_row_to_claim(conn.execute("SELECT * FROM logic_claims WHERE claim_id = ?", (cid,)).fetchone()))
                 if spec.get("impact_ids"):
-                    linked_impacts += _link_impacts_tx(conn, spec["impact_ids"], commit_id)
+                    linked_impacts += _link_impacts_tx(
+                        conn, spec["impact_ids"], commit_id, expected_claim_id=expected_imp_claim
+                    )
             conn.commit()
         except Exception:
             conn.rollback()
@@ -224,9 +255,9 @@ def record_claim_impact(
     config: AppConfig, *, claim_id: str, event_source: str, event_ref: str,
     event_published_at: str, impact_direction: str, summary: str,
     impact_weight: str = "medium", resulting_commit_id: str | None = None,
-    mark_under_review: bool = False, db_path: Path | None = None, clock: ClockProtocol | None = None,
+    db_path: Path | None = None, clock: ClockProtocol | None = None,
 ) -> dict[str, Any]:
-    """Idempotently record a new event's impact against an open or existing logic_claim."""
+    """Idempotently record an event impact against a logic_claim (never mutates claim status)."""
     clk = ensure_clock(clock)
     vocab = load_vocab(config)
     src = validate_vocab_value("event_source", event_source, required=True, vocab=vocab)
@@ -239,10 +270,11 @@ def record_claim_impact(
     if not pub_raw:
         raise LogicVcsError("event_published_at is required")
     obs_iso = format_utc_iso(clk.now_utc())
-    pub_dt = parse_iso_utc(pub_raw) if "T" in pub_raw else parse_iso_utc(f"{pub_raw[:10]}T00:00:00Z")
-    if pub_raw[:10] > obs_iso[:10] or ("T" in pub_raw and pub_dt > clk.now_utc()):
+    has_time = len(pub_raw) > 10
+    pub_dt = parse_iso_utc(pub_raw) if has_time else parse_iso_utc(f"{pub_raw[:10]}T00:00:00Z")
+    if pub_raw[:10] > obs_iso[:10] or (has_time and pub_dt > clk.now_utc()):
         raise LogicVcsError(f"event_published_at ({pub_raw}) cannot be after observed_at ({obs_iso})")
-    pub_norm = format_utc_iso(pub_dt) if "T" in pub_raw else pub_raw[:10]
+    pub_norm = format_utc_iso(pub_dt) if has_time else pub_raw[:10]
     impact_id = "imp_" + hashlib.sha256(f"{claim_id}|{src}|{clean_ref}".encode("utf-8")).hexdigest()[:16]
 
     resolved_db = resolve_vcs_db_path(config, db_path)
@@ -276,8 +308,6 @@ def record_claim_impact(
                 """,
                 (impact_id, claim_id, src, clean_ref, pub_norm, obs_iso, direction, weight, clean_sum, resulting_commit_id, recorded_at),
             )
-            if mark_under_review and str(claim["status"]) == "open" and direction in ("challenges", "invalidates"):
-                conn.execute("UPDATE logic_claims SET status = 'under_review' WHERE claim_id = ?", (claim_id,))
             conn.commit()
             row = conn.execute("SELECT * FROM claim_event_impacts WHERE impact_id = ?", (impact_id,)).fetchone()
             return {**dict(row), "idempotent_reused": False}
@@ -373,6 +403,7 @@ __all__ = [
     "create_claim",
     "get_claim",
     "list_claims",
+    "preflight_claims_ops",
     "record_claim_impact",
     "resolve_claim",
     "supersede_claim",

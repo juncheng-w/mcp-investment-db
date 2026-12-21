@@ -8,9 +8,11 @@ Sandbox sessions live under `<runs_dir>/_sim_sandboxes/<YYYYMMDD_HHMMSS>_<sessio
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
+import uuid
 from pathlib import Path
 from typing import Any
 
@@ -114,8 +116,9 @@ class VirtualSession:
         target_dir.mkdir(parents=True, exist_ok=True)
         inbox = target_dir / "event_inbox.jsonl"
         pub = published_at or format_utc_iso(self.clock.now_utc())
+        digest = hashlib.sha256(f"{norm_t}|{pub}|{title.strip()}".encode("utf-8")).hexdigest()[:12]
         rec = {
-            "event_id": f"sim_{norm_t.lower()}_{len(self.state['step_history'])}_{abs(hash(title)) % 1000000}",
+            "event_id": f"sim_{norm_t.lower()}_{len(self.state['step_history'])}_{digest}",
             "ticker": norm_t,
             "source": "synthetic_sim",
             "title": title.strip(),
@@ -130,8 +133,13 @@ class VirtualSession:
         return inbox
 
     def cleanup(self) -> None:
-        if self.sandbox_dir.is_dir():
-            shutil.rmtree(self.sandbox_dir)
+        resolved = self.sandbox_dir.resolve()
+        if _SANDBOX_ROOT_NAME not in resolved.parts:
+            raise ValueError(
+                f"Refusing to remove directory outside {_SANDBOX_ROOT_NAME}: {resolved}"
+            )
+        if resolved.is_dir():
+            shutil.rmtree(resolved)
 
 
 def create_virtual_session(
@@ -150,8 +158,13 @@ def create_virtual_session(
         raise ValueError(f"Invalid sandbox session_id: {raw_sid!r}")
 
     root = (sandbox_root or (prod_config.runs_dir / _SANDBOX_ROOT_NAME)).resolve()
-    sandbox_dir = root / f"{stamp}_{raw_sid}"
-    sandbox_dir.mkdir(parents=True, exist_ok=True)
+    uniq = uuid.uuid4().hex[:6]
+    sandbox_dir = root / f"{stamp}_{raw_sid}_{uniq}"
+    clock = ResearchClock.virtual(as_of, sandbox_id=raw_sid)
+    clock.assert_write_target_allowed(sandbox_dir, prod_config.data_dir)
+    if sandbox_dir.exists():
+        raise FileExistsError(f"Sandbox directory already exists: {sandbox_dir}")
+    sandbox_dir.mkdir(parents=True, exist_ok=False)
     kb_dst = sandbox_dir / "03_curated_kb"
     kb_dst.mkdir(parents=True, exist_ok=True)
     (sandbox_dir / "runs").mkdir(parents=True, exist_ok=True)
@@ -171,7 +184,6 @@ def create_virtual_session(
                 continue
             shutil.copytree(child, kb_dst / child.name, dirs_exist_ok=True)
 
-    clock = ResearchClock.virtual(as_of, sandbox_id=raw_sid)
     as_of_iso = format_utc_iso(clock.now_utc())
     state: dict[str, Any] = {
         "schema_version": "1.0.0",
