@@ -1,6 +1,7 @@
 // Bitemporal Logic Horizon View (RFC-003 Slice 3): filter bar, read-only as_of preview, chart & detail drawer.
 import { apiFetch, escapeHtml, showToast } from '../api_client.js';
 import { HorizonChart } from '../charts/horizon_chart.js';
+import { classifyCommitKind } from '../charts/horizon_geometry.js';
 
 const TEMPLATE = `
   <div class="horizon-toolbar">
@@ -28,7 +29,8 @@ const TEMPLATE = `
       <div class="horizon-stats" id="hz-stats"></div>
       <div class="hz-legend">
         <span class="hz-legend-item"><span class="hz-dot" style="background:var(--act-create)"></span>逻辑提交</span>
-        <span class="hz-legend-item"><span class="hz-dot" style="background:var(--act-genesis)"></span>创世导入</span>
+        <span class="hz-legend-item"><span class="hz-dot hz-dot-baseline"></span>基线导入</span>
+        <span class="hz-legend-item"><span class="hz-dot hz-dot-snapshot"></span>历史快照</span>
         <span class="hz-legend-item"><span class="hz-diamond" style="background:var(--impact-reinforces)"></span>加强</span>
         <span class="hz-legend-item"><span class="hz-diamond" style="background:var(--impact-challenges)"></span>挑战</span>
         <span class="hz-legend-item"><span class="hz-diamond" style="background:var(--impact-invalidates)"></span>证伪</span>
@@ -151,7 +153,7 @@ async function inspectCommit(commitId) {
       </div>
       <div class="hz-kv-grid">
         <div class="hz-kv"><div class="hz-kv-k">生效日期</div><div class="hz-kv-v">${escapeHtml(det.effective_date)}</div></div>
-        <div class="hz-kv"><div class="hz-kv-k">动作 / 立场</div><div class="hz-kv-v">${escapeHtml(det.action_type)} / ${escapeHtml(det.stance || '—')}</div></div>
+        <div class="hz-kv"><div class="hz-kv-k">动作 / 立场</div><div class="hz-kv-v">${escapeHtml(classifyCommitKind(det).label)} / ${escapeHtml(det.stance || '—')}</div></div>
         <div class="hz-kv"><div class="hz-kv-k">驱动归因</div><div class="hz-kv-v">${escapeHtml(det.driver_category || '—')}</div></div>
         <div class="hz-kv"><div class="hz-kv-k">上游漂移</div><div class="hz-kv-v">${det.is_drifted ? `是（${driftedUps.length || 1} 项待复核）` : '否（已对齐）'}</div></div>
         <div class="hz-kv"><div class="hz-kv-k">当时股价</div><div class="hz-kv-v">${snap.price !== null && snap.price !== undefined ? `$${Number(snap.price).toFixed(2)}` : '—'}</div></div>

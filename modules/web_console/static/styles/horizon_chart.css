@@ -25,6 +25,8 @@
 }
 .hz-legend-item { display: inline-flex; align-items: center; gap: 5px; }
 .hz-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+.hz-dot-baseline { background: var(--act-genesis); border: 1.5px solid var(--slate-text); box-sizing: border-box; }
+.hz-dot-snapshot { width: 7px; height: 7px; background: rgba(100, 116, 139, 0.35); border: 1px solid var(--dim); box-sizing: border-box; }
 .hz-diamond { width: 8px; height: 8px; transform: rotate(45deg); display: inline-block; }
 .hz-bar-swatch { width: 16px; height: 6px; border-radius: 3px; display: inline-block; }
 .hz-line-swatch { width: 18px; height: 0; border-top: 2px dashed var(--health-drifted); display: inline-block; }
@@ -92,7 +94,9 @@
 
 /* Past commits & impact diamonds */
 .hz-commit-node { stroke: var(--panel); stroke-width: 1.5; cursor: pointer; transition: r 0.12s; }
-.hz-commit-node:hover, .hz-commit-node.selected { stroke: var(--text-strong); stroke-width: 2.5; }
+.hz-commit-node.hz-commit-baseline { stroke: var(--slate-text); stroke-width: 1.5; }
+.hz-commit-node.hz-commit-snapshot { fill-opacity: 0.38; stroke: var(--dim); stroke-width: 1.1; }
+.hz-commit-node:hover, .hz-commit-node.selected { stroke: var(--text-strong); stroke-width: 2.5; fill-opacity: 1; }
 .hz-commit-chain { stroke: var(--border-strong); stroke-width: 1.25; fill: none; }
 .hz-impact-node { stroke: var(--panel); stroke-width: 1.25; cursor: pointer; }
 .hz-impact-node:hover, .hz-impact-node.selected { stroke: var(--text-strong); stroke-width: 2.2; }

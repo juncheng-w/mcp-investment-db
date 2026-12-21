@@ -20,6 +20,7 @@ import {
   TOP_AXIS_H,
   barFillColor,
   barOpacity,
+  classifyCommitKind,
   fmtShortDay,
   parseDayMs,
   stackBars,
@@ -338,12 +339,15 @@ export class HorizonChart {
         if (prevPt) pastGroup.appendChild(svgEl('line', { class: 'hz-commit-chain', x1: prevPt.x, y1: prevPt.y, x2: cx, y2: cy }));
         prevPt = { x: cx, y: cy };
         const sel = this.selected?.kind === 'commit' && this.selected.id === c.commit_id;
+        const cKind = classifyCommitKind(c);
+        const kindCls = cKind.isSnapshot ? ' hz-commit-snapshot' : (cKind.isBaseline ? ' hz-commit-baseline' : '');
+        const dotR = cKind.isSnapshot ? (sel ? 6.2 : 3.8) : (sel ? 7.2 : 5.2);
         const dot = svgEl('circle', {
-          class: `hz-commit-node${sel ? ' selected' : ''}`,
-          cx, cy, r: sel ? 7.2 : 5, fill: ACTION_COLOR_VAR[c.action_type] || 'var(--blue)',
+          class: `hz-commit-node${kindCls}${sel ? ' selected' : ''}`,
+          cx, cy, r: dotR, fill: ACTION_COLOR_VAR[c.action_type] || 'var(--blue)',
         });
         const priceTxt = c.context_anchor?.price !== null && c.context_anchor?.price !== undefined ? ` | $${Number(c.context_anchor.price).toFixed(2)}` : '';
-        dot.appendChild(svgEl('title', {}, `${c.effective_date} [${c.action_type}] ${c.display_title}${priceTxt}`));
+        dot.appendChild(svgEl('title', {}, `${c.effective_date} [${cKind.label}] ${c.display_title}${priceTxt}`));
         dot.addEventListener('click', (ev) => {
           ev.stopPropagation();
           this.selected = { kind: 'commit', id: c.commit_id, laneId: item.lane.lane_id };

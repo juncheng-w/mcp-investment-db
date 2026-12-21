@@ -100,3 +100,18 @@ export function barOpacity(bar) {
   const bandMap = { low: 0.85, medium: 0.68, high: 0.5, extreme: 0.36 };
   return bandMap[bar.uncertainty_band] || 0.68;
 }
+
+export function classifyCommitKind(c) {
+  const act = c?.action_type || '';
+  if (act !== 'genesis_import') {
+    return { kind: act || 'commit', label: act || 'commit', isSnapshot: false, isBaseline: false };
+  }
+  const text = `${c?.commit_message || ''} ${c?.display_title || ''}`;
+  if (text.includes('Genesis import (history snapshot):')) {
+    return { kind: 'history_snapshot', label: '历史快照', isSnapshot: true, isBaseline: false };
+  }
+  if (text.includes('Genesis import (live baseline):')) {
+    return { kind: 'live_baseline', label: '基线导入', isSnapshot: false, isBaseline: true };
+  }
+  return { kind: 'genesis_import', label: '创世导入', isSnapshot: false, isBaseline: false };
+}
