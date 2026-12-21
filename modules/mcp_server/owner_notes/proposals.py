@@ -1,4 +1,4 @@
-"""Two-phase proposal, commit, and non-destructive rollback for owner_notes."""
+"""Phase 1 proposal generation and pending-proposal superseding for owner_notes."""
 
 from __future__ import annotations
 

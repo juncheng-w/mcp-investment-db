@@ -178,6 +178,25 @@ class TestVerifyGates(unittest.TestCase):
             self.assertTrue(any("L0-NO-LLM" in e and "logic_vcs" in e for e in res.errors))
             self.assertTrue(any("L1-BLIND" in e and "logic_vcs" in e for e in res.errors))
 
+    def test_isolation_blocks_l1_owner_notes_and_logic_vcs_relative_submodule_imports(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_minimal_repo(root)
+            (root / "modules/delta_monitor/rel_leak.py").write_text(
+                "from ..mcp_server.owner_notes.reader import read_owner_notes\n"
+                "from ..logic_vcs.store import record_commit\n",
+                encoding="utf-8",
+            )
+            (root / "modules/qualitative_curator/abs_leak.py").write_text(
+                "from modules.mcp_server.owner_notes.common import _resolve_note_target\n",
+                encoding="utf-8",
+            )
+            res = verify.check_architecture_isolation(root)
+            self.assertFalse(res.passed)
+            self.assertTrue(any("rel_leak.py" in e and "owner_notes.reader" in e for e in res.errors))
+            self.assertTrue(any("rel_leak.py" in e and "logic_vcs.store" in e for e in res.errors))
+            self.assertTrue(any("abs_leak.py" in e and "owner_notes.common" in e for e in res.errors))
+
     def test_contract_sync_detects_logic_vcs_vocab_sql_drift(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

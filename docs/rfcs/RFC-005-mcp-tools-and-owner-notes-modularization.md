@@ -1,6 +1,6 @@
 # RFC-005：`mcp_server` 高频咽喉模块化拆包（`tools.py` 与 `owner_notes.py` 清债）
 
-- **状态**：`In Progress`（Owner 已于 2026-12-21 明确批准推进 RFC-005）
+- **状态**：`Completed`（2026-12-21 已全量完成 Slice 1–3、独立红队审查修复与服务验真，归档 `ADR-027` 并打补丁里程碑 Tag `v2.1.1`）
 - **目标版本（Target Release）**：`v2.1.1`（纯内部结构重构补丁，排在 `RFC-002` `v2.2.0` 之前）
 - **提出日期**：2026-12-21
 - **所属里程碑**：`M2.1.1 — 核心咽喉清债（消债 TD-001 & TD-003）`
@@ -18,10 +18,10 @@
 2. **`owner_notes.py`（1326 行）职责混杂**：单文件混合了路径解析与规范化、三层 Markdown 模板渲染、只读摘要汇总、两段式提案/提交/回滚与 `logic_vcs` 桥接。紧接着 `RFC-002` 需要在此挂接 `claims_ops` 透传，提前拆清分层可显著降低改 A 坏 B 风险。
 
 ### 1.2 本次目标（Goals）
-- [ ] 将 `modules/mcp_server/owner_notes.py`（1326 行）拆分为 `modules/mcp_server/owner_notes/` 子包，每个子文件 `< 450` 行，彻底清理 `TD-003`。
-- [ ] 将 `modules/mcp_server/tools.py`（2110 行）拆分为 `modules/mcp_server/tools/` 子包并确立统一的 `ToolGroup` 插件注册协议（兼容已有 `vcs_tools.py`），每个子文件 `< 500` 行，彻底清理 `TD-001`。
-- [ ] **100% 外部兼容零破坏**：既有所有 `from modules.mcp_server.owner_notes import ...`、`from modules.mcp_server.tools import ...`、MCP 工具名称/Schema/返回值、以及既有单元测试中的 `mock.patch("modules.mcp_server.tools.curate_ticker", ...)` **一行不改直接全部通过**。
-- [ ] `scripts/verify.py` 监控的历史 `>800` 行基线文件数从 `9` 个降至 `7` 个（零新增超限文件）。
+- [x] 将 `modules/mcp_server/owner_notes.py`（1326 行）拆分为 `modules/mcp_server/owner_notes/` 子包，每个子文件 `< 450` 行，彻底清理 `TD-003`。
+- [x] 将 `modules/mcp_server/tools.py`（2110 行）拆分为 `modules/mcp_server/tools/` 子包并确立统一的 `ToolGroup` 插件注册协议（兼容已有 `vcs_tools.py`），每个子文件 `< 500` 行，彻底清理 `TD-001`。
+- [x] **100% 外部兼容零破坏**：既有所有 `from modules.mcp_server.owner_notes import ...`、`from modules.mcp_server.tools import ...`、MCP 工具名称/Schema/返回值、以及既有单元测试中的 `mock.patch("modules.mcp_server.tools.curate_ticker", ...)` **一行不改直接全部通过**。
+- [x] `scripts/verify.py` 监控的历史 `>800` 行基线文件数从 `9` 个降至 `7` 个（零新增超限文件）。
 
 ### 1.3 明确非目标（Non-Goals，严防范围蔓延）
 - **零业务逻辑修改**：不顺手修改任何 MCP 工具的 Schema 字段、英文文案、两段式校验规则、返回值格式或评分算法（行为必须与 `v2.1.0` 逐字节/逐字段等价）。

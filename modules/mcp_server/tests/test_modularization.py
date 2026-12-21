@@ -140,6 +140,84 @@ class TestRfc005Modularization(unittest.TestCase):
             self.assertEqual(names, ["alpha", "beta", "future_clock_tool"])
             self.assertEqual(reg.call_tool("future_clock_tool", {}), {"tool": "future_clock_tool"})
 
+            # Canonical + appended ordering invariant with real default ToolGroups
+            from modules.mcp_server.tools.registry import _TOOL_GROUPS
+
+            reg_ext = McpToolRegistry(cfg, jm, tool_groups=(*_TOOL_GROUPS, g3_extra))
+            ext_names = [t["name"] for t in reg_ext.list_tools()]
+            self.assertEqual(len(ext_names), 24)
+            self.assertEqual(ext_names[-1], "future_clock_tool")
+            self.assertEqual(ext_names[0], "list_companies")
+            self.assertEqual(ext_names[-2], "sync_manual_logic_notes")
+
+    def test_registry_list_tools_consistency_guards_and_mock_patch(self) -> None:
+        from unittest import mock
+
+        class _BadGroup:
+            def __init__(self, names: frozenset[str], defs: list[dict[str, Any]]) -> None:
+                self.TOOL_NAMES = names
+                self._defs = defs
+
+            def list_tool_definitions(self, config: AppConfig) -> list[dict[str, Any]]:
+                _ = config
+                return list(self._defs)
+
+            def dispatch_tool(
+                self, name: str, args: dict[str, Any], *, config: AppConfig, jobs: JobManager
+            ) -> dict[str, Any]:
+                _ = (name, args, config, jobs)
+                return {}
+
+        cfg = load_config()
+        with tempfile.TemporaryDirectory() as td:
+            jm = JobManager(Path(td) / "jobs.json")
+            # 1. Missing definition for declared TOOL_NAMES
+            with self.assertRaises(ValueError):
+                McpToolRegistry(cfg, jm, tool_groups=(_BadGroup(frozenset({"a"}), []),)).list_tools()
+            # 2. Definition returned that is absent from TOOL_NAMES
+            with self.assertRaises(ValueError):
+                McpToolRegistry(
+                    cfg, jm, tool_groups=(_BadGroup(frozenset({"a"}), [{"name": "a"}, {"name": "b"}]),)
+                ).list_tools()
+            # 3. Duplicate definition returned by a single group
+            with self.assertRaises(ValueError):
+                McpToolRegistry(
+                    cfg, jm, tool_groups=(_BadGroup(frozenset({"a"}), [{"name": "a"}, {"name": "a"}]),)
+                ).list_tools()
+            # 4. Empty tool name in definition
+            with self.assertRaises(ValueError):
+                McpToolRegistry(
+                    cfg, jm, tool_groups=(_BadGroup(frozenset({"a"}), [{"name": ""}]),)
+                ).list_tools()
+
+            # 5. mock.patch("modules.mcp_server.tools.<fn>") intercepts dispatch cleanly
+            reg = McpToolRegistry(cfg, jm)
+            with mock.patch(
+                "modules.mcp_server.tools.run_delta_monitor",
+                return_value={"status": "mocked_ok"},
+            ) as patched:
+                out = reg.call_tool("check_deltas", {"tickers": ["V"]})
+                self.assertEqual(out, {"status": "mocked_ok"})
+                patched.assert_called_once()
+
+            # 6. Submodules import cleanly without circular errors
+            for mod_name in (
+                "modules.mcp_server.owner_notes.common",
+                "modules.mcp_server.owner_notes.render",
+                "modules.mcp_server.owner_notes.reader",
+                "modules.mcp_server.owner_notes.proposals",
+                "modules.mcp_server.owner_notes.lifecycle",
+                "modules.mcp_server.tools.common",
+                "modules.mcp_server.tools.filing_search",
+                "modules.mcp_server.tools.dossier",
+                "modules.mcp_server.tools.group_query",
+                "modules.mcp_server.tools.group_notes",
+                "modules.mcp_server.tools.group_dispatch",
+                "modules.mcp_server.tools.group_tracking",
+                "modules.mcp_server.tools.registry",
+            ):
+                self.assertIsNotNone(importlib.import_module(mod_name))
+
 
 if __name__ == "__main__":
     unittest.main()

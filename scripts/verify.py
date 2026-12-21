@@ -152,7 +152,12 @@ def _matches_forbidden_import(target: str, forbidden: frozenset[str], allowed: f
         if target == ok or target.startswith(ok + "."):
             return False
     for item in forbidden:
-        if target == item or target.startswith(item + ".") or target.endswith("." + item):
+        if (
+            target == item
+            or target.startswith(item + ".")
+            or target.endswith("." + item)
+            or f".{item}." in target
+        ):
             return True
     return False
 
