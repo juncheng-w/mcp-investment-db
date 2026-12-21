@@ -1,0 +1,95 @@
+/* Semantic design tokens — single source of truth for web_console colors & spacing */
+:root {
+  --bg: #0b1120;
+  --panel: #111827;
+  --panel-2: #1e293b;
+  --panel-3: #0f172a;
+  --border: #293548;
+  --border-strong: #475569;
+  --row-border: #1f2937;
+  --text: #e2e8f0;
+  --text-strong: #f8fafc;
+  --muted: #94a3b8;
+  --dim: #64748b;
+
+  /* Brand & action tones */
+  --blue: #3b82f6;
+  --blue-d: #2563eb;
+  --blue-dd: #1d4ed8;
+  --blue-soft: rgba(59, 130, 246, 0.16);
+  --blue-tint: rgba(59, 130, 246, 0.22);
+  --blue-text: #bfdbfe;
+  --blue-light: #93c5fd;
+
+  --green: #10b981;
+  --green-d: #065f46;
+  --green-dd: #047857;
+  --green-deep: #064e3b;
+  --green-text: #ecfdf5;
+  --green-light: #a7f3d0;
+
+  --amber: #f59e0b;
+  --amber-d: #78350f;
+  --amber-dd: #92400e;
+  --amber-soft: rgba(245, 158, 11, 0.18);
+  --amber-border: rgba(245, 158, 11, 0.45);
+  --amber-light: #fde68a;
+  --amber-bright: #fcd34d;
+  --amber-kpi: #fbbf24;
+  --amber-text: #fef3c7;
+
+  --red: #ef4444;
+  --red-d: #7f1d1d;
+  --red-dd: #991b1b;
+  --red-soft: rgba(239, 68, 68, 0.16);
+  --red-text: #fee2e2;
+  --red-light: #fca5a5;
+  --red-err: #fecaca;
+
+  --purple: #a855f7;
+  --purple-soft: rgba(168, 85, 247, 0.18);
+  --slate-text: #cbd5e1;
+  --hover-panel: #263449;
+  --hover-row: rgba(30, 41, 59, 0.45);
+  --banner-bg: rgba(30, 58, 138, 0.32);
+  --banner-border: rgba(59, 130, 246, 0.55);
+
+  /* Scope lane semantic colors */
+  --scope-macro: #a855f7;
+  --scope-macro-bg: rgba(168, 85, 247, 0.08);
+  --scope-theme: #3b82f6;
+  --scope-theme-bg: rgba(59, 130, 246, 0.06);
+  --scope-ticker: #10b981;
+  --scope-ticker-bg: rgba(16, 185, 129, 0.04);
+
+  /* RFC-002 claim health & status colors */
+  --health-fresh: #10b981;
+  --health-due: #f59e0b;
+  --health-stale: #94a3b8;
+  --health-expired: #ef4444;
+  --health-drifted: #f97316;
+
+  --status-confirmed: #10b981;
+  --status-partial: #34d399;
+  --status-falsified: #ef4444;
+  --status-expired: #f97316;
+  --status-superseded: #64748b;
+
+  /* Impact direction colors */
+  --impact-reinforces: #10b981;
+  --impact-challenges: #f59e0b;
+  --impact-invalidates: #ef4444;
+  --impact-inconclusive: #94a3b8;
+
+  /* Commit action colors */
+  --act-create: #3b82f6;
+  --act-add: #3b82f6;
+  --act-revise: #f59e0b;
+  --act-overturn: #ef4444;
+  --act-confirm: #10b981;
+  --act-revert: #a855f7;
+  --act-genesis: #64748b;
+
+  --font-sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}

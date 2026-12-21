@@ -1,0 +1,5 @@
+/* Bitemporal Logic Horizon SVG Chart styles (expanded in Slice 3) */
+.horizon-empty {
+  padding: 40px 20px; text-align: center; color: var(--muted);
+  border: 1px dashed var(--border); border-radius: 10px; background: var(--panel-3);
+}

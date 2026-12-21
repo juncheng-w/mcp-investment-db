@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>登录 — 美股投研控制台</title>
+  <link rel="stylesheet" href="/ui/assets/styles/tokens.css" />
+  <link rel="stylesheet" href="/ui/assets/styles/layout.css" />
+</head>
+<body class="login-body">
+  <div class="login-card">
+    <div class="login-badge">HARNESS · 私有投研控制台</div>
+    <h1>验证 Owner 身份</h1>
+    <p>请输入 <code>.env</code> 中的 <code>MCP_OWNER_PASSWORD</code>（或 Bearer Token）以管理标的分类、每日巡检开关与时空逻辑图。</p>
+    __ERROR_HTML__
+    <form method="post" action="/ui/login">
+      <input type="hidden" name="csrf_token" value="__CSRF_TOKEN__" />
+      <label for="owner_password">访问密码</label>
+      <input id="owner_password" name="owner_password" type="password" required autofocus autocomplete="current-password" />
+      <button type="submit">进入控制台</button>
+    </form>
+  </div>
+</body>
+</html>

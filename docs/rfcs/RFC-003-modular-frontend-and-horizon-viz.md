@@ -1,6 +1,6 @@
 # RFC-003：2.0 模块化前端重构与“双态时空逻辑图”可视化 MVP
 
-- **状态**：`Draft`（待 Owner 审阅冻结；承接 [RFC-001](RFC-001-logic-version-control.md) 与 [RFC-002](RFC-002-virtual-clock-and-uncertainty.md)）
+- **状态**：`In Progress`（Owner 已于 2026-12-21 明确批准冻结并启动施工；承接 [RFC-001](RFC-001-logic-version-control.md) 与 [RFC-002](RFC-002-virtual-clock-and-uncertainty.md)）
 - **目标版本（Target Release）**：`v2.3.0`
 - **提出日期**：2026-12-19
 - **所属里程碑**：`M2.3 — 模块化数据可视化 MVP（消债 TD-004）`
@@ -177,6 +177,6 @@ modules/web_console/
 
 ## 7. Owner 审批记录
 
-- **Owner 拍板结论**：`[ ] 同意冻结（待 RFC-001 & RFC-002 完成后按 Slice 1 开工）` / `[ ] 需修订`
-- **技术选型确认**：`[ ] 同意采用零依赖原生 SVG + 原生 ES Modules（推荐，零构建链、零外网 CDN）` / `[ ] 其他偏好`
+- **Owner 拍板结论**：`[x] 同意冻结（待 RFC-001 & RFC-002 完成后按 Slice 1 开工）` / `[ ] 需修订`（2026-12-21 Owner 回复 "没问题。进行RFC003吧。"）
+- **技术选型确认**：`[x] 同意采用零依赖原生 SVG + 原生 ES Modules（推荐，零构建链、零外网 CDN）` / `[ ] 其他偏好`
 - **补充意见**：

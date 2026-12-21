@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>美股投研数据库 · 巡检与标的控制台</title>
+  <link rel="stylesheet" href="/ui/assets/styles/tokens.css" />
+  <link rel="stylesheet" href="/ui/assets/styles/layout.css" />
+  <link rel="stylesheet" href="/ui/assets/styles/horizon_chart.css" />
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <div class="title-area">
+      <h1>美股投研数据库 · 巡检与标的控制台</h1>
+      <div class="sub" id="sub-meta">加载中...</div>
+    </div>
+    <div class="top-actions">
+      <div class="view-switcher" id="view-switcher"></div>
+      <form method="post" action="/ui/logout" style="margin:0" id="logout-form">
+        <input type="hidden" name="csrf_token" value="__CSRF_ATTR__" />
+        <button class="btn" type="submit">退出登录</button>
+      </form>
+    </div>
+  </div>
+  <main id="app-view-root"></main>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const CSRF_SECRET = __CSRF_JSON__;
+const AUTH_REQUIRED = __AUTH_REQ_JSON__;
+window.__HARNESS_UI_BOOT__ = { csrfSecret: CSRF_SECRET, authRequired: AUTH_REQUIRED };
+</script>
+<script type="module" src="/ui/assets/js/app.js"></script>
+</body>
+</html>
