@@ -8,6 +8,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from modules.core_store import AppConfig, get_db_connection, load_manifest, validate_ticker
+from modules.virtual_clock.clock import ClockProtocol
 
 # ADR-010/016: 标准行业与主题中继枢纽节点（消除跨公司 O(N^2) 边爆炸；全市场宏观独立存于 04_owner_notes/_macro/MARKET.md）
 STANDARD_THEME_HUBS: dict[str, str] = {
@@ -405,13 +406,17 @@ def compute_period_alignment(bundle: dict[str, Any]) -> dict[str, Any]:
 
 
 def estimate_upcoming_catalysts(
-    bundle: dict[str, Any], *, as_of_date: date | None = None, window_days: int = 30
+    bundle: dict[str, Any],
+    *,
+    as_of_date: date | None = None,
+    window_days: int = 30,
+    clock: ClockProtocol | None = None,
 ) -> list[dict[str, Any]]:
     """
     ADR-010: 基于 SEC submissions 历史同季度 10-Q / 10-K 披露节奏，
     确定性推算未来 window_days（默认 30 天）内即将到来的财报窗口。
     """
-    today = as_of_date or date.today()
+    today = as_of_date or (clock.today() if clock is not None else date.today())
     subs = bundle.get("submissions")
     if not isinstance(subs, dict):
         return []
@@ -576,10 +581,13 @@ def evaluate_hard_exclusions(
 
 
 def build_confidence_audit(
-    bundle: dict[str, Any], *, as_of_date: date | None = None
+    bundle: dict[str, Any],
+    *,
+    as_of_date: date | None = None,
+    clock: ClockProtocol | None = None,
 ) -> dict[str, Any]:
     """生成透明、客观的信源覆盖度与时效体检报告（ADR-009/010）。"""
-    today = as_of_date or date.today()
+    today = as_of_date or (clock.today() if clock is not None else date.today())
     manifest = bundle.get("manifest") or {}
     ok_arts = [a for a in manifest.get("artifacts", []) if a.get("status") == "ok"]
     doc_types = [a.get("doc_type") for a in ok_arts]

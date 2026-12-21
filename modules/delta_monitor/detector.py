@@ -12,6 +12,7 @@ from modules.briefing_engine.confidence import estimate_upcoming_catalysts
 from modules.core_store import AppConfig
 from modules.core_store.logging_utils import utc_now_iso
 from modules.core_store.manifest import atomic_write_text, file_lock
+from modules.virtual_clock import ClockProtocol, format_utc_iso
 
 
 def merge_llm_usage_dicts(usages: list[dict[str, Any]]) -> dict[str, Any]:
@@ -115,7 +116,10 @@ def save_baseline(config: AppConfig, ticker: str, snapshot: dict[str, Any]) -> P
 
 
 def build_ticker_snapshot(
-    bundle: dict[str, Any], *, as_of_date: date | None = None
+    bundle: dict[str, Any],
+    *,
+    as_of_date: date | None = None,
+    clock: ClockProtocol | None = None,
 ) -> dict[str, Any]:
     """从四层数据库聚合结果中抽取确定性状态快照，用于基线存档与后续 Diff。"""
     ticker = bundle["ticker"]
@@ -165,11 +169,12 @@ def build_ticker_snapshot(
             "interest_coverage": row.get("interest_coverage"),
         }
 
+    eff_date = as_of_date or (clock.today() if clock is not None else None)
     return {
         "schema_version": "1.0.0",
         "ticker": ticker,
         "archetype": (bundle.get("company") or {}).get("archetype"),
-        "captured_at": utc_now_iso(),
+        "captured_at": format_utc_iso(clock.now_utc()) if clock is not None else utc_now_iso(),
         "artifact_ids": artifact_ids,
         "high_priority_artifact_ids": high_priority_artifact_ids,
         "insider_trade_uids": trade_uids,
@@ -205,7 +210,7 @@ def build_ticker_snapshot(
         if snap
         else None,
         "knowledge_updated_at": kb.get("updated_at"),
-        "upcoming_catalysts": estimate_upcoming_catalysts(bundle, as_of_date=as_of_date),
+        "upcoming_catalysts": estimate_upcoming_catalysts(bundle, as_of_date=eff_date, clock=clock),
     }
 
 
@@ -218,13 +223,14 @@ def detect_ticker_deltas(
     baseline: dict[str, Any] | None,
     *,
     as_of_date: date | None = None,
+    clock: ClockProtocol | None = None,
 ) -> dict[str, Any]:
     """
     核心确定性 Diff 引擎：
       - 若无历史基线（首次监控）：建立基线并执行最新两季 QoQ 内部变动 + 杠杆红线体检；
       - 若有历史基线：逐项对比新增公告、新增 Form 4 自主交易、指标跳变与估值分位迁移。
     """
-    current = build_ticker_snapshot(bundle, as_of_date=as_of_date)
+    current = build_ticker_snapshot(bundle, as_of_date=as_of_date, clock=clock)
     ticker = current["ticker"]
     signals: list[dict[str, Any]] = []
 

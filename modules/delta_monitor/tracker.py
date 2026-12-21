@@ -32,6 +32,7 @@ from modules.qualitative_curator.locale import (
     resolve_timezone,
 )
 from modules.sec_ingestor import ingest_ticker
+from modules.virtual_clock import ClockProtocol, assert_live_network_allowed, format_utc_iso
 
 from .detector import (
     DeltaMonitorError,
@@ -418,6 +419,7 @@ def run_tracking_cycle(
     llm_client: LlmClient | None = None,
     rss_fetcher: RssFetcher | None = None,
     as_of_date: date | None = None,
+    clock: ClockProtocol | None = None,
     output_lang: str | None = None,
     progress_cb: ProgressCallback | None = None,
 ) -> dict[str, Any]:
@@ -509,6 +511,13 @@ def run_tracking_cycle(
         refresh_issues: list[dict[str, str]] = []
 
         # --- Phase 1: 单并发串行增量采集（单标的故障隔离，绝不拖垮整轮巡检） ---
+        if clock is not None and clock.is_virtual:
+            if refresh_sec:
+                assert_live_network_allowed(clock, "sec_ingestor")
+            if refresh_market:
+                assert_live_network_allowed(clock, "market_ingestor")
+            if refresh_rss and rss_fetcher is None:
+                assert_live_network_allowed(clock, "yahoo_rss")
         if refresh_sec or refresh_market or refresh_rss:
             emit(
                 "refresh",
@@ -546,7 +555,7 @@ def run_tracking_cycle(
                 if refresh_rss and policy_by_ticker[t].get("rss_enabled", True):
                     try:
                         raw_events = fetch_fn(t)
-                        rss_stats_by_ticker[t] = ingest_events(config, t, raw_events)
+                        rss_stats_by_ticker[t] = ingest_events(config, t, raw_events, clock=clock)
                         if rss_fetcher is None and idx < len(norm_tickers):
                             time.sleep(0.4)
                     except Exception as exc:
@@ -566,11 +575,12 @@ def run_tracking_cycle(
         bundles_by_ticker: dict[str, dict[str, Any]] = {}
         pending_baselines: list[tuple[str, dict[str, Any]]] = []
         committed_baselines: list[str] = []
+        eff_as_of = as_of_date or (clock.today() if clock is not None else None)
         for t in norm_tickers:
             bundle = gather_ticker_dossier_inputs(config, t, include_owner_notes=False)
             bundles_by_ticker[t] = bundle
             prev_base = load_baseline(config, t)
-            dr = detect_ticker_deltas(bundle, prev_base, as_of_date=as_of_date)
+            dr = detect_ticker_deltas(bundle, prev_base, as_of_date=eff_as_of, clock=clock)
             delta_results.append(dr)
             if prev_base is None or commit_baseline:
                 pending_baselines.append((t, dr["current_snapshot"]))
@@ -687,11 +697,11 @@ def run_tracking_cycle(
 
         # --- Phase 5: 汇总落盘与同步 Obsidian ---
         llm_usage = _merge_usage_dicts(usage_chunks)
-        generated_at = utc_now_iso()
+        generated_at = format_utc_iso(clock.now_utc()) if clock is not None else utc_now_iso()
         local_tz, _ = resolve_timezone(config=config)
-        now_local = datetime.now(local_tz)
-        date_prefix = as_of_date.strftime("%Y_%m_%d") if as_of_date else now_local.strftime("%Y_%m_%d")
-        date_label = as_of_date.isoformat() if as_of_date else now_local.strftime("%Y-%m-%d")
+        now_local = clock.now_utc().astimezone(local_tz) if clock is not None else datetime.now(local_tz)
+        date_prefix = eff_as_of.strftime("%Y_%m_%d") if eff_as_of else now_local.strftime("%Y_%m_%d")
+        date_label = eff_as_of.isoformat() if eff_as_of else now_local.strftime("%Y-%m-%d")
         time_suffix = now_local.strftime("%H%M%S")
 
         report_md = render_tracking_report_markdown(
