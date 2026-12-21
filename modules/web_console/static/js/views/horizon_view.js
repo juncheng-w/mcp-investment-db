@@ -13,6 +13,7 @@ const TEMPLATE = `
         </div>
         <label class="chk-row" style="margin:0; font-size:12px;"><input type="checkbox" id="hz-alert-only" /> 仅看预警</label>
         <label class="chk-row" style="margin:0; font-size:12px;"><input type="checkbox" id="hz-include-resolved" checked /> 含已终结预期</label>
+        <label class="chk-row" style="margin:0; font-size:12px;"><input type="checkbox" id="hz-show-deps" /> 显示全部依赖连线</label>
         <input class="search-box" id="hz-search" placeholder="筛选标的 / 预期标签..." style="min-width:180px;" />
       </div>
       <div class="horizon-controls">
@@ -26,16 +27,21 @@ const TEMPLATE = `
     <div class="horizon-toolbar-row">
       <div class="horizon-stats" id="hz-stats"></div>
       <div class="hz-legend">
-        <span class="hz-legend-item"><span class="hz-dot" style="background:var(--act-create)"></span>Commit</span>
+        <span class="hz-legend-item"><span class="hz-dot" style="background:var(--act-create)"></span>逻辑提交</span>
+        <span class="hz-legend-item"><span class="hz-dot" style="background:var(--act-genesis)"></span>创世导入</span>
         <span class="hz-legend-item"><span class="hz-diamond" style="background:var(--impact-reinforces)"></span>加强</span>
         <span class="hz-legend-item"><span class="hz-diamond" style="background:var(--impact-challenges)"></span>挑战</span>
         <span class="hz-legend-item"><span class="hz-diamond" style="background:var(--impact-invalidates)"></span>证伪</span>
         <span class="hz-legend-item"><span class="hz-bar-swatch" style="background:var(--health-fresh)"></span>正常预期</span>
         <span class="hz-legend-item"><span class="hz-bar-swatch" style="background:var(--health-due)"></span>待复审</span>
         <span class="hz-legend-item"><span class="hz-bar-swatch" style="background:var(--health-expired)"></span>已到期</span>
-        <span class="hz-legend-item"><span class="hz-bar-swatch" style="background:var(--health-drifted)"></span>上游漂移</span>
+        <span class="hz-legend-item"><span class="hz-line-swatch drifted"></span>漂移连线</span>
       </div>
     </div>
+  </div>
+  <div class="horizon-hint-bar">
+    <span><strong>怎么读：</strong>悬停/点击左侧泳道可高亮该行的上下游依赖（点右侧 <code>▾</code> 可折叠）；<code>NOW</code> 左边看历史提交，右边看未来预期。</span>
+    <span>提示：勾选「显示全部依赖连线」可全局查看依赖柱内的全部连线。</span>
   </div>
   <div class="horizon-workspace" id="hz-workspace">
     <div class="horizon-canvas-card">
@@ -118,6 +124,19 @@ async function inspectCommit(commitId) {
     const snap = det.context_snapshot || {};
     const created = det.created_claims || [];
     const resolved = det.resolved_claims || [];
+    const driftedUps = det.drifted_upstreams || [];
+    const driftedHtml = driftedUps.length
+      ? `<div class="hz-section-title">上游漂移明细 (${driftedUps.length})</div>` + driftedUps.map((d) => {
+        const pinnedTxt = d.pinned_commit_id ? escapeHtml(String(d.pinned_commit_id).slice(0, 8)) : '未锚定（早于上游首版）';
+        const currTxt = d.current_head_commit_id ? escapeHtml(String(d.current_head_commit_id).slice(0, 8)) : '—';
+        const jumpBtn = d.current_head_commit_id
+          ? `<button class="btn btn-sm hz-inline-btn" data-hz-jump-commit="${escapeHtml(d.current_head_commit_id)}">查看上游最新</button>`
+          : '';
+        return `<div class="hz-list-item hz-drift-item">
+          <div class="hz-drift-row"><strong>${escapeHtml(d.upstream_scope)}:${escapeHtml(d.upstream_target_id)}</strong>${jumpBtn}</div>
+          <span class="hz-drawer-sub">原锚定 ${pinnedTxt} → 最新 ${currTxt}</span>
+        </div>`;
+      }).join('') : '';
     const claimList = (arr, lbl) => arr.length
       ? `<div class="hz-section-title">${lbl} (${arr.length})</div>` + arr.map((c) =>
         `<div class="hz-list-item"><strong>${escapeHtml(c.short_label)}</strong><span class="hz-drawer-sub">${escapeHtml(c.status)} · ${escapeHtml(c.claim_id)}</span></div>`
@@ -134,12 +153,13 @@ async function inspectCommit(commitId) {
         <div class="hz-kv"><div class="hz-kv-k">生效日期</div><div class="hz-kv-v">${escapeHtml(det.effective_date)}</div></div>
         <div class="hz-kv"><div class="hz-kv-k">动作 / 立场</div><div class="hz-kv-v">${escapeHtml(det.action_type)} / ${escapeHtml(det.stance || '—')}</div></div>
         <div class="hz-kv"><div class="hz-kv-k">驱动归因</div><div class="hz-kv-v">${escapeHtml(det.driver_category || '—')}</div></div>
-        <div class="hz-kv"><div class="hz-kv-k">上游漂移</div><div class="hz-kv-v">${det.is_drifted ? 'YES (Drifted)' : 'NO'}</div></div>
+        <div class="hz-kv"><div class="hz-kv-k">上游漂移</div><div class="hz-kv-v">${det.is_drifted ? `是（${driftedUps.length || 1} 项待复核）` : '否（已对齐）'}</div></div>
         <div class="hz-kv"><div class="hz-kv-k">当时股价</div><div class="hz-kv-v">${snap.price !== null && snap.price !== undefined ? `$${Number(snap.price).toFixed(2)}` : '—'}</div></div>
         <div class="hz-kv"><div class="hz-kv-k">P/B · EV/EBITDA 分位</div><div class="hz-kv-v">${fmtPct(snap.pb_hist_percentile)} · ${fmtPct(snap.ev_ebitda_hist_percentile)}</div></div>
         <div class="hz-kv"><div class="hz-kv-k">最新披露财期</div><div class="hz-kv-v">${escapeHtml(snap.latest_fiscal_period || '—')}</div></div>
         <div class="hz-kv"><div class="hz-kv-k">跟踪档位</div><div class="hz-kv-v">${escapeHtml(snap.tracking_tier || '—')}</div></div>
       </div>
+      ${driftedHtml}
       <div class="hz-section-title">提交说明</div>
       <div class="hz-text-box">${escapeHtml(det.commit_message || '—')}</div>
       ${claimList(created, '新建未来预期')}
@@ -147,6 +167,12 @@ async function inspectCommit(commitId) {
       <div class="hz-section-title">内容 Diff（只读）</div>
       <pre class="hz-diff-pre">${escapeHtml(det.diff_from_parent || '(无差异)')}</pre>
     `);
+    const drawer = qs('hz-drawer');
+    if (drawer) {
+      drawer.querySelectorAll('[data-hz-jump-commit]').forEach((btn) => {
+        btn.addEventListener('click', () => inspectCommit(btn.dataset.hzJumpCommit));
+      });
+    }
   } catch (e) {
     if (!state.mounted || epoch !== state.mountEpoch || reqId !== state.drawerReqId) return;
     openDrawerHtml(`<div class="hz-drawer-head"><h3 class="hz-drawer-title">加载失败</h3><button class="btn btn-sm" data-hz-close>关闭</button></div><div class="hz-text-box">${escapeHtml(e.message)}</div>`);
@@ -236,6 +262,7 @@ function applyChartFilters() {
     scopes: state.scopes,
     search: qs('hz-search')?.value || '',
     alertOnly: Boolean(qs('hz-alert-only')?.checked),
+    showAllDeps: Boolean(qs('hz-show-deps')?.checked),
   });
 }
 
@@ -269,6 +296,7 @@ function bindEvents(root) {
     applyChartFilters();
   }));
   qs('hz-alert-only').addEventListener('change', applyChartFilters);
+  qs('hz-show-deps').addEventListener('change', applyChartFilters);
   qs('hz-search').addEventListener('input', applyChartFilters);
   qs('hz-include-resolved').addEventListener('change', loadHorizonData);
   qs('hz-btn-refresh').addEventListener('click', loadHorizonData);

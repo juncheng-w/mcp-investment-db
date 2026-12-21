@@ -1,104 +1,30 @@
-// Pure data-driven native SVG Bitemporal Logic Horizon Chart (RFC-003 Slice 3).
+// Pure data-driven native SVG Bitemporal Logic Horizon Chart (RFC-003 + UX polish).
 // ZERO fetch() calls, ZERO external CDNs, ZERO build step. Uses tokens.css CSS variables.
-
-const SVG_NS = 'http://www.w3.org/2000/svg';
-const DAY_MS = 86400000;
-const LABEL_COL_W = 204;
-const RIGHT_PAD = 44;
-const TOP_AXIS_H = 50;
-const BOTTOM_PAD = 24;
-const LANE_MIN_H = 54;
-const BAR_H = 22;
-const BAR_GAP = 7;
-
-const ACTION_COLOR_VAR = {
-  create: 'var(--act-create)',
-  add: 'var(--act-add)',
-  revise: 'var(--act-revise)',
-  overturn: 'var(--act-overturn)',
-  confirm_review: 'var(--act-confirm)',
-  revert: 'var(--act-revert)',
-  genesis_import: 'var(--act-genesis)',
-};
-const IMPACT_COLOR_VAR = {
-  reinforces: 'var(--impact-reinforces)',
-  challenges: 'var(--impact-challenges)',
-  invalidates: 'var(--impact-invalidates)',
-  inconclusive: 'var(--impact-inconclusive)',
-};
-const HEALTH_COLOR_VAR = {
-  fresh: 'var(--health-fresh)',
-  due_for_review: 'var(--health-due)',
-  stale: 'var(--health-stale)',
-  horizon_expired: 'var(--health-expired)',
-  upstream_drifted: 'var(--health-drifted)',
-  resolved: 'var(--status-superseded)',
-};
-const STATUS_COLOR_VAR = {
-  confirmed: 'var(--status-confirmed)',
-  partially_confirmed: 'var(--status-partial)',
-  falsified: 'var(--status-falsified)',
-  expired_unresolved: 'var(--status-expired)',
-  superseded: 'var(--status-superseded)',
-};
-const TERMINAL_STATUSES = new Set([
-  'confirmed', 'partially_confirmed', 'falsified', 'expired_unresolved', 'superseded',
-]);
-const ALERT_HEALTHS = new Set(['due_for_review', 'horizon_expired', 'upstream_drifted']);
-
-function parseDayMs(iso) {
-  if (!iso || typeof iso !== 'string') return NaN;
-  const part = iso.slice(0, 10);
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(part)) return NaN;
-  const [y, m, d] = part.split('-').map(Number);
-  return Date.UTC(y, m - 1, d);
-}
-
-function fmtShortDay(ms) {
-  const dt = new Date(ms);
-  const y = dt.getUTCFullYear();
-  const m = String(dt.getUTCMonth() + 1).padStart(2, '0');
-  const d = String(dt.getUTCDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
-function svgEl(tag, attrs = {}, text = null) {
-  const el = document.createElementNS(SVG_NS, tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (v !== null && v !== undefined) el.setAttribute(k, String(v));
-  }
-  if (text !== null) el.textContent = String(text);
-  return el;
-}
-
-function stackBars(bars, fallbackMs) {
-  const sorted = [...bars].sort((a, b) => String(a.horizon_start_date || a.as_of_date || '').localeCompare(String(b.horizon_start_date || b.as_of_date || '')));
-  const rowEnds = [];
-  const placed = [];
-  for (const bar of sorted) {
-    const rawStart = parseDayMs(bar.horizon_start_date || bar.as_of_date);
-    const startMs = Number.isFinite(rawStart) ? rawStart : fallbackMs;
-    const endRaw = parseDayMs(bar.horizon_end_date || bar.review_date);
-    const endMs = Number.isFinite(endRaw) ? Math.max(endRaw, startMs + 14 * DAY_MS) : startMs + 90 * DAY_MS;
-    let rowIdx = rowEnds.findIndex((lastEnd) => startMs > lastEnd + 7 * DAY_MS);
-    if (rowIdx === -1) { rowIdx = rowEnds.length; rowEnds.push(endMs); }
-    else { rowEnds[rowIdx] = endMs; }
-    placed.push({ bar, rowIdx, startMs, endMs });
-  }
-  return { placed, rowCount: Math.max(1, rowEnds.length) };
-}
-
-function barFillColor(bar) {
-  if (TERMINAL_STATUSES.has(bar.status)) return STATUS_COLOR_VAR[bar.status] || 'var(--status-superseded)';
-  return HEALTH_COLOR_VAR[bar.health_status] || 'var(--blue)';
-}
-
-function barOpacity(bar) {
-  if (TERMINAL_STATUSES.has(bar.status)) return 0.55;
-  if (typeof bar.prob_estimate === 'number') return Math.max(0.32, Math.min(0.92, 0.28 + bar.prob_estimate * 0.65));
-  const bandMap = { low: 0.85, medium: 0.68, high: 0.5, extreme: 0.36 };
-  return bandMap[bar.uncertainty_band] || 0.68;
-}
+import {
+  ACTION_COLOR_VAR,
+  ALERT_HEALTHS,
+  BAR_GAP,
+  BAR_H,
+  BOTTOM_PAD,
+  DAY_MS,
+  DEP_GUTTER_W,
+  HEALTH_COLOR_VAR,
+  IMPACT_COLOR_VAR,
+  LABEL_COL_W,
+  LANE_MIN_H,
+  PLOT_X0,
+  RIGHT_PAD,
+  STATUS_COLOR_VAR,
+  SVG_NS,
+  TERMINAL_STATUSES,
+  TOP_AXIS_H,
+  barFillColor,
+  barOpacity,
+  fmtShortDay,
+  parseDayMs,
+  stackBars,
+  svgEl,
+} from './horizon_geometry.js';
 
 let _chartInstanceSeq = 0;
 
@@ -110,10 +36,17 @@ export class HorizonChart {
     this.options = options;
     this.data = null;
     this.asOfCursor = null;
-    this.filters = { scopes: new Set(['macro', 'theme', 'ticker']), statuses: null, search: '', alertOnly: false };
+    this.filters = {
+      scopes: new Set(['macro', 'theme', 'ticker']),
+      statuses: null,
+      search: '',
+      alertOnly: false,
+      showAllDeps: false,
+    };
     this.collapsedLanes = new Set();
     this.overlays = new Map();
     this.selected = null;
+    this.focusedLane = null;
     this.hoveredLane = null;
     this._render();
   }
@@ -129,6 +62,7 @@ export class HorizonChart {
     if ('statuses' in next) this.filters.statuses = next.statuses ? new Set(next.statuses) : null;
     if ('search' in next) this.filters.search = String(next.search || '').trim().toLowerCase();
     if ('alertOnly' in next) this.filters.alertOnly = Boolean(next.alertOnly);
+    if ('showAllDeps' in next) this.filters.showAllDeps = Boolean(next.showAllDeps);
     this._render();
   }
 
@@ -154,8 +88,12 @@ export class HorizonChart {
 
   _visibleModel() {
     const d = this.data;
-    if (!d || !Array.isArray(d.lanes) || d.lanes.length === 0) return { lanes: [], commitsByLane: new Map(), barsByLane: new Map(), impactsByLane: new Map(), edges: [] };
-
+    if (!d || !Array.isArray(d.lanes) || d.lanes.length === 0) {
+      return {
+        lanes: [], commitsByLane: new Map(), barsByLane: new Map(),
+        impactsByLane: new Map(), edges: [], driftCountByLane: new Map(), totalBars: 0,
+      };
+    }
     const q = this.filters.search;
     const commitsByLane = new Map();
     for (const c of d.past_commits || []) {
@@ -164,9 +102,11 @@ export class HorizonChart {
     }
     const barsByLane = new Map();
     const claimToLane = new Map();
+    let totalBars = 0;
     for (const b of d.future_bars || []) {
       if (this.filters.statuses && !this.filters.statuses.has(b.status)) continue;
       if (this.filters.alertOnly && !ALERT_HEALTHS.has(b.health_status)) continue;
+      totalBars += 1;
       claimToLane.set(b.claim_id, b.lane_id);
       if (!barsByLane.has(b.lane_id)) barsByLane.set(b.lane_id, []);
       barsByLane.get(b.lane_id).push(b);
@@ -178,15 +118,14 @@ export class HorizonChart {
       if (!impactsByLane.has(lid)) impactsByLane.set(lid, []);
       impactsByLane.get(lid).push(imp);
     }
-    const driftedEdgeLanes = new Set();
+    const driftCountByLane = new Map();
     for (const e of d.dependency_edges || []) {
-      if (e.is_drifted) { driftedEdgeLanes.add(e.to_lane); }
+      if (e.is_drifted) driftCountByLane.set(e.to_lane, (driftCountByLane.get(e.to_lane) || 0) + 1);
     }
-
     const lanes = d.lanes.filter((ln) => {
       if (!this.filters.scopes.has(ln.scope)) return false;
       const laneBars = barsByLane.get(ln.lane_id) || [];
-      if (this.filters.alertOnly && laneBars.length === 0 && !driftedEdgeLanes.has(ln.lane_id)) return false;
+      if (this.filters.alertOnly && laneBars.length === 0 && !(driftCountByLane.get(ln.lane_id) > 0)) return false;
       if (q) {
         const barMatch = laneBars.some((b) => (b.short_label || '').toLowerCase().includes(q));
         const commitMatch = (commitsByLane.get(ln.lane_id) || []).some((c) => (c.display_title || '').toLowerCase().includes(q));
@@ -196,12 +135,12 @@ export class HorizonChart {
     });
     const laneSet = new Set(lanes.map((l) => l.lane_id));
     const edges = (d.dependency_edges || []).filter((e) => laneSet.has(e.from_lane) && laneSet.has(e.to_lane));
-    return { lanes, commitsByLane, barsByLane, impactsByLane, edges };
+    return { lanes, commitsByLane, barsByLane, impactsByLane, edges, driftCountByLane, totalBars };
   }
 
   _computeDomain(model, asOfMs) {
-    let minMs = asOfMs - 60 * DAY_MS;
-    let maxMs = asOfMs + 120 * DAY_MS;
+    let minMs = asOfMs - 30 * DAY_MS;
+    let maxMs = asOfMs + 90 * DAY_MS;
     const expand = (ms) => {
       if (!Number.isFinite(ms)) return;
       if (ms < minMs) minMs = ms;
@@ -216,7 +155,8 @@ export class HorizonChart {
         for (const m of b.milestones || []) expand(parseDayMs(m.date));
       }
     }
-    const pad = Math.max(21 * DAY_MS, (maxMs - minMs) * 0.06);
+    // Keep domain balanced around NOW so clustered recent commits have breathing room.
+    const pad = Math.max(10 * DAY_MS, (maxMs - minMs) * 0.06);
     return { minMs: minMs - pad, maxMs: maxMs + pad };
   }
 
@@ -238,10 +178,10 @@ export class HorizonChart {
     const asOfStr = this.asOfCursor || this.data?.as_of || fmtShortDay(Date.now());
     const asOfMs = Number.isFinite(parseDayMs(asOfStr)) ? parseDayMs(asOfStr) : Date.now();
     const { minMs, maxMs } = this._computeDomain(model, asOfMs);
-    const totalDays = Math.max(90, (maxMs - minMs) / DAY_MS);
-    const plotW = Math.max(760, Math.min(1800, Math.round(totalDays * 3.1)));
-    const svgW = LABEL_COL_W + plotW + RIGHT_PAD;
-    const xScale = (ms) => LABEL_COL_W + ((ms - minMs) / (maxMs - minMs)) * plotW;
+    const totalDays = Math.max(60, (maxMs - minMs) / DAY_MS);
+    const plotW = Math.max(760, Math.min(1800, Math.round(totalDays * 6.2)));
+    const svgW = PLOT_X0 + plotW + RIGHT_PAD;
+    const xScale = (ms) => PLOT_X0 + ((ms - minMs) / (maxMs - minMs)) * plotW;
 
     const layouts = [];
     let curY = TOP_AXIS_H;
@@ -256,6 +196,7 @@ export class HorizonChart {
     const svgH = curY + BOTTOM_PAD;
     const laneCenterY = new Map(layouts.map((l) => [l.lane.lane_id, l.y + l.h / 2]));
     const yForLane = (lid) => laneCenterY.get(lid) ?? null;
+    const nowX = xScale(asOfMs);
 
     const svg = svgEl('svg', { class: 'horizon-svg', width: svgW, height: svgH, viewBox: `0 0 ${svgW} ${svgH}` });
     const defs = svgEl('defs');
@@ -268,68 +209,118 @@ export class HorizonChart {
     }
     svg.appendChild(defs);
 
-    // 1. Time grid & axis ticks
+    // 1. Dedicated header band: Lane col | Dependency gutter | Time zones (Past / NOW / Future)
+    svg.appendChild(svgEl('rect', { class: 'hz-gutter-bg', x: LABEL_COL_W, y: TOP_AXIS_H, width: DEP_GUTTER_W, height: svgH - TOP_AXIS_H - BOTTOM_PAD }));
+    svg.appendChild(svgEl('text', { class: 'hz-zone-label hz-gutter-label', x: LABEL_COL_W + DEP_GUTTER_W / 2, y: TOP_AXIS_H - 12, 'text-anchor': 'middle' }, '依赖'));
+    svg.appendChild(svgEl('text', { class: 'hz-zone-label hz-zone-past', x: PLOT_X0 + 8, y: 20 }, '← 过去 · 逻辑提交 / 事件冲击'));
+    svg.appendChild(svgEl('text', { class: 'hz-zone-label hz-zone-future', x: svgW - RIGHT_PAD - 8, y: 20, 'text-anchor': 'end' }, '未来 · 待验证预期窗口 →'));
+    svg.appendChild(svgEl('line', { class: 'hz-gutter-sep', x1: PLOT_X0, y1: TOP_AXIS_H - 22, x2: PLOT_X0, y2: svgH - BOTTOM_PAD }));
+
     const tickCount = Math.min(10, Math.max(5, Math.floor(plotW / 120)));
     for (let i = 0; i <= tickCount; i += 1) {
       const ms = minMs + ((maxMs - minMs) * i) / tickCount;
       const x = xScale(ms);
+      const anchor = i === 0 ? 'start' : (i === tickCount ? 'end' : 'middle');
       svg.appendChild(svgEl('line', { class: 'hz-grid-line', x1: x, y1: TOP_AXIS_H, x2: x, y2: svgH - BOTTOM_PAD }));
-      svg.appendChild(svgEl('text', { class: 'hz-tick-label', x, y: TOP_AXIS_H - 12, 'text-anchor': 'middle' }, fmtShortDay(ms)));
+      svg.appendChild(svgEl('text', { class: 'hz-tick-label', x: i === 0 ? x + 4 : (i === tickCount ? x - 4 : x), y: TOP_AXIS_H - 12, 'text-anchor': anchor }, fmtShortDay(ms)));
     }
-    svg.appendChild(svgEl('line', { class: 'hz-axis-line', x1: LABEL_COL_W, y1: TOP_AXIS_H, x2: svgW - RIGHT_PAD, y2: TOP_AXIS_H }));
+    svg.appendChild(svgEl('line', { class: 'hz-axis-line', x1: 0, y1: TOP_AXIS_H, x2: svgW - RIGHT_PAD, y2: TOP_AXIS_H }));
 
-    // 2. Lane backgrounds & headers
+    // 2. Lane backgrounds, headers & per-lane drift badges
     const commitCoord = new Map();
     const claimBox = new Map();
     const edgeEls = [];
+    const laneHeaderEls = [];
     for (const item of layouts) {
       const { lane, y, h, collapsed } = item;
-      svg.appendChild(svgEl('rect', { class: `hz-lane-bg-${lane.scope}`, x: LABEL_COL_W, y, width: plotW + RIGHT_PAD, height: h }));
+      const driftCnt = model.driftCountByLane.get(lane.lane_id) || 0;
+      svg.appendChild(svgEl('rect', { class: `hz-lane-bg-${lane.scope}`, x: PLOT_X0, y, width: plotW + RIGHT_PAD, height: h }));
       const hdr = svgEl('rect', { class: 'hz-lane-label-bg', x: 0, y, width: LABEL_COL_W, height: h });
+      hdr.dataset.laneId = lane.lane_id;
+      hdr.appendChild(svgEl('title', {}, `${lane.target_id}（悬停预览依赖 / 点击固定高亮）`));
       hdr.addEventListener('click', () => {
+        this.focusedLane = this.focusedLane === lane.lane_id ? null : lane.lane_id;
+        this._syncEdgeHighlights(edgeEls, laneHeaderEls);
+      });
+      hdr.addEventListener('mouseenter', () => {
+        this.hoveredLane = lane.lane_id;
+        this._syncEdgeHighlights(edgeEls, laneHeaderEls);
+      });
+      hdr.addEventListener('mouseleave', () => {
+        this.hoveredLane = null;
+        this._syncEdgeHighlights(edgeEls, laneHeaderEls);
+      });
+      svg.appendChild(hdr);
+      laneHeaderEls.push(hdr);
+      svg.appendChild(svgEl('line', { class: 'hz-lane-sep', x1: 0, y1: y + h, x2: svgW, y2: y + h }));
+      svg.appendChild(svgEl('text', { class: `hz-lane-scope hz-lane-scope-${lane.scope}`, x: 12, y: y + 16 }, lane.scope));
+
+      if (driftCnt > 0) {
+        const bx = LABEL_COL_W - 72;
+        svg.appendChild(svgEl('rect', { class: 'hz-drift-pill', x: bx, y: y + 5, width: 46, height: 14, rx: 7 }));
+        svg.appendChild(svgEl('text', { class: 'hz-drift-pill-text', x: bx + 23, y: y + 15, 'text-anchor': 'middle' }, `漂移 ${driftCnt}`));
+      }
+
+      const shortName = lane.target_id.length > 23 ? `${lane.target_id.slice(0, 21)}..` : lane.target_id;
+      const ttl = svgEl('text', { class: 'hz-lane-title', x: 12, y: y + (collapsed ? 29 : 34) }, shortName);
+      ttl.appendChild(svgEl('title', {}, lane.target_id));
+      svg.appendChild(ttl);
+
+      const tglHit = svgEl('rect', { class: 'hz-lane-toggle-hit', x: LABEL_COL_W - 24, y: y + 2, width: 22, height: 22, rx: 4 });
+      tglHit.appendChild(svgEl('title', {}, collapsed ? '展开泳道' : '折叠泳道'));
+      tglHit.addEventListener('click', (ev) => {
+        ev.stopPropagation();
         if (this.collapsedLanes.has(lane.lane_id)) this.collapsedLanes.delete(lane.lane_id);
         else this.collapsedLanes.add(lane.lane_id);
         this._render();
       });
-      hdr.addEventListener('mouseenter', () => { this.hoveredLane = lane.lane_id; this._syncEdgeHighlights(edgeEls); });
-      hdr.addEventListener('mouseleave', () => { this.hoveredLane = null; this._syncEdgeHighlights(edgeEls); });
-      svg.appendChild(hdr);
-      svg.appendChild(svgEl('line', { class: 'hz-lane-sep', x1: 0, y1: y + h, x2: svgW, y2: y + h }));
-      svg.appendChild(svgEl('text', { class: `hz-lane-scope hz-lane-scope-${lane.scope}`, x: 12, y: y + 16 }, lane.scope));
-      const shortName = lane.target_id.length > 22 ? `${lane.target_id.slice(0, 20)}..` : lane.target_id;
-      const ttl = svgEl('text', { class: 'hz-lane-title', x: 12, y: y + (collapsed ? 29 : 34) }, shortName);
-      ttl.appendChild(svgEl('title', {}, lane.target_id));
-      svg.appendChild(ttl);
-      svg.appendChild(svgEl('text', { class: 'hz-lane-toggle', x: LABEL_COL_W - 18, y: y + 16 }, collapsed ? '▸' : '▾'));
+      svg.appendChild(tglHit);
+      svg.appendChild(svgEl('text', { class: 'hz-lane-toggle', x: LABEL_COL_W - 13, y: y + 17, 'text-anchor': 'middle' }, collapsed ? '▸' : '▾'));
     }
 
-    // 3. Dependency arcs (under nodes/bars)
+    // 3. Dependency arcs strictly inside the dedicated left gutter (never overlap the time axis!)
     const depGroup = svgEl('g', { class: 'hz-layer-deps' });
     for (const e of model.edges) {
       const y1 = yForLane(e.from_lane);
       const y2 = yForLane(e.to_lane);
       if (y1 === null || y2 === null) continue;
-      const xStart = LABEL_COL_W + 4;
-      const span = Math.min(72, Math.max(22, Math.abs(y2 - y1) * 0.35));
-      const dPath = `M ${xStart} ${y1} C ${xStart + span} ${y1}, ${xStart + span} ${y2}, ${xStart} ${y2}`;
+      const xAnchor = LABEL_COL_W + 2;
+      const dist = Math.abs(y2 - y1);
+      const span = Math.min(DEP_GUTTER_W - 6, Math.max(16, 12 + dist * 0.08));
+      const dPath = `M ${xAnchor} ${y1} C ${xAnchor + span} ${y1}, ${xAnchor + span} ${y2}, ${xAnchor} ${y2}`;
       const arc = svgEl('path', { class: `hz-dep-arc${e.is_drifted ? ' drifted' : ''}`, d: dPath });
       arc.dataset.fromLane = e.from_lane;
       arc.dataset.toLane = e.to_lane;
-      arc.appendChild(svgEl('title', {}, `${e.from_lane} -> ${e.to_lane}${e.is_drifted ? ' (DRIFTED)' : ''}`));
+      arc.appendChild(svgEl('title', {}, `${e.from_lane} → ${e.to_lane}${e.is_drifted ? '（上游已漂移）' : ''}`));
       depGroup.appendChild(arc);
       edgeEls.push(arc);
     }
     svg.appendChild(depGroup);
 
-    // 4. Vertical NOW (as_of) reference line
-    const nowX = xScale(asOfMs);
+    // 4. Vertical NOW (as_of) line & subtle right-half shading
+    const futureW = Math.max(0, svgW - RIGHT_PAD - nowX);
+    if (futureW > 0) {
+      svg.appendChild(svgEl('rect', { class: 'hz-future-tint', x: nowX, y: TOP_AXIS_H, width: futureW, height: svgH - TOP_AXIS_H - BOTTOM_PAD }));
+    }
     const isVirt = this.data?.clock_mode && this.data.clock_mode !== 'live';
     const nowCls = isVirt ? 'virtual' : '';
-    svg.appendChild(svgEl('line', { class: `hz-now-line ${nowCls}`, x1: nowX, y1: TOP_AXIS_H - 4, x2: nowX, y2: svgH - BOTTOM_PAD }));
+    svg.appendChild(svgEl('line', { class: `hz-now-line ${nowCls}`, x1: nowX, y1: TOP_AXIS_H - 22, x2: nowX, y2: svgH - BOTTOM_PAD }));
     const pillLabel = `NOW · ${asOfStr}${isVirt ? ' · VIRTUAL' : ''}`;
-    const pillW = Math.max(122, pillLabel.length * 6.8 + 18);
-    svg.appendChild(svgEl('rect', { class: `hz-now-pill ${nowCls}`, x: nowX - pillW / 2, y: 6, width: pillW, height: 19, rx: 9 }));
-    svg.appendChild(svgEl('text', { class: 'hz-now-text', x: nowX, y: 19, 'text-anchor': 'middle' }, pillLabel));
+    const pillW = Math.max(126, pillLabel.length * 6.8 + 18);
+    svg.appendChild(svgEl('rect', { class: `hz-now-pill ${nowCls}`, x: nowX - pillW / 2, y: 24, width: pillW, height: 19, rx: 9 }));
+    svg.appendChild(svgEl('text', { class: 'hz-now-text', x: nowX, y: 37, 'text-anchor': 'middle' }, pillLabel));
+
+    // Empty-future helper card so users never wonder why the right half is blank.
+    if (model.totalBars === 0 && futureW >= 220) {
+      const boxW = Math.min(310, futureW - 40);
+      const boxX = nowX + (futureW - boxW) / 2;
+      const boxY = TOP_AXIS_H + 30;
+      const ph = svgEl('g', { class: 'hz-future-empty' });
+      ph.appendChild(svgEl('rect', { class: 'hz-future-empty-box', x: boxX, y: boxY, width: boxW, height: 74, rx: 10 }));
+      ph.appendChild(svgEl('text', { class: 'hz-future-empty-title', x: boxX + boxW / 2, y: boxY + 30, 'text-anchor': 'middle' }, '暂无未来预期（0 条）'));
+      ph.appendChild(svgEl('text', { class: 'hz-future-empty-sub', x: boxX + boxW / 2, y: boxY + 52, 'text-anchor': 'middle' }, '录入可验证的假设后，将在此绘制时间窗甘特条'));
+      svg.appendChild(ph);
+    }
 
     // 5. Past commits & event impacts
     const pastGroup = svgEl('g', { class: 'hz-layer-past' });
@@ -349,7 +340,7 @@ export class HorizonChart {
         const sel = this.selected?.kind === 'commit' && this.selected.id === c.commit_id;
         const dot = svgEl('circle', {
           class: `hz-commit-node${sel ? ' selected' : ''}`,
-          cx, cy, r: sel ? 7.5 : 5.5, fill: ACTION_COLOR_VAR[c.action_type] || 'var(--blue)',
+          cx, cy, r: sel ? 7.2 : 5, fill: ACTION_COLOR_VAR[c.action_type] || 'var(--blue)',
         });
         const priceTxt = c.context_anchor?.price !== null && c.context_anchor?.price !== undefined ? ` | $${Number(c.context_anchor.price).toFixed(2)}` : '';
         dot.appendChild(svgEl('title', {}, `${c.effective_date} [${c.action_type}] ${c.display_title}${priceTxt}`));
@@ -467,15 +458,21 @@ export class HorizonChart {
     }
     svg.appendChild(overlayGroup);
 
-    this._syncEdgeHighlights(edgeEls);
+    this._syncEdgeHighlights(edgeEls, laneHeaderEls);
     this.container.appendChild(svg);
   }
 
-  _syncEdgeHighlights(edgeEls) {
-    const focusLane = this.hoveredLane || this.selected?.laneId || null;
+  _syncEdgeHighlights(edgeEls, laneHeaderEls = []) {
+    const focusLane = this.hoveredLane || this.focusedLane || this.selected?.laneId || null;
+    for (const hdr of laneHeaderEls) {
+      hdr.classList.toggle('focused', Boolean(focusLane && hdr.dataset.laneId === focusLane));
+    }
     for (const el of edgeEls) {
       const hit = Boolean(focusLane && (el.dataset.fromLane === focusLane || el.dataset.toLane === focusLane));
+      const hidden = !this.filters.showAllDeps && !hit;
+      el.classList.toggle('hidden-edge', hidden);
       el.classList.toggle('highlighted', hit);
+      el.classList.toggle('dimmed', Boolean(this.filters.showAllDeps && focusLane && !hit));
     }
   }
 }

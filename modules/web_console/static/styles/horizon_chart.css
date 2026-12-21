@@ -27,6 +27,18 @@
 .hz-dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
 .hz-diamond { width: 8px; height: 8px; transform: rotate(45deg); display: inline-block; }
 .hz-bar-swatch { width: 16px; height: 6px; border-radius: 3px; display: inline-block; }
+.hz-line-swatch { width: 18px; height: 0; border-top: 2px dashed var(--health-drifted); display: inline-block; }
+
+.horizon-hint-bar {
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px;
+  background: var(--panel-3); border: 1px solid var(--row-border); border-radius: 8px;
+  padding: 7px 12px; margin-bottom: 10px; font-size: 11px; color: var(--muted);
+}
+.horizon-hint-bar strong { color: var(--slate-text); }
+.horizon-hint-bar code {
+  background: var(--panel-2); border: 1px solid var(--border); border-radius: 4px;
+  padding: 0 4px; color: var(--text-strong); font-family: var(--font-mono); font-size: 10px;
+}
 
 .horizon-workspace {
   display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start;
@@ -41,7 +53,18 @@
 .horizon-svg { display: block; min-width: 920px; font-family: var(--font-sans); }
 
 /* Swimlanes */
-.hz-lane-label-bg { fill: var(--panel-3); stroke: var(--row-border); stroke-width: 1; cursor: pointer; }
+.hz-gutter-bg { fill: rgba(15, 23, 42, 0.72); }
+.hz-gutter-sep { stroke: var(--border-strong); stroke-width: 1; }
+.hz-gutter-label { fill: var(--dim); }
+.hz-zone-label { font-size: 10px; font-weight: 600; letter-spacing: 0.03em; fill: var(--muted); pointer-events: none; }
+.hz-zone-past { fill: var(--slate-text); opacity: 0.78; }
+.hz-zone-future { fill: var(--blue-light); opacity: 0.78; }
+.hz-future-tint { fill: rgba(59, 130, 246, 0.03); pointer-events: none; }
+.hz-future-empty-box { fill: rgba(15, 23, 42, 0.55); stroke: var(--border-strong); stroke-width: 1; stroke-dasharray: 4 4; }
+.hz-future-empty-title { font-size: 12px; font-weight: 700; fill: var(--slate-text); }
+.hz-future-empty-sub { font-size: 10px; fill: var(--muted); }
+.hz-lane-label-bg { fill: var(--panel-3); stroke: var(--row-border); stroke-width: 1; cursor: pointer; transition: fill 0.12s; }
+.hz-lane-label-bg:hover, .hz-lane-label-bg.focused { fill: var(--hover-panel); }
 .hz-lane-bg-macro { fill: var(--scope-macro-bg); }
 .hz-lane-bg-theme { fill: var(--scope-theme-bg); }
 .hz-lane-bg-ticker { fill: var(--scope-ticker-bg); }
@@ -51,6 +74,10 @@
 .hz-lane-scope-macro { fill: var(--scope-macro); }
 .hz-lane-scope-theme { fill: var(--scope-theme); }
 .hz-lane-scope-ticker { fill: var(--scope-ticker); }
+.hz-drift-pill { fill: var(--amber-soft); stroke: var(--amber-border); stroke-width: 1; pointer-events: none; }
+.hz-drift-pill-text { font-size: 9px; font-weight: 700; fill: var(--amber-bright); pointer-events: none; }
+.hz-lane-toggle-hit { fill: transparent; cursor: pointer; }
+.hz-lane-toggle-hit:hover { fill: rgba(148, 163, 184, 0.16); }
 .hz-lane-toggle { font-size: 10px; fill: var(--muted); pointer-events: none; }
 
 /* Axes & NOW line */
@@ -91,9 +118,15 @@
 .hz-cap-solid { stroke: var(--text-strong); stroke-width: 2.4; }
 
 /* Cross-lane dependency arcs */
-.hz-dep-arc { stroke: var(--blue-light); stroke-width: 1.2; fill: none; opacity: 0.22; pointer-events: none; }
-.hz-dep-arc.drifted { stroke: var(--health-drifted); stroke-dasharray: 5 3; opacity: 0.5; }
+.hz-dep-arc { stroke: var(--blue-light); stroke-width: 1.2; fill: none; opacity: 0.25; pointer-events: none; transition: opacity 0.12s; }
+.hz-dep-arc.drifted { stroke: var(--health-drifted); stroke-dasharray: 5 3; opacity: 0.42; }
+.hz-dep-arc.hidden-edge { opacity: 0; }
+.hz-dep-arc.dimmed { opacity: 0.06; }
 .hz-dep-arc.highlighted { opacity: 0.95; stroke-width: 2.2; }
+
+.hz-drift-item { border-color: var(--amber-border); }
+.hz-drift-row { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.hz-inline-btn { padding: 2px 7px; font-size: 10px; white-space: nowrap; }
 
 /* Right-side read-only detail drawer */
 .horizon-drawer {
