@@ -1,6 +1,6 @@
 # RFC-003：2.0 模块化前端重构与“双态时空逻辑图”可视化 MVP
 
-- **状态**：`In Progress`（Owner 已于 2026-12-21 明确批准冻结并启动施工；承接 [RFC-001](RFC-001-logic-version-control.md) 与 [RFC-002](RFC-002-virtual-clock-and-uncertainty.md)）
+- **状态**：`Completed`（2026-12-21 已完工验收、合并 `main` 并打 Tag `v2.3.0`；`ADR-029` 归档，清债 `TD-004`，零锁区零依赖）
 - **目标版本（Target Release）**：`v2.3.0`
 - **提出日期**：2026-12-19
 - **所属里程碑**：`M2.3 — 模块化数据可视化 MVP（消债 TD-004）`
@@ -19,15 +19,15 @@
 2. **逻辑的“未来指向性”纯看文字/JSON 极难建立全局直觉**：面对 20+ 家公司、多个 Theme 与宏观主线，单靠读 Markdown 很难一眼看清“未来 3–12 个月哪些关键逻辑即将到期检验、哪条上游 Theme 变了导致下游标脏、哪些假设正被新消息反复冲击”。
 
 ### 1.2 本次目标（MVP Goals）
-- [ ] **模块化前端拆解（消债 `TD-004`）**：新建独立 L2 模块 `modules/web_console/`，将 API 适配层、静态资源托管与原生 ES Modules 前端彻底从 `modules/mcp_server/web_ui.py` 拆出；既有控制台功能（标的列表、Tracking Policy 编辑、巡检派单、简报查看、费用账本）100% 零回归迁移。
-- [ ] **定制数据可视化图表 MVP（「双态时空逻辑图 / Bitemporal Logic Horizon Chart」）**：
+- [x] **模块化前端拆解（消债 `TD-004`）**：新建独立 L2 模块 `modules/web_console/`，将 API 适配层、静态资源托管与原生 ES Modules 前端彻底从 `modules/mcp_server/web_ui.py` 拆出；既有控制台功能（标的列表、Tracking Policy 编辑、巡检派单、简报查看、费用账本）100% 零回归迁移。
+- [x] **定制数据可视化图表 MVP（「双态时空逻辑图 / Bitemporal Logic Horizon Chart」）**：
   - 独立、纯数据驱动的原生 SVG 图表组件（零外网 CDN、零 Node.js 构建链、零新常驻进程，完全适配低内存云主机与离线环境）；
   - 按 `Macro → Theme → Ticker` 三层泳道排布；
   - 醒目的垂直 **「NOW (`as_of`)」基准线** 分隔“左侧已发生过去”与“右侧指向未来的不确定性”；
   - 左侧渲染版本提交圆点（`RFC-001`）与新消息冲击菱形（`RFC-002`）；
   - 右侧渲染类甘特图的**未来不确定性条带**（短标签 `short_label`、末端形态按 `horizon_precision` 区分硬截止/区间/开放式渐隐长尾、透明度/色阶映射把握度、中途 `milestones_json` 财报旗标、告警高亮 `due_for_review / horizon_expired / upstream_drifted`）；
   - 悬浮/选中节点时高亮跨泳道上游依赖弧线，并在右侧抽屉只读展示 Commit Diff、当时冻结的股价/估值锚点或完整未来预期细节。
-- [ ] **为 5.0+ 预留轻量钩子（只留接口与插槽，不写业务）**：`as_of` 只读日期切换参数、图表叠加图层插槽 `overlay_series`、前端视图注册表 `view_registry`。
+- [x] **为 5.0+ 预留轻量钩子（只留接口与插槽，不写业务）**：`as_of` 只读日期切换参数、图表叠加图层插槽 `overlay_series`、前端视图注册表 `view_registry`。
 
 ### 1.3 明确非目标（Non-Goals，严防范围蔓延）
 - **不做 5.0+ 回测系统**：不做收益曲线、胜率/Brier Score 报表、自动步进播放动画器或历史策略仿真器（仅保留 `as_of` 参数与 `overlay_series` 空槽位）。

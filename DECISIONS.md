@@ -28,6 +28,7 @@
 | `ADR-026` | 2026-12-21 | Accepted | 新增契约并落地 Git-like 逻辑版本管理系统 `modules/logic_vcs/`（6 表不可变 DAG + PoT 上下文 + 5 个 MCP 工具；`contracts/` 已重锁） | [ADR-026](docs/adr/ADR-026-logic-version-control.md) |
 | `ADR-027` | 2026-12-21 | Accepted | 零行为改动拆包 `mcp_server/owner_notes/`（6 文件）与 `mcp_server/tools/`（9 文件 + `ToolGroup` 注册表），清债 `TD-001`/`TD-003` 并加固 L1 相对子模块导入门禁 | [ADR-027](docs/adr/ADR-027-mcp-tools-and-owner-notes-modularization.md) |
 | `ADR-028` | 2026-12-21 | Accepted | 新增 L0 `modules/virtual_clock/` 仿真底座与 L2 `logic_claims`/`claim_event_impacts` 不确定性生命周期、3 个 MCP `clock_tools` 与 `build_bitemporal_horizon_view`（`contracts/` 已重锁） | [ADR-028](docs/adr/ADR-028-virtual-clock-and-uncertainty.md) |
+| `ADR-029` | 2026-12-21 | Accepted | 拆包 `web_ui.py` 为独立 L2 `modules/web_console/`（消债 `TD-004`，`>800L` 基线 `7→6`），落地零依赖原生 SVG「双态时空逻辑图」MVP 与只读 Horizon API（零锁区零依赖） | [ADR-029](docs/adr/ADR-029-modular-web-console-and-horizon-viz.md) |
 
 ---
 
