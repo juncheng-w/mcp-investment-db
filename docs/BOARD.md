@@ -7,12 +7,13 @@
 
 ## 1. Current Focus（当前聚焦）
 
-- **Active Milestone**：`M2.1 RFC-001（已完成 v2.1.0） → 待 Owner 冻结 RFC-002 开工`
-- **RFC 状态总览**：
-  - [RFC-001-logic-version-control.md](rfcs/RFC-001-logic-version-control.md)（`Completed` — 已落地 Git-like 不可变逻辑版本库 `modules/logic_vcs/`、PoT 客观锚点、5 个 MCP 工具、红队修复与线上创世导入，归档 `ADR-026`，Tag `v2.1.0`）
-  - [RFC-002-virtual-clock-and-uncertainty.md](rfcs/RFC-002-virtual-clock-and-uncertainty.md)（`Draft` — 虚拟时钟过去/未来仿真与逻辑未来不确定性生命周期）
-  - [RFC-003-modular-frontend-and-horizon-viz.md](rfcs/RFC-003-modular-frontend-and-horizon-viz.md)（`Draft` — 模块化前端重构与「双态时空逻辑图」只读可视化 MVP，回测仅留 5.0+ 钩子）
-  - [RFC-004-llm-routing-free-tier-and-decisions.md](rfcs/RFC-004-llm-routing-free-tier-and-decisions.md)（`Completed` — 已落地 Gemini Free Tier 双 Key 隐私隔离、Helium 升级、429 降级链与 Decisions API 概率门控，归档 `ADR-025`）
+- **Active Milestone**：`M2.1 RFC-001（已完成 v2.1.0） → 待 Owner 冻结 RFC-005（目标 v2.1.1 咽喉拆包）后再推进 RFC-002（目标 v2.2.0）`
+- **RFC 状态总览（不可变 ID + 目标版本解耦）**：
+  - [RFC-004-llm-routing-free-tier-and-decisions.md](rfcs/RFC-004-llm-routing-free-tier-and-decisions.md)（`Completed` / `ADR-025` — Gemini Free Tier 双 Key 隐私隔离、Helium 升级、429 降级链与 Decisions API 概率门控）
+  - [RFC-001-logic-version-control.md](rfcs/RFC-001-logic-version-control.md)（`Completed` / **`v2.1.0`** / `ADR-026` — Git-like 不可变逻辑版本库 `modules/logic_vcs/`、PoT 客观锚点、5 个 MCP 工具与线上创世导入）
+  - [RFC-005-mcp-tools-and-owner-notes-modularization.md](rfcs/RFC-005-mcp-tools-and-owner-notes-modularization.md)（`Draft` / **目标 `v2.1.1`** — `tools.py` 与 `owner_notes.py` 纯结构拆包，消债 `TD-001` & `TD-003`，零锁区零行为改动）
+  - [RFC-002-virtual-clock-and-uncertainty.md](rfcs/RFC-002-virtual-clock-and-uncertainty.md)（`Draft` / **目标 `v2.2.0`** — 虚拟时钟过去/未来仿真与逻辑未来不确定性生命周期）
+  - [RFC-003-modular-frontend-and-horizon-viz.md](rfcs/RFC-003-modular-frontend-and-horizon-viz.md)（`Draft` / **目标 `v2.3.0`** — 模块化前端重构与「双态时空逻辑图」只读可视化 MVP，回测仅留 5.0+ 钩子）
 - **Active Branch**：`main`（合并 `feat/rfc-001-logic-vcs` 后打 Tag `v2.1.0`）
 - **Last Verified Baseline**：`v2.1.0`（前序生产基线 `v1.0.2` / `b90d311`）
 
@@ -30,8 +31,10 @@
 | `RFC-004-Design` | 完成轻量 LLM 路由降本宽设计（Free Tier 双 Key 隐私隔离 + Helium + Decisions 概率门控） | `DONE` | `docs/rfcs/RFC-004-llm-routing-free-tier-and-decisions.md` | 只设计不写代码；代码级硬阻断 L2 `briefing` 流入免费层；严守 800 行防膨胀线 | `8022bb9` |
 | `RFC-004-S1..S4` | 落地 `google_free` 隔离与降级链、Helium/Free 记账、Decisions 门控，实盘清空 132 条积压事件并重锁 `core_store` | `DONE` | `core_store/config.py`, `qualitative_curator/`, `briefing_engine/briefing.py`, `delta_monitor/`, `docs/`, `.env.example` | 严禁 L2 走 `google_free`；严禁 `llm_client.py` 超 800 行；144/144 单测 + 独立红队审查 + 132/132 积压实盘清空（总花费 ¥0.011） | `8022bb9` |
 | `RFC-001-S1..S5` | 落地 `modules/logic_vcs/` 6 表不可变版本库、PoT 上下文、创世导入、原子桥接、5 个 MCP 工具、红队修复与门禁升级 | `DONE` | `contracts/logic_vcs_*`, `modules/logic_vcs/`, `modules/mcp_server/{owner_notes,vcs_tools,tools,server}.py`, `scripts/verify.py`, `docs/` | 严禁裸调墙钟；财报 PoT 严禁按 `period_end_date` 过滤；单文件 `<450L`；`owner_notes`/`tools`/`server` 净增 `+4/+11/+7`；独立红队审查全部 H/M 修复并复测全绿 | `7a17b98`..`b9e85aa` |
-| `RFC-002-S1..S5` | 交由后续施工 Agent 按 Slice 1→5 落地 `modules/virtual_clock/` 与 `logic_claims`（待 Owner 冻结） | `TODO` | 见 `RFC-002` 各 Slice 清单 | `VIRTUAL` 模式必须封死实时公网与生产 `data/` 写入；落齐 `short_label`/`horizon_precision`/`milestones_json`/`build_bitemporal_horizon_view`（纯 JSON 零 HTML） | — |
-| `RFC-003-S1..S4` | 交由后续施工 Agent 按 Slice 1→4 落地 `modules/web_console/` 与原生 SVG 时空图 MVP（待前两项完成） | `TODO` | 见 `RFC-003` 各 Slice 清单 | 严禁把 JS/CSS 塞回 `web_ui.py`；严禁直连 SQL/正则刮 MD；严禁提前造 5.0+ 回测功能；收尾清债 `TD-004` | — |
+| `RFC-005-Design` | 完成 `mcp_server` 咽喉拆包宽设计（`tools.py` + `owner_notes.py`，目标 `v2.1.1`） | `DONE` | `docs/rfcs/RFC-005-mcp-tools-and-owner-notes-modularization.md`, `docs/rfcs/{TEMPLATE,README}.md`, `ROADMAP.md`, `docs/BOARD.md` | 只设计不写代码；锁死 `mock.patch` 兼容与单文件 `<500L` 红线 | *(本提交)* |
+| `RFC-005-S1..S3` | 交由施工 Agent 按 Slice 1→3 拆包 `owner_notes/` 与 `tools/`，清债 `TD-001`/`TD-003`（目标 `v2.1.1`） | `TODO` | `modules/mcp_server/{owner_notes,tools}*`, `docs/` | 零锁区、零行为变动；既有单测一行不改直过；`>800L` 基线从 9 降至 7 | — |
+| `RFC-002-S1..S5` | 交由后续施工 Agent 按 Slice 1→5 落地 `modules/virtual_clock/` 与 `logic_claims`（目标 `v2.2.0`） | `TODO` | 见 `RFC-002` 各 Slice 清单 | `VIRTUAL` 模式必须封死实时公网与生产 `data/` 写入；落齐 `short_label`/`horizon_precision`/`milestones_json`/`build_bitemporal_horizon_view`（纯 JSON 零 HTML） | — |
+| `RFC-003-S1..S4` | 交由后续施工 Agent 按 Slice 1→4 落地 `modules/web_console/` 与原生 SVG 时空图 MVP（目标 `v2.3.0`） | `TODO` | 见 `RFC-003` 各 Slice 清单 | 严禁把 JS/CSS 塞回 `web_ui.py`；严禁直连 SQL/正则刮 MD；严禁提前造 5.0+ 回测功能；收尾清债 `TD-004` | — |
 
 > 状态枚举：`TODO` / `IN_PROGRESS` / `IN_REVIEW` / `DONE` / `BLOCKED`
 
@@ -43,8 +46,8 @@
   - 已完成并验收归档 [RFC-001](rfcs/RFC-001-logic-version-control.md)（[ADR-026](adr/ADR-026-logic-version-control.md)，Tag `v2.1.0`）：新增 `contracts/logic_vcs_tables.sql`（6 表 + 8 个 Append-Only 触发器）与 `contracts/logic_vcs_vocab.json`（SSOT 词表）；落地 L2 `modules/logic_vcs/`（15 个模块化源码文件均 `<450` 行，支持 `ClockProtocol` 注入、严格 `filing_date <= effective_date` PoT 快照、无未来函数时间轴投影、全链防篡改 `verify_chain`、幂等 `import-genesis`、手工 `sync` 与 JSONL/CSV 导出）；原子桥接 `owner_notes.py`（净增仅 `+4` 行）并在独立 `vcs_tools.py` 暴露 5 个中性英文 MCP 工具（`tools.py` `+11`、`server.py` `+7`）；经独立只读红队审查并修复全部 H1–H4 / M1–M8 / L1–L5 问题；升级 `scripts/verify.py` 封禁 L0/L1 导入 `logic_vcs` 并对账 7 组词表 CHECK 约束；刷新 `SPEC.md` 清理 `TD-006`；`contracts/` 已重锁。
   - 已完成并验收归档 [RFC-004](rfcs/RFC-004-llm-routing-free-tier-and-decisions.md)（[ADR-025](adr/ADR-025-llm-routing-free-tier-and-decisions.md)）。
 - **下一步入口（给接手施工的 Agent）**：
-  1. 向 Owner 请示冻结 [RFC-002](rfcs/RFC-002-virtual-clock-and-uncertainty.md)（`Draft → Approved`）并解锁 `contracts/`；
-  2. `RFC-002` 可直接复用 `modules/logic_vcs/clock.py` `ClockProtocol`、`logic_commits(commit_id)` 与 `build_timeline_projection`，无缝接入 `modules/virtual_clock/` 与 `logic_claims`。
+  1. 优先向 Owner 请示冻结 [RFC-005](rfcs/RFC-005-mcp-tools-and-owner-notes-modularization.md)（`Draft → Approved`，目标 `v2.1.1`，**无需解锁任何锁区**），开分支 `refactor/rfc-005-mcp-modularization` 按 Slice 1→3 拆包 `owner_notes.py` 与 `tools.py`，清掉 `TD-001`/`TD-003`；
+  2. `v2.1.1` 合并收尾后，再请示冻结 [RFC-002](rfcs/RFC-002-virtual-clock-and-uncertainty.md)（目标 `v2.2.0`）并解锁 `contracts/`，直接挂接 `modules/mcp_server/tools/registry.py`（`ToolGroup` 接缝）与 `modules/mcp_server/owner_notes/proposals.py`。
 - **当前明确提醒**：
   - `STANDARDS.md` 按其宪法条款仅可由 Owner 修改，本次未动。
   - `SPEC.md` 历史 4 原型与 FMP 滞后表述已在 `RFC-001` 收尾时同步更新（`TD-006` 已消化）。

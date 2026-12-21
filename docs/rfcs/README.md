@@ -8,5 +8,6 @@
 3. **按切片施工（In Progress）**：每个 Slice 在独立分支开发，经独立 Reviewer 审查并通过 `python3 scripts/verify.py` 门禁后逐个合入。
 4. **完结归档（Completed）**：最后一个《收口、删旧与清债》切片完成后，将关键不可逆决策浓缩归档为 `docs/adr/ADR-0XX-<slug>.md` 并在根目录 [DECISIONS.md](../../DECISIONS.md) 登记。
 
-## 命名规范
-- `RFC-001-<short-english-slug>.md`（三位数字递增，例如 `RFC-001-logic-layer-and-time-model.md`）。
+## 命名与版本解耦规范
+- **文件名采用不可变流水号**：`RFC-00X-<short-english-slug>.md`（三位数字递增，如 `RFC-005-mcp-tools-and-owner-notes-modularization.md`），作为永久身份证号，永不因插队或重排改名。
+- **发布版本号写在元数据与看板中**：每份 RFC 顶部显式标注 `目标版本（Target Release）`（如 `v2.1.1`、`v2.2.0`），合入 `main` 验收完成后打对应 Git Tag 落定。

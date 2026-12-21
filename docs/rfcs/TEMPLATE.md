@@ -1,6 +1,7 @@
 # RFC-00X：<特性名称>
 
 - **状态**：`Draft`（可选：`Draft` / `Approved` / `In Progress` / `Completed` / `Superseded`）
+- **目标版本（Target Release）**：`v2.x.y`（发布版本号与不可变 `RFC-00X` 编号解耦，允许临时插队重排，交付合入 `main` 时打 Tag 落定）
 - **提出日期**：YYYY-MM-DD
 - **所属里程碑**：<对应 ROADMAP.md 中的 Epic / Milestone>
 - **是否涉及 `locked` 锁区或 `contracts/`**：`否` / `是（列出具体路径，需 Owner 明确批准解锁）`

@@ -1,6 +1,7 @@
 # RFC-003：2.0 模块化前端重构与“双态时空逻辑图”可视化 MVP
 
 - **状态**：`Draft`（待 Owner 审阅冻结；承接 [RFC-001](RFC-001-logic-version-control.md) 与 [RFC-002](RFC-002-virtual-clock-and-uncertainty.md)）
+- **目标版本（Target Release）**：`v2.3.0`
 - **提出日期**：2026-12-19
 - **所属里程碑**：`M2.3 — 模块化数据可视化 MVP（消债 TD-004）`
 - **是否涉及 `locked` 锁区或 `contracts/`**：**否（零锁区改动）**。完全消费 `RFC-001` 与 `RFC-002` 已定义的纯 JSON 读模型接口，不触碰任何 L0 底座与 `contracts/`。

@@ -1,6 +1,7 @@
 # RFC-002：虚拟时钟（过去回拨 / 未来前拨）与逻辑未来不确定性生命周期
 
 - **状态**：`Draft`（待 Owner 审阅冻结；与 [RFC-001](RFC-001-logic-version-control.md) 深度联动）
+- **目标版本（Target Release）**：`v2.2.0`（排在 `RFC-005` `v2.1.1` 模块拆包之后）
 - **提出日期**：2026-12-19
 - **所属里程碑**：`M2.2 — V2.0 双时间轴仿真底座与实时逻辑不确定性演化`
 - **是否涉及 `locked` 锁区或 `contracts/`**：**是，仅新增契约文件**（`contracts/virtual_clock.schema.json`、`contracts/logic_claims_tables.sql`、`contracts/README.md`）。**零改动**既有 L0 财务采集与算账底座（`core_store`、`sec_ingestor`、`market_ingestor`、`metrics_engine`、`metrics_tables.sql`）。

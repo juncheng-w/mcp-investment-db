@@ -1,34 +1,35 @@
 # V2.0 演进路线图（ROADMAP.md）
 
 > **文档定位**：一页纸管理 2.0 阶段的大方向、里程碑优先级与聚焦纪律。  
-> **当前生产基线**：`v1.0.2`（V1.0 MVP 8 大模块 + 轻量 Web 控制台 + 20 家实盘标的稳定运行）。  
+> **当前生产基线**：`v2.1.0`（V1.0 8 大模块 + `RFC-004` LLM 降本路由 + `RFC-001` Git-like 逻辑版本库稳定运行）。  
 > **推进纪律**：同一时间只允许推进 **1 个 `Now`（Active RFC）**；每个 Epic 必须先冻结 RFC 终局设计与扩展接缝，再按垂直切片施工，且最后一个切片固定为 **《收口、删旧与清债》**。
 
 ---
 
 ## 1. Now（当前唯一聚焦）
 
-- **M2.0 治理骨架（已完成）→ M2.1（`RFC-001` 已完工 `v2.1.0`）→ 下一步聚焦 `M2.2`（`RFC-002` 待 Owner 冻结开工）**
+- **M2.1（`RFC-001` 已完工 `v2.1.0`）→ 下一步聚焦 `M2.1.1`（`RFC-005` `v2.1.1` 咽喉拆包清债，待 Owner 冻结开工）**
   - 已完成治理闭环：`ROADMAP.md`、`docs/BOARD.md`、`docs/rfcs/TEMPLATE.md`、`ARCHITECTURE.md` Impact Map、`scripts/verify.py`、Git 自动 Hook。
   - 已交付落地：
     - **[RFC-004](docs/rfcs/RFC-004-llm-routing-free-tier-and-decisions.md)**（`Completed` / `ADR-025`）：Gemini Free Tier 双 Key 隐私隔离、有序降级链、Helium 升级与 Decisions API 概率门控。
     - **[RFC-001](docs/rfcs/RFC-001-logic-version-control.md)**（`Completed` / `v2.1.0` / `ADR-026`）：Git-like 逻辑版本管理系统（6 表不可变提交链 + Point-in-Time 客观锚点 + 上游因果引用 + 5 个 MCP 工具 + 回测宽表导出，内嵌 `ClockProtocol`、`filing_date` 与前端时间轴投影接缝）。
-  - 待冻结后续基础 RFC：
-    1. **[RFC-002](docs/rfcs/RFC-002-virtual-clock-and-uncertainty.md)**（`Draft`）：虚拟时钟（过去回拨 / 未来前拨 + 物理沙箱隔离 + 公网硬闸门）与逻辑未来不确定性生命周期（`logic_claims` + 实时新消息冲击 + 统一时空图表 JSON 读模型）；
-    2. **[RFC-003](docs/rfcs/RFC-003-modular-frontend-and-horizon-viz.md)**（`Draft`）：模块化前端拆解（消债 `TD-004`）与「双态时空逻辑图」只读数据可视化 MVP（仅留 5.0+ 回测钩子，不做重型回测引擎）。
+  - 待按目标版本顺序冻结推进的 RFC：
+    1. **[RFC-005](docs/rfcs/RFC-005-mcp-tools-and-owner-notes-modularization.md)**（`Draft` / **目标 `v2.1.1`**）：`mcp_server` 高频咽喉纯结构拆包（拆解 `tools.py` 2110 行与 `owner_notes.py` 1326 行，消债 `TD-001` & `TD-003`，建立 `ToolGroup` 插件接缝）；
+    2. **[RFC-002](docs/rfcs/RFC-002-virtual-clock-and-uncertainty.md)**（`Draft` / **目标 `v2.2.0`**）：虚拟时钟（过去回拨 / 未来前拨 + 物理沙箱隔离 + 公网硬闸门）与逻辑未来不确定性生命周期（`logic_claims` + 实时新消息冲击 + 统一时空图表 JSON 读模型）；
+    3. **[RFC-003](docs/rfcs/RFC-003-modular-frontend-and-horizon-viz.md)**（`Draft` / **目标 `v2.3.0`**）：模块化前端拆解（消债 `TD-004`）与「双态时空逻辑图」只读数据可视化 MVP（仅留 5.0+ 回测钩子，不做重型回测引擎）。
 
 ---
 
-## 2. Next（2.0 后续主线，待前 3 份 RFC 落地后立项）
+## 2. Next（2.0 后续主线，待上述 RFC 落地后立项）
 
 > 来源于 `ADR-024` 与 Owner 2.0 演进规划；开工前必须经过“只设计不写代码”的 RFC 阶段对齐终局数据模型与扩展缝。
 
-1. **Epic A — 逻辑分析层与逻辑门建模（候选 `RFC-004`）**
+1. **Epic A — 逻辑分析层与逻辑门建模（候选 `RFC-006`，目标 `v2.4.0`）**
    - 解决痛点：扭转 1.0“重财务审计、轻商业逻辑”的失衡，让跨行业技术范式、商业模式逻辑门成为一等公民；将“逻辑定性结论/评级”与“财务跟踪/调度档位”正交分离（先过逻辑门，再进财务重库），直接挂接 `RFC-001` 的 `stance`/`ext_json` 与 `RFC-002` 的 `logic_claims`。
-2. **Epic B-2 — 上游变更级联标脏工作流与双链证据边生命周期失效（候选 `RFC-005`）**
+2. **Epic B-2 — 上游变更级联标脏工作流与双链证据边生命周期失效（候选 `RFC-007`，目标 `v2.5.0`）**
    - 建立在 `RFC-001`（`commit_upstream_refs`）与 `RFC-002`（`clock_tick`）之上，实现上游宏观/主题变更后的下游标脏提醒与证据边生命周期失效。
-3. **Epic C — 超大模块拆分与 SSOT 治理清债（穿插于里程碑收尾或独立 `RFC-006`）**
-   - 解决痛点：拆解 `mcp_server/tools.py`（2099 行）、`briefing_engine/briefing.py`（1730 行）、`mcp_server/owner_notes.py`（1322 行）；将 `tracking_tier` 与 `risk_traits` 枚举提升至 `contracts/` 单一事实源，消除多处散落定义。
+3. **Epic C — 剩余大模块拆分与 SSOT 治理清债（候选 `RFC-008`）**
+   - 解决痛点：按需拆解 `briefing_engine/briefing.py`（1734 行）、`qualitative_curator/curator.py`（1139 行），并将 `tracking_tier` 与 `risk_traits` 枚举提升至 `contracts/` 单一事实源（`TD-005`）。
 
 ---
 
