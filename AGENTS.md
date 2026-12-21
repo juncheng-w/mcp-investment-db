@@ -1,7 +1,7 @@
 # AI Agent 协作与运维工作流手册（AGENTS.md）
 
 > **适用对象**：在云服务器（`/opt/harness`）或本地工作区接手本项目的任何新对话 AI Agent（如 Antigravity / 其他编程 Agent）。  
-> **生效顺序**：动手前**必须先读本文件**，并严格遵守最高工程宪法 [STANDARDS.md](STANDARDS.md)、系统架构与影响面地图 [ARCHITECTURE.md](ARCHITECTURE.md)、决策索引 [DECISIONS.md](DECISIONS.md)、业务规格 [SPEC.md](SPEC.md)、演进路线 [ROADMAP.md](ROADMAP.md) 与动态看板 [docs/BOARD.md](docs/BOARD.md)。如本文件与 `STANDARDS.md` 冲突，以 `STANDARDS.md` 为准。
+> **生效顺序**：动手前**必须先读本文件**，并严格遵守最高工程宪法 [STANDARDS.md](STANDARDS.md)、设计意图与自主裁量边界 [INTENT.md](INTENT.md)、系统架构与影响面地图 [ARCHITECTURE.md](ARCHITECTURE.md)、决策索引 [DECISIONS.md](DECISIONS.md)、业务规格 [SPEC.md](SPEC.md)、演进路线 [ROADMAP.md](ROADMAP.md) 与动态看板 [docs/BOARD.md](docs/BOARD.md)。如本文件与 `STANDARDS.md` 冲突，以 `STANDARDS.md` 为准。
 
 ---
 
@@ -58,7 +58,8 @@
 
 ### Step 0：新对话接手体检（只读，不改任何文件）
 每次新对话接手需求，**第一步先读状态与活看板**，严禁靠猜或要求 Owner 从头复述背景：
-1. 必读文档：[docs/BOARD.md](docs/BOARD.md)（当前聚焦、切片进度、交接备忘、已知债）、[ROADMAP.md](ROADMAP.md)、[DECISIONS.md](DECISIONS.md) 索引表，以及当前活跃 RFC（若有）。
+1. 必读文档：[INTENT.md](INTENT.md)（设计意图、价值排序与绿/黄/红灯自主裁量矩阵）、[docs/BOARD.md](docs/BOARD.md)（当前聚焦、切片进度、施工中决策轻账本、交接备忘、已知债）、[ROADMAP.md](ROADMAP.md)、[DECISIONS.md](DECISIONS.md) 索引表，以及当前活跃 RFC（若有）。
+2. 如需探查库内 4 层数据或逻辑版本库状态，**优先用只读短命令**（省 Token）：`python3 scripts/dev_inspect.py overview | vcs-audit | ticker <T>`。
 2. 如涉及线上排障、部署或数据改动，执行只读体检：
 ```bash
 cd /opt/harness
@@ -121,7 +122,7 @@ python3 -m modules.metrics_engine compute <TICKERS...>
 ```
 
 ### Step 5：看板交接、清债与治理归档
-1. **必更看板**：每次交付结束必须更新 [docs/BOARD.md](docs/BOARD.md)（当前切片状态、commit 号、新对话接力备忘、新增或已清理的技术债）。
+1. **必更看板**：每次交付结束必须更新 [docs/BOARD.md](docs/BOARD.md)（当前切片状态、commit 号、新对话接力备忘、新增或已清理的技术债；如施工期间做了 [INTENT.md](INTENT.md) 规定的**黄灯裁量**，必须同步记入《施工中决策轻账本》供 Owner 验收复核）。
 2. **决策与架构同步**：
    - 若临时解锁过 `locked` 模块或落地了关键架构决策：在 `docs/adr/ADR-0XX-<slug>.md` 独立建档，并在根目录 [DECISIONS.md](DECISIONS.md) 索引表追加一行；
    - 若新增了跨模块实体或消费者，同步更新 [ARCHITECTURE.md](ARCHITECTURE.md) 第 4 节《核心实体影响面映射表》，并确认 `locked` 状态恢复锁定。

@@ -65,3 +65,17 @@
 | `TD-004` | `modules/mcp_server/web_ui.py` (1300+ 行) | ~~Web 控制台目前寄生在 `mcp_server` 单文件内，2.0 交互复杂化后将难以维护~~ **已清理（`RFC-003` 迁至 `modules/web_console/`，仅留 33L 兼容薄壳）** | Medium | 已完成（2026-12-21 / `v2.3.0`） |
 | `TD-005` | `tracking_tier` / `risk_traits` 契约散落 | `ALLOWED_TRACKING_TIERS` 定义在 `delta_monitor/policy.py`，`RISK_TRAIT_GUIDANCE` 定义在 `qualitative_curator/locale.py`，尚未收口到 `contracts/` 单一事实源 | Medium | 2.0 契约升级 RFC 时统一收口到 `contracts/` |
 | `TD-006` | `SPEC.md` 局部文案滞后 | ~~仍残留 V1.0 初期的 4 原型与 FMP 表述~~ **已清理（`RFC-001-S5`）** | Low | 已完成（2026-12-21） |
+
+---
+
+## 5. In-Flight Decisions Log（施工中决策轻账本）
+
+> **用法**：施工 AI 遇到 [INTENT.md](../INTENT.md) 规定的**🟡 黄灯取舍**时，无需打断 Owner，按价值排序推进并在此追加 1 行；Owner 验收时集中复核（`已确认` / `需调整` / `升格 ADR`）。
+
+| 日期 | 来源 | 决策点 | 选了什么（及理由） | 放弃的备选 | 状态 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 2026-12-21 | `v2.3.0` (`db7b72e`) | 时空图依赖连线排版 | 依赖弧线独立使用左侧 gutter 通道避让时间刻度（防叠成“鱼骨”） | 保持锚定在首日期刻度下 | `已确认` |
+| 2026-12-21 | `v2.3.0` (`9f35bdb`) | 前端静态资源防缓存 | `static_server.py` 自动追加内容哈希 `?v=<hash>` + `Cache-Control: no-store`（防 ES Module 代理缓存） | 仅靠 `no-cache` 响应头 | `已确认` |
+| 2026-12-21 | `v2.3.0` (`9cddab6`) | `genesis_import` 展示语义 | 底层库诚实保留 `genesis_import` + `is_backfilled=1`，前端拆分为 `基线导入` 与 `历史快照` | 修改底层枚举或前端统称创世导入 | `已确认` |
+| 2026-12-21 | `Owner 访谈` | 人工直改 vs AI 代理写入 | Owner 前端点击保存 = 隐式确认直写 `logic_vcs` 版本链；AI 代理仍强制走 `propose → 确认 → commit` | 前后端一律强制二段式弹窗确认 | `已确认` |
+| 2026-12-21 | `Owner 访谈` | 结构化数据 vs Markdown 分工 | 结构化数据为 SSOT（供量化与程序读取），Markdown 退居长文本叙述载体；前端拼装成 TradingView 式高可读可编辑二级页；后续规划“历史文本抽提工人 LLM”与“一键混合编排” | 继续把关键量化字段写死在 Markdown 中 | `已确认` |
