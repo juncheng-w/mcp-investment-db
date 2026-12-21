@@ -74,7 +74,9 @@ class TestWebConsoleSlice1(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertIn("javascript", mime)
         self.assertEqual(hdrs.get("X-Content-Type-Options"), "nosniff")
+        self.assertIn("no-store", hdrs.get("Cache-Control", ""))
         self.assertIn(b"viewRegistry", body)
+        self.assertRegex(body, rb"horizon_view\.js\?v=[0-9a-f]{10}")
 
         st_css, mime_css, _, _ = serve_static_asset("styles/tokens.css")
         self.assertEqual(st_css, 200)

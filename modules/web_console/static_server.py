@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import re
@@ -18,9 +19,25 @@ ALLOWED_EXT_MIME: dict[str, str] = {
 }
 
 _STATIC_HEADERS: dict[str, str] = {
-    "Cache-Control": "no-cache",
+    "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+    "Pragma": "no-cache",
     "X-Content-Type-Options": "nosniff",
 }
+
+_ASSET_URL_RE = re.compile(r"""((?:href|src)="/ui/assets/[^"?]+\.(?:js|css))(")""")
+_ES_REL_IMPORT_RE = re.compile(r"""(\bfrom\s+['"])(\.[^'"?]+\.js)(['"])""")
+
+
+def compute_asset_version() -> str:
+    """Compute a short deterministic content hash across static JS/CSS assets for cache busting."""
+    h = hashlib.sha256()
+    for p in sorted(STATIC_DIR.rglob("*")):
+        if p.is_file() and p.suffix.lower() in (".js", ".css") and not p.is_symlink():
+            h.update(p.relative_to(STATIC_DIR).as_posix().encode("utf-8"))
+            h.update(b"\0")
+            h.update(p.read_bytes())
+            h.update(b"\0")
+    return h.hexdigest()[:10]
 
 
 def _has_unsafe_segment(rel_path: str) -> bool:
@@ -66,7 +83,13 @@ def serve_static_asset(rel_path: str) -> tuple[int, str, bytes, dict[str, str]]:
     hdrs = dict(_STATIC_HEADERS)
     if ext == ".svg":
         hdrs["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'"
-    return 200, mime, resolved.read_bytes(), hdrs
+    raw = resolved.read_bytes()
+    if ext == ".js":
+        ver = compute_asset_version()
+        txt = raw.decode("utf-8")
+        txt = _ES_REL_IMPORT_RE.sub(rf"\1\2?v={ver}\3", txt)
+        raw = txt.encode("utf-8")
+    return 200, mime, raw, hdrs
 
 
 def _safe_replace(template: str, mapping: dict[str, str]) -> str:
@@ -98,8 +121,10 @@ def render_ui_app_page(*, csrf_secret: str, auth_required: bool) -> str:
         .replace("&", "\\u0026")
     )
     auth_req_json = "true" if auth_required else "false"
+    ver = compute_asset_version()
+    versioned_tpl = _ASSET_URL_RE.sub(rf"\1?v={ver}\2", tpl)
     return _safe_replace(
-        tpl,
+        versioned_tpl,
         {
             "__CSRF_JSON__": csrf_json,
             "__AUTH_REQ_JSON__": auth_req_json,
