@@ -30,6 +30,8 @@
    - 建立在 `RFC-001`（`commit_upstream_refs`）与 `RFC-002`（`clock_tick`）之上，实现上游宏观/主题变更后的下游标脏提醒与证据边生命周期失效。
 3. **Epic C — 剩余大模块拆分与 SSOT 治理清债（候选 `RFC-008`）**
    - 解决痛点：按需拆解 `briefing_engine/briefing.py`（1734 行）、`qualitative_curator/curator.py`（1139 行），并将 `tracking_tier` 与 `risk_traits` 枚举提升至 `contracts/` 单一事实源（`TD-005`）。
+4. **Epic D — 结构化 SSOT 升级、TradingView 式二级详情页与历史文本抽提工人 LLM**
+   - 解决痛点：落地 [INTENT.md](INTENT.md)「保真确定 + 清晰直觉 + 低摩擦协同」原则：新增专职工人 LLM 模块（可审计、严禁静默覆写）从存量历史 Markdown 抽提结构化数据入库；前端构建高可读、允许人类直改（点击保存隐式确认直写 `logic_vcs`）的标的/主题二级详情页；推广类似现有“巡检选中标的”的一键混合编排入口。
 
 ---
 
