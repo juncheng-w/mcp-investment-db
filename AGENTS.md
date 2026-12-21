@@ -19,18 +19,12 @@
 
 ## 2. 模块锁区与绝对红线（严禁触碰）
 
-### 2.1 模块状态与权限表（以 `ARCHITECTURE.md` 为准）
+### 2.1 模块状态与锁区权限（单一事实源）
 
-| 模块路径 | 当前状态 | 修改权限 |
-| :--- | :--- | :--- |
-| `modules/core_store/`、`contracts/` | **`locked`** | **禁改**；仅在对应 RFC 经 Owner 书面批准解锁后可动 |
-| `modules/sec_ingestor/` | **`locked`** | **禁改**；需先提 RFC 经 Owner 明确“解锁”后再改 |
-| `modules/market_ingestor/` | **`locked`** | **禁改**；需先提 RFC 经 Owner 明确“解锁”后再改 |
-| `modules/metrics_engine/` | **`locked`** | **禁改**；需先提 RFC 经 Owner 明确“解锁”后再改 |
-| `modules/qualitative_curator/` | `verified` | 最小化修复或按已批 RFC 切片演进，改后必过 `scripts/verify.py` |
-| `modules/briefing_engine/` | `verified` | 最小化修复或按已批 RFC 切片演进，改后必过 `scripts/verify.py` |
-| `modules/delta_monitor/` | `verified` | 最小化修复或按已批 RFC 切片演进，改后必过 `scripts/verify.py` |
-| `modules/mcp_server/` | `verified` | 最小化修复或按已批 RFC 切片演进，改后必过 `scripts/verify.py` 并重启服务 |
+模块完整清单、职责与状态**唯一以 [ARCHITECTURE.md](ARCHITECTURE.md) 第 2 节为准**（本手册不重复维护第二份表格）：
+- **当前 6 个 `locked` 锁区路径**（严禁擅改；须先提 RFC 并经 Owner 在 RFC 顶部声明 `状态: Approved/In Progress` 及 `允许解锁路径` 后才可动）：`contracts/`、`modules/core_store/`、`modules/sec_ingestor/`、`modules/market_ingestor/`、`modules/metrics_engine/`、`modules/virtual_clock/`。
+- **只读宪法**：`STANDARDS.md` 仅可由人类 Owner 修改（`git_guard.py` 默认拦截提交，获 Owner 明确批准后才可传 `--allow-standards-edit`）。
+- **`verified` 模块**（`qualitative_curator`、`briefing_engine`、`delta_monitor`、`mcp_server`、`logic_vcs`、`web_console`）：按路径 A 最小化修复或按已批 RFC 切片演进，改后必过 `python3 scripts/verify.py`（触及 `mcp_server`/`web_console` 后重启服务）。
 
 ### 2.2 六条硬红线
 1. **依赖受控管理（`ADR-024`）**：V1 既有 8 模块基于 Python 标准库实现；进入 2.0 后不再受“强行保持轻量”约束，但新增任何第三方依赖或重型组件仍须在 RFC 中说明理由与替代方案、经 Owner 明确批准，并在依赖清单锁定版本。
@@ -38,7 +32,7 @@
 3. **保留中国内地云端 Yahoo 429 兜底**：`market_ingestor` 内置了 `urllib` 遇 429 时自动回退系统 `curl --http2` 的机制，**严禁删改或退回纯 `urllib`**。
 4. **绝不泄露密钥与隐私**：严禁把 `.env` 里的 API Key、OAuth 密钥、PIN 码或公网域名打印到对话、日志、代码或 Git 提交中。
 5. **严禁干扰同机其他常驻与系统服务**：详见第 3 节（若工作区存在被 `.gitignore` 忽略的 `AGENTS.local.md`，动手前必须一并阅读）。
-6. **绝不绕过 Owner 直接改 `04_owner_notes/`**：除非 Owner 明确要求手动编辑，否则保持 `04_owner_notes/` 的两段式提案与 `_history/` 备份纪律。
+6. **严守 `04_owner_notes/` 双轨写入纪律（`ADR-030`）**：Owner 亲手在人类前端（`web_console`）点击保存视为隐式确认，直接写入 `logic_vcs` 不可变版本链（保留历史与一键回滚）；外部 AI / Agent 代理修改必须严格走 `propose → Owner 确认 → commit` 两段式护栏与 `_history/` 快照备份。
 
 ---
 
@@ -56,11 +50,12 @@
 
 ## 4. 2.0 标准作业工作流（SOP：宽设计 → 窄施工 → 异脑审查 → 机器门禁 → 看板交接）
 
-### Step 0：新对话接手体检（只读，不改任何文件）
-每次新对话接手需求，**第一步先读状态与活看板**，严禁靠猜或要求 Owner 从头复述背景：
-1. 必读文档：[INTENT.md](INTENT.md)（设计意图、价值排序与绿/黄/红灯自主裁量矩阵）、[docs/BOARD.md](docs/BOARD.md)（当前聚焦、切片进度、施工中决策轻账本、交接备忘、已知债）、[ROADMAP.md](ROADMAP.md)、[DECISIONS.md](DECISIONS.md) 索引表，以及当前活跃 RFC（若有）。
-2. 如需探查库内 4 层数据或逻辑版本库状态，**优先用只读短命令**（省 Token）：`python3 scripts/dev_inspect.py overview | vcs-audit | ticker <T>`。
-2. 如涉及线上排障、部署或数据改动，执行只读体检：
+### Step 0：新对话接手体检（分级按需读取，省 Token）
+每次新对话接手需求，**先读最小必要上下文**，严禁靠猜或要求 Owner 从头复述背景：
+1. **必读基础（路径 A 轻维修 / 日常排障）**：[INTENT.md](INTENT.md)（六大原则与绿/黄/红灯裁量矩阵）与 [docs/BOARD.md](docs/BOARD.md)（极薄活看板：当前聚焦、未清技术债、交接备忘）。
+2. **扩展必读（路径 B 写 RFC / 跨模块改造 / 触及锁区）**：在 1 的基础上补读 [ARCHITECTURE.md](ARCHITECTURE.md)（模块状态与 Impact Map）、[ROADMAP.md](ROADMAP.md) 与 [DECISIONS.md](DECISIONS.md) 索引表，以及当前活跃 RFC（若有）。
+3. **只读探查库内状态**：优先用只读短命令 `python3 scripts/dev_inspect.py overview | vcs-audit | ticker <T> | claims-due`。
+4. **线上排障/部署/数据改动前只读体检**：
 ```bash
 cd /opt/harness
 git status -sb
@@ -126,7 +121,7 @@ python3 -m modules.metrics_engine compute <TICKERS...>
 2. **决策与架构同步**：
    - 若临时解锁过 `locked` 模块或落地了关键架构决策：在 `docs/adr/ADR-0XX-<slug>.md` 独立建档，并在根目录 [DECISIONS.md](DECISIONS.md) 索引表追加一行；
    - 若新增了跨模块实体或消费者，同步更新 [ARCHITECTURE.md](ARCHITECTURE.md) 第 4 节《核心实体影响面映射表》，并确认 `locked` 状态恢复锁定。
-3. **干净提交**：一个 Slice / 小任务 = 一次职责单一的 commit（严禁 `git add data/` 或 `.env`）；每个 Epic 完结打里程碑 Tag（如 `v2.1.0`）。
+3. **干净提交与里程碑收尾**：一个 Slice / 小任务 = 一次职责单一的 commit（严禁 `git add data/` 或 `.env`）。每个 Epic 完结打里程碑 Tag（如 `v2.4.0`）时，固定执行两项收尾：① 用 `git branch -d <branch>` 清理已合并的本地特性分支；② 提醒并确认是否将 `main` 与 Tags 推送至 `origin` 异地备份。
 
 ### Step 6：面向非技术 Owner 的交付汇报
 用简洁中文汇报（少堆技术黑话），必须包含：
@@ -147,7 +142,7 @@ python3 scripts/install_git_hooks.py
 ### 5.1 提交信息硬格式（Conventional Commits）
 - **格式**：`<type>(<scope>): <简洁动词短语>`（≤ 88 字符，**禁止句号结尾**，**禁止 `1.0.2` / `update` / `wip` / `fix` 等无意义标题**）。
 - **合法 `type`**：`feat` / `fix` / `docs` / `refactor` / `test` / `chore` / `perf` / `ci` / `build` / `revert`。
-- **锁区强制 Trailer**：凡本次提交触碰 `locked` 路径（`contracts/`、`core_store/`、`sec_ingestor/`、`market_ingestor/`、`metrics_engine/`），正文 Trailer **必须包含** `RFC: RFC-00X`，且对应 `docs/rfcs/RFC-00X*.md` 状态必须为 `Approved` 或 `In Progress`，否则 `commit-msg` 自动拦截。
+- **锁区强制 Trailer**：凡本次提交触碰 `locked` 路径（`contracts/`、`core_store/`、`sec_ingestor/`、`market_ingestor/`、`metrics_engine/`、`virtual_clock/`），正文 Trailer **必须包含** `RFC: RFC-00X`，且对应 `docs/rfcs/RFC-00X*.md` 状态必须为 `Approved` 或 `In Progress` 并显式授权对应 `允许解锁路径`，否则 `commit-msg` 自动拦截。
 
 ### 5.2 提交节奏与自动化权限边界
 - **粒度（1 逻辑单元 = 1 commit）**：每个已通过门禁与独立审查的 Slice、单点 Bug 修复或已定稿 RFC 单独提交一次；严禁把多个无关改动混在一个大 commit 里，也严禁留着半成品不提交。
@@ -167,7 +162,7 @@ python3 scripts/auto_commit.py \
 ```
 
 ### 5.3 三道自动 Hook 职责（`.githooks/`）
-1. **`pre-commit`**：拦截隐私路径（`.env` / `data/` / `runs/` / `.backups/` / `AGENTS.local.md` / `*.sqlite`）、扫描新增行密钥特征，并运行静态门禁（L0/L1 隔离、契约同步、膨胀预警、治理文档完备）。
+1. **`pre-commit`**：拦截隐私路径（`.env` / `data/` / `runs/` / `.backups/` / `AGENTS.local.md` / `*.sqlite`）、受保护只读宪法（`STANDARDS.md`，除非显式传 `ALLOW_STANDARDS_EDIT=1` / `--allow-standards-edit`）、扫描新增行密钥特征，并运行静态门禁（L0/L1/L2 隔离、契约同步、防膨胀、治理文档完备）。
 2. **`commit-msg`**：强制校验 Conventional Commits 标题格式、第 2 行空行分隔，以及锁区改动的 `Approved` / `In Progress` RFC Trailer。
 3. **`pre-push`**：推送远程前自动运行完整 `python3 scripts/verify.py`（含全量单元测试），防止未过测试的代码进入远端。
 

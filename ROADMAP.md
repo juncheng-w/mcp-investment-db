@@ -8,15 +8,8 @@
 
 ## 1. Now（当前唯一聚焦）
 
-- **M2.3（`RFC-003` 已完工 `v2.3.0`）→ 下一步聚焦 Epic A（候选 `RFC-006`，目标 `v2.4.0`，待立项冻结）**
-  - 已完成治理闭环：`ROADMAP.md`、`docs/BOARD.md`、`docs/rfcs/TEMPLATE.md`、`ARCHITECTURE.md` Impact Map、`scripts/verify.py`、Git 自动 Hook。
-  - 已交付落地：
-    - **[RFC-004](docs/rfcs/RFC-004-llm-routing-free-tier-and-decisions.md)**（`Completed` / `ADR-025`）：Gemini Free Tier 双 Key 隐私隔离、有序降级链、Helium 升级与 Decisions API 概率门控。
-    - **[RFC-001](docs/rfcs/RFC-001-logic-version-control.md)**（`Completed` / `v2.1.0` / `ADR-026`）：Git-like 逻辑版本管理系统（6 表不可变提交链 + Point-in-Time 客观锚点 + 上游因果引用 + 5 个 MCP 工具 + 回测宽表导出，内嵌 `ClockProtocol`、`filing_date` 与前端时间轴投影接缝）。
-    - **[RFC-005](docs/rfcs/RFC-005-mcp-tools-and-owner-notes-modularization.md)**（`Completed` / `v2.1.1` / `ADR-027`）：`mcp_server` 高频咽喉纯结构拆包（拆解 `tools.py` 与 `owner_notes.py`，消债 `TD-001` & `TD-003`，建立统一 `ToolGroup` 插件注册表）。
-    - **[RFC-002](docs/rfcs/RFC-002-virtual-clock-and-uncertainty.md)**（`Completed` / `v2.2.0` / `ADR-028`）：虚拟时钟（过去回拨 / 未来前拨 + 物理沙箱隔离 + 公网硬闸门）与逻辑未来不确定性生命周期（`logic_claims` + 实时新消息冲击 + 统一时空图表 JSON 读模型）。
-    - **[RFC-003](docs/rfcs/RFC-003-modular-frontend-and-horizon-viz.md)**（`Completed` / `v2.3.0` / `ADR-029`）：模块化前端拆解（消债 `TD-004`，`>800L` 基线 `7→6`）与零依赖原生 SVG「双态时空逻辑图」只读数据可视化 MVP（仅留 5.0+ 回测钩子）。
-  - 当前无未冻结阻塞 RFC，下一阶段进入 `Next` 候选 `RFC-006`（逻辑分析层与逻辑门建模）。
+- **当前基线**：`v2.3.0`（`RFC-001`–`RFC-005` 已全部交付归档；核心架构决策索引见 [DECISIONS.md](DECISIONS.md) `ADR-025`–`ADR-030`，历史切片见 [docs/BOARD_ARCHIVE.md](docs/BOARD_ARCHIVE.md)）。
+- **当前唯一待立项聚焦**：无活跃未冻结 RFC，下一阶段进入 `Next` 首位候选 **Epic A（`RFC-006`：逻辑分析层与逻辑门建模，目标 `v2.4.0`）**。
 
 ---
 

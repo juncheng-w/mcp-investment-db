@@ -102,6 +102,7 @@ def execute_auto_commit(
     files: Sequence[str] = (),
     push: bool = False,
     dry_run: bool = False,
+    allow_standards_edit: bool = False,
 ) -> int:
     msg = build_commit_message(
         commit_type=commit_type,
@@ -161,6 +162,8 @@ def execute_auto_commit(
     env = os.environ.copy()
     if rfc and rfc.strip():
         env["ALLOW_LOCKED_RFC"] = rfc.strip().upper()
+    if allow_standards_edit:
+        env["ALLOW_STANDARDS_EDIT"] = "1"
 
     commit_proc = _run_git(root, ["commit", "-m", msg], env=env)
     if commit_proc.stdout.strip():
@@ -196,6 +199,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--files", nargs="*", default=(), help="Explicit paths to stage (defaults to all safe changed files).")
     parser.add_argument("--push", action="store_true", help="Push to remote after commit succeeds (triggers pre-push).")
     parser.add_argument("--dry-run", action="store_true", help="Preview staged files and commit message without committing.")
+    parser.add_argument(
+        "--allow-standards-edit",
+        action="store_true",
+        help="Explicitly allow committing Owner-approved edits to STANDARDS.md.",
+    )
     args = parser.parse_args(argv)
 
     return execute_auto_commit(
@@ -211,6 +219,7 @@ def main(argv: list[str] | None = None) -> int:
         files=args.files,
         push=args.push,
         dry_run=args.dry_run,
+        allow_standards_edit=args.allow_standards_edit,
     )
 
 

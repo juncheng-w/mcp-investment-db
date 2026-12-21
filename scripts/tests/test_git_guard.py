@@ -163,6 +163,34 @@ class TestGitGuard(unittest.TestCase):
             self.assertIn("Slice: S1", log_msg)
             self.assertIn("Agent: Antigravity", log_msg)
 
+    def test_standards_md_protected_unless_explicitly_allowed(self) -> None:
+        self.assertTrue(git_guard.check_protected_owner_files(["STANDARDS.md"], allow_standards_edit=False))
+        self.assertEqual(git_guard.check_protected_owner_files(["STANDARDS.md"], allow_standards_edit=True), [])
+        self.assertEqual(git_guard.check_protected_owner_files(["README.md"], allow_standards_edit=False), [])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git_repo(root)
+            (root / "STANDARDS.md").write_text("# amended by owner\n", encoding="utf-8")
+            subprocess.run(["git", "add", "STANDARDS.md"], cwd=root, check=True)
+            # Blocked without ALLOW_STANDARDS_EDIT=1
+            rc_blocked = git_guard.cmd_pre_commit(root)
+            self.assertEqual(rc_blocked, 1)
+
+            # Delete or rename MUST still be detected by get_staged_files and blocked
+            subprocess.run(["git", "reset", "HEAD", "STANDARDS.md"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "checkout", "--", "STANDARDS.md"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "mv", "STANDARDS.md", "STANDARDS_OLD.md"], cwd=root, check=True, capture_output=True)
+            staged_mv = git_guard.get_staged_files(root)
+            self.assertIn("STANDARDS.md", staged_mv)
+            self.assertEqual(git_guard.cmd_pre_commit(root), 1)
+
+            subprocess.run(["git", "reset", "--hard", "HEAD"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "rm", "STANDARDS.md"], cwd=root, check=True, capture_output=True)
+            staged_rm = git_guard.get_staged_files(root)
+            self.assertIn("STANDARDS.md", staged_rm)
+            self.assertEqual(git_guard.cmd_pre_commit(root), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

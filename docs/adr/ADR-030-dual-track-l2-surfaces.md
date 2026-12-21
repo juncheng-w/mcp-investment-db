@@ -23,5 +23,5 @@
 4. **能力对等演进纪律**：此后任何 RFC 只要在前端新增核心读视图或写操作，必须在 RFC《双轨能力对等核查》中同步评估外部 AI MCP 轨是否暴露对等工具（反之亦然）。
 
 ## 3. 机器门禁与治理落地
-- **静态门禁**：在 [scripts/verify_l2.py](../../scripts/verify_l2.py)（由 [scripts/verify.py](../../scripts/verify.py) 调用）新增 AST 级 L2 双轨隔离守卫，自动拦截 `web_console` 与 `mcp_server` 业务层之间的非法交叉导入；
+- **静态门禁**：在 [scripts/gates/l2_isolation.py](../../scripts/gates/l2_isolation.py)（由 [scripts/verify.py](../../scripts/verify.py) 调用）新增 AST 级 L2 双轨隔离守卫，自动拦截 `web_console` 与 `mcp_server` 业务层之间的非法交叉导入；
 - **治理同步**：同步更新 [ARCHITECTURE.md](../../ARCHITECTURE.md)（第 1 节双轨架构图）、[docs/rfcs/TEMPLATE.md](../rfcs/TEMPLATE.md)（双轨能力对等核查项）、[INTENT.md](../../INTENT.md) 与 [ROADMAP.md](../../ROADMAP.md)。

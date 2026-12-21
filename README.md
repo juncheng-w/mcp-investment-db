@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README_CN.md)
 
-A **zero-third-party-dependency** US equity fundamental & cycle research database and **Model Context Protocol (MCP)** server built entirely on the Python standard library.
+A **local-first, Python-standard-library-backed** US equity fundamental & cycle research database with a Git-like logic version store (`logic_vcs`), virtual clock sandbox (`virtual_clock`), modular web console (`web_console`), and **Model Context Protocol (MCP)** server (`v2.3.0`).
 
 Instead of one-off AI chat summaries, this system maintains a compounding, local-first research repository where **deterministic code** handles SEC EDGAR filings, XBRL accounting, market history, and valuation percentiles, while **blind-audited LLMs** extract citation-verified qualitative dossiers and monitor thesis-breaking deltas—exposed to external AI clients over **Streamable HTTP + OAuth 2.1** or local **`stdio`**.
 
@@ -12,16 +12,17 @@ Instead of one-off AI chat summaries, this system maintains a compounding, local
 
 ## Key Highlights
 
-- **Zero Third-Party Dependencies**: All 8 modules run strictly on the **Python 3.12+ standard library** (`sqlite3`, `urllib`, `http.server`, `xml.etree`, `smtplib`, `unittest`). No `pip install`, no Docker, ~35 MB idle RSS—runs comfortably on low-memory Linux VPS instances.
-- **Four-Layer Isolation Against Hallucination & Confirmation Bias (`ADR-011`)**:
-  - **L0 Deterministic Core** (`core_store`, `sec_ingestor`, `market_ingestor`, `metrics_engine`): Pure code ingestion, XBRL/Form 4 parsing, dual-basis FCF (standard & ex-SBC), ROIC, cycle valuation percentiles, and diffs. **Zero LLM calls.**
-  - **L1 Blind-Audited AI Curators** (`qualitative_curator`, `delta_monitor`): Read only raw filings and deterministic metrics; **strictly blocked from reading human notes** (`04_owner_notes/`) to avoid confirmation bias.
-  - **L2 Human Cockpit & MCP Gateway** (`04_owner_notes/`, `evidence_links.json`, `mcp_server`): Three-scope note hierarchy (`macro` / `theme` / `ticker`) protected by **two-phase commit** (`propose -> confirm -> commit`) and automatic `_history/` snapshot rollback.
+- **Pure Python Stdlib Baseline & Controlled Evolution (`ADR-024`)**: All 11 current modules run strictly on the **Python 3.12+ standard library** (`sqlite3`, `urllib`, `http.server`, `xml.etree`, `smtplib`, `unittest`) with zero-build native ES modules for the web console. New V2.0 third-party dependencies are allowed only via approved RFC with pinned versions and memory assessment.
+- **Four-Layer Isolation & Dual-Track L2 Surfaces (`ADR-011`, `ADR-028`, `ADR-030`)**:
+  - **L0 Deterministic Core** (`core_store`, `sec_ingestor`, `market_ingestor`, `metrics_engine`, `virtual_clock`): Pure code ingestion, XBRL/Form 4 parsing, dual-basis FCF (standard & ex-SBC), ROIC, cycle valuation percentiles, and isolated past/future clock simulation. **Zero LLM calls.**
+  - **L1 Blind-Audited AI Curators** (`qualitative_curator`, `delta_monitor`): Read only raw filings and deterministic metrics; **strictly blocked from reading human notes** (`04_owner_notes/`) or importing `logic_vcs`/`web_console`.
+  - **L2 Shared Domain Services + Dual-Track Surfaces** (`briefing_engine`, `logic_vcs` + `web_console` / `mcp_server`): `web_console` provides the human dashboard and native SVG bitemporal horizon chart (direct human saves commit to `logic_vcs`); `mcp_server` exposes 26 compact tools & 5 prompts for external AI proxies (owner-note edits require `propose -> confirm -> commit` + `_history/` snapshots).
   - **L3 External Strategic AI**: Connects via MCP (`Streamable HTTP + OAuth 2.1` or `stdio`) to query zero-token deterministic dossiers, debate theses, and dispatch single-concurrency background jobs.
 - **Verbatim Citation Gate**: Every qualitative claim extracted by LLMs must pass schema and anchor-existence verification against real SEC filings (`10-K`, `20-F`, `40-F`, `10-Q`, `8-K`, `6-K`, `DEF 14A`) or manually registered earnings transcripts.
 - **Archetype-Aware Analysis**: Computes all financial metrics uniformly at the storage layer, then routes analysis, peer matrices, and red-team kill criteria by company archetype (`compounder`, `cyclical`, `transition_capex`, `deep_value`, `real_asset_royalty`, `cyclical_compounder`) plus deterministic risk traits.
-- **Built-in MCP Server (18 Tools & 5 Prompt Templates)**:
+- **Built-in MCP Server (26 Tools & 5 Prompt Templates)**:
   - Zero-token read tools (`list_companies`, `get_decision_dossier`, `search_raw_filings`, `get_owner_notes`, `get_evidence_links`, `get_latest_briefing`, `get_job_status`, `get_api_cost_summary`).
+  - Logic VCS & virtual-clock tools (`logic_vcs` commit log/diff/time-travel/tag/export and `clock_tools` health tick/claims/horizon views).
   - Dynamic tracking & delta tools (`check_deltas`, `manage_tracking_policy`, `ingest_market_event`).
   - Two-phase owner note management (`propose_owner_note_update`, `commit_owner_note_update`, `rollback_owner_note`).
   - Serial background dispatchers (`dispatch_ingest_and_metrics`, `dispatch_curate`, `dispatch_briefing`, `dispatch_tracking_cycle`) with deduplication, SSE streaming heartbeats, and configurable-locale/timezone SMTP progress/cost notifications (`OUTPUT_LANG`, `NOTIFY_TIMEZONE`).
@@ -62,7 +63,10 @@ External Sources (SEC EDGAR XBRL/Filings/Form 4 + Yahoo Finance Chart/RSS + Manu
 | 5 | `qualitative_curator` | `modules/qualitative_curator/` | Tiered LLM extraction (`extractor` / `auditor` / `repair`) with verbatim citation gate |
 | 6 | `briefing_engine` | `modules/briefing_engine/` | Research mandate execution, peer matrix, Map-Reduce resumable briefings, evidence backlinks & Obsidian sync |
 | 7 | `delta_monitor` | `modules/delta_monitor/` | Hold-period diffing, Yahoo RSS + event inbox triage funnel, priority-gated escalation & Theme propagation |
-| 8 | `mcp_server` | `modules/mcp_server/` | Zero-dependency Streamable HTTP (`/mcp`) + OAuth 2.1 & `stdio` MCP server (18 tools, 5 prompts, serial job queue) |
+| 8 | `mcp_server` | `modules/mcp_server/` | Streamable HTTP (`/mcp`) + OAuth 2.1 & `stdio` MCP gateway (`tools/` ToolGroup registry, `owner_notes/`, `vcs_tools`, `clock_tools`, 26 tools, 5 prompts, serial job queue) |
+| 9 | `logic_vcs` | `modules/logic_vcs/` | L2 Git-like immutable logic version control, Point-in-Time snapshots, `logic_claims` uncertainty lifecycle, health ticks & bitemporal horizon projection |
+| 10 | `virtual_clock` | `modules/virtual_clock/` | L0 deterministic `live`/`virtual_past`/`virtual_future` clock, network hard-gate, isolated sandboxes & strict `filing_date <= as_of` PoT reader |
+| 11 | `web_console` | `modules/web_console/` | L2 modular web console backend & zero-build ES-module UI featuring the native SVG bitemporal horizon chart (no CDN, no direct SQL) |
 
 ---
 
@@ -160,24 +164,25 @@ See [`deploy/DEPLOY_CLOUD_CN.md`](deploy/DEPLOY_CLOUD_CN.md) and the `systemd` t
 
 ---
 
-## Running Tests
+## Running Verification & Tests
 
-All 8 modules include offline `unittest` suites (no live network calls required):
+Run the unified V2.0 engineering governance gate (AST isolation, contract sync, locked-zone RFC guard, anti-bloat guard, governance docs checks, all 11 module suites, `scripts/tests`, and cross-module `tests/` E2E smoke tests):
 
 ```bash
-for m in core_store sec_ingestor market_ingestor metrics_engine qualitative_curator briefing_engine delta_monitor mcp_server; do
-  echo "=== Testing $m ==="
-  python3 -m unittest discover -s "modules/$m/tests" || exit 1
-done
+python3 scripts/verify.py
+python3 scripts/verify.py --fast   # static checks only
 ```
 
 ---
 
 ## Project Documentation
 
-- [`ARCHITECTURE.md`](ARCHITECTURE.md) — Module boundaries, data flow, and stability tiers
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) — Module boundaries, data flow, locked status table, and Impact Map
+- [`INTENT.md`](INTENT.md) — Six core design axioms and AI autonomy matrix
 - [`SPEC.md`](SPEC.md) — System specification, archetypes, and non-goals
-- [`DECISIONS.md`](DECISIONS.md) — Architecture Decision Records (`ADR-001` through `ADR-023`)
+- [`DECISIONS.md`](DECISIONS.md) — Architecture Decision Records index (`ADR-001` through `ADR-030`)
+- [`ROADMAP.md`](ROADMAP.md) & [`docs/BOARD.md`](docs/BOARD.md) — V2.0 roadmap and live execution board
+- [`AGENTS.md`](AGENTS.md) — Multi-agent collaboration & operations handbook
 - [`STANDARDS.md`](STANDARDS.md) — Multi-agent modular engineering constitution
 - [`contracts/README.md`](contracts/README.md) — Cross-module JSON Schemas, SQL DDL, and archetype definitions
 - [`CONTRIBUTING.md`](CONTRIBUTING.md) — Contribution workflow and testing requirements

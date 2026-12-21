@@ -1,4 +1,4 @@
-"""ADR-030 L2 Dual-Track Isolation AST Guard (scripts/verify_l2.py).
+"""ADR-030 L2 Dual-Track Isolation AST Guard (scripts/gates/l2_isolation.py).
 
 Enforces separation between the two L2 interaction tracks:
   - Track A: modules/web_console/  (human UI track)
@@ -55,7 +55,6 @@ def _extract_targets(node: ast.AST, rel_path: str) -> list[str]:
     elif isinstance(node, ast.ImportFrom):
         mod = node.module or ""
         if node.level > 0:
-            # Resolve relative import against package path
             parts = list(Path(rel_path).with_suffix("").parts)
             if parts and parts[-1] == "__init__":
                 parts.pop()
@@ -77,7 +76,6 @@ def _is_allowed(target: str, allowlist: frozenset[str]) -> bool:
 def check_l2_dual_track_isolation(root: Path) -> list[str]:
     errors: list[str] = []
 
-    # 1. Track A (web_console) must not import Track B (mcp_server) business layers
     for path in _iter_py(root, "web_console"):
         rel = path.relative_to(root).as_posix()
         try:
@@ -95,7 +93,6 @@ def check_l2_dual_track_isolation(root: Path) -> list[str]:
                         "(ADR-030: share domain services instead of importing mcp_server business layer)"
                     )
 
-    # 2. Track B (mcp_server) business layers must not import Track A (web_console)
     for path in _iter_py(root, "mcp_server"):
         rel = path.relative_to(root).as_posix()
         if rel in MCP_ALLOWED_WEB_CONSOLE_IMPORTERS:
@@ -108,7 +105,12 @@ def check_l2_dual_track_isolation(root: Path) -> list[str]:
             if not isinstance(node, (ast.Import, ast.ImportFrom)):
                 continue
             for target in _extract_targets(node, rel):
-                if target == "modules.web_console" or target.startswith("modules.web_console.") or target == "web_console" or target.startswith("web_console."):
+                if (
+                    target == "modules.web_console"
+                    or target.startswith("modules.web_console.")
+                    or target == "web_console"
+                    or target.startswith("web_console.")
+                ):
                     errors.append(
                         f"{rel}:{node.lineno} [L2-DUAL-TRACK] mcp_server forbidden import '{target}' "
                         "(ADR-030: only server.py/web_ui.py shim may mount web_console)"

@@ -64,8 +64,28 @@ SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"), "private key header"),
 )
 
+# Paths that are Owner-only constitutional docs (require explicit ALLOW_STANDARDS_EDIT=1)
+PROTECTED_OWNER_FILES: frozenset[str] = frozenset({"STANDARDS.md"})
+
 # Files allowed to contain documentation examples of placeholders
 SECRET_SCAN_EXEMPT_FILES: frozenset[str] = frozenset({".env.example"})
+
+
+def check_protected_owner_files(
+    paths: Sequence[str], *, allow_standards_edit: bool = False
+) -> list[str]:
+    if allow_standards_edit:
+        return []
+    errors: list[str] = []
+    for raw in paths:
+        norm = raw.replace("\\", "/")
+        if norm in PROTECTED_OWNER_FILES:
+            errors.append(
+                f"Protected Owner-only file staged '{norm}': only the human Owner may amend "
+                "STANDARDS.md. Re-run with ALLOW_STANDARDS_EDIT=1 (or auto_commit.py --allow-standards-edit) "
+                "after explicit Owner approval."
+            )
+    return errors
 
 
 def _run_git(root: Path, args: Sequence[str]) -> tuple[int, str]:
@@ -80,10 +100,11 @@ def _run_git(root: Path, args: Sequence[str]) -> tuple[int, str]:
 
 
 def get_staged_files(root: Path) -> list[str]:
-    code, out = _run_git(root, ["diff", "--cached", "--name-only", "--diff-filter=ACMR"])
+    # --no-renames ensures deletions (D) and both old/new paths of renames (R) are checked
+    code, out = _run_git(root, ["-c", "core.quotePath=false", "diff", "--cached", "--name-only", "--no-renames"])
     if code != 0:
         return []
-    return sorted(line.strip() for line in out.splitlines() if line.strip())
+    return sorted(line.strip().replace("\\", "/") for line in out.splitlines() if line.strip())
 
 
 def check_forbidden_paths(paths: Sequence[str]) -> list[str]:
@@ -187,7 +208,7 @@ def validate_commit_message_text(
             valid = False
             reasons: list[str] = []
             for rfc_id in rfc_candidates:
-                ok, detail = verify._validate_rfc_approval(root, rfc_id)
+                ok, detail = verify._validate_rfc_approval(root, rfc_id, locked_hits=locked_files)
                 if ok:
                     valid = True
                     break
@@ -209,6 +230,12 @@ def cmd_pre_commit(root: Path) -> int:
 
     errors: list[str] = []
     errors.extend(check_forbidden_paths(staged))
+    errors.extend(
+        check_protected_owner_files(
+            staged,
+            allow_standards_edit=(os.environ.get("ALLOW_STANDARDS_EDIT") == "1"),
+        )
+    )
     errors.extend(check_staged_secrets(root, staged))
 
     # Run static governance checks (excluding locked_zones here; commit-msg validates RFC ref!)
@@ -270,11 +297,34 @@ def cmd_commit_msg(root: Path, msg_file: Path) -> int:
 
 def cmd_pre_push(root: Path) -> int:
     print("[git-guard] pre-push: running full verification gate (scripts/verify.py)...")
+    code, branch_out = _run_git(root, ["rev-parse", "--abbrev-ref", "HEAD"])
+    branch = branch_out.strip() if code == 0 else ""
+    base_ref: str | None = None
+    if branch and branch != "main":
+        chk_code, _ = _run_git(root, ["rev-parse", "--verify", "main"])
+        if chk_code == 0:
+            base_ref = "main"
+            print(f"[git-guard] INFO: checking cumulative diff against base '{base_ref}'.")
+
+    if base_ref and os.environ.get("ALLOW_STANDARDS_EDIT") != "1":
+        d_code, d_out = _run_git(
+            root, ["-c", "core.quotePath=false", "diff", "--name-only", "--no-renames", f"{base_ref}...HEAD"]
+        )
+        if d_code == 0:
+            branch_paths = [ln.strip().replace("\\", "/") for ln in d_out.splitlines() if ln.strip()]
+            owner_errs = check_protected_owner_files(branch_paths, allow_standards_edit=False)
+            if owner_errs:
+                print("[git-guard] pre-push BLOCKED:", file=sys.stderr)
+                for err in owner_errs:
+                    print(f"  - {err}", file=sys.stderr)
+                return 1
+
     # Pass through ALLOW_LOCKED_RFC if explicitly set; clean trees have 0 locked edits anyway.
     results = verify.run_all_checks(
         root,
         fast=False,
         allow_locked_rfc=os.environ.get("ALLOW_LOCKED_RFC"),
+        base_ref=base_ref,
     )
     failed = [r for r in results if not r.passed]
     if failed:
@@ -287,8 +337,6 @@ def cmd_pre_push(root: Path) -> int:
         return 1
 
     # Advisory branch reminder
-    code, branch_out = _run_git(root, ["rev-parse", "--abbrev-ref", "HEAD"])
-    branch = branch_out.strip() if code == 0 else ""
     if branch == "main":
         print("[git-guard] INFO: Pushing directly to 'main' (OK for approved merges & governance updates).")
     print("[git-guard] pre-push PASS")

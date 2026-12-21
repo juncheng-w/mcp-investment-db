@@ -337,6 +337,220 @@ class TestVerifyGates(unittest.TestCase):
             self.assertTrue(any("L2-DUAL-TRACK" in e and "bad_api.py" in e for e in res_bad.errors))
             self.assertTrue(any("L2-DUAL-TRACK" in e and "bad_group.py" in e for e in res_bad.errors))
 
+    def test_rfc_approval_blocks_completed_and_draft_mentions_of_approved(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_minimal_repo(root)
+            # Completed RFC whose body says "Draft → Approved" MUST fail (RFC-004 bug)
+            (root / "docs/rfcs/RFC-004-fake.md").write_text(
+                "# RFC-004\n- **状态**：`Completed`（已归档）\n\n> 待批准（`Draft → Approved`）\n",
+                encoding="utf-8",
+            )
+            ok, msg = verify._validate_rfc_approval(root, "RFC-004")
+            self.assertFalse(ok)
+            self.assertIn("Completed", msg)
+
+            # Draft RFC with TEMPLATE options hint MUST fail
+            (root / "docs/rfcs/RFC-006-fake.md").write_text(
+                "# RFC-006\n- **状态**：`Draft` <!-- 可选：Draft / Approved / In Progress -->\n",
+                encoding="utf-8",
+            )
+            ok2, _ = verify._validate_rfc_approval(root, "RFC-006")
+            self.assertFalse(ok2)
+
+    def test_rfc_unlock_path_binding_and_virtual_clock_locked(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_minimal_repo(root)
+            (root / "modules/virtual_clock").mkdir(parents=True)
+            (root / "modules/virtual_clock/clock.py").write_text("X = 1\n", encoding="utf-8")
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "T"], cwd=root, check=True)
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            # virtual_clock MUST be treated as locked
+            (root / "modules/virtual_clock/clock.py").write_text("X = 2\n", encoding="utf-8")
+            res_vc = verify.check_locked_zones(root)
+            self.assertFalse(res_vc.passed)
+            self.assertTrue(any("modules/virtual_clock/clock.py" in e for e in res_vc.errors))
+
+            # Approved RFC authorizing only contracts/ MUST reject virtual_clock/
+            (root / "docs/rfcs/RFC-007-demo.md").write_text(
+                "# RFC-007\n- **状态**：`Approved`\n- **允许解锁路径**：`contracts/`\n",
+                encoding="utf-8",
+            )
+            ok_wrong, detail = verify._validate_rfc_approval(
+                root, "RFC-007", locked_hits=["modules/virtual_clock/clock.py"]
+            )
+            self.assertFalse(ok_wrong)
+            self.assertIn("does not authorize", detail)
+            ok_right, _ = verify._validate_rfc_approval(
+                root, "RFC-007", locked_hits=["contracts/new_schema.sql"]
+            )
+            self.assertTrue(ok_right)
+
+            # Approved RFC stating 否 / 无 MUST reject any locked path
+            (root / "docs/rfcs/RFC-008-no.md").write_text(
+                "# RFC-008\n- **状态**：`Approved`\n- **是否涉及 `locked` 锁区或 `contracts/`**：`否`\n",
+                encoding="utf-8",
+            )
+            ok_no, _ = verify._validate_rfc_approval(
+                root, "RFC-008", locked_hits=["contracts/new.sql"]
+            )
+            self.assertFalse(ok_no)
+
+    def test_governance_docs_checks_intent_board_and_arch_lock_sync(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_minimal_repo(root)
+            (root / "INTENT.md").write_text("x" * (verify.INTENT_MAX_BYTES + 10), encoding="utf-8")
+            (root / "docs/BOARD.md").write_text(
+                "*(待提交)*\n" + "y" * (verify.BOARD_MAX_BYTES + 10), encoding="utf-8"
+            )
+            (root / "ARCHITECTURE.md").write_text(
+                "# Arch\n## 4. 核心实体影响面映射表\n"
+                "| 12 | `new_core` | `modules/new_core/` | desc | dep | `locked` |\n",
+                encoding="utf-8",
+            )
+            res = verify.check_governance_docs(root)
+            self.assertFalse(res.passed)
+            self.assertTrue(any("INTENT.md" in e for e in res.errors))
+            self.assertTrue(any("docs/BOARD.md" in e and "bytes" in e for e in res.errors))
+            self.assertTrue(any("*(待提交)*" in e for e in res.errors))
+            self.assertTrue(any("modules/new_core/" in e for e in res.errors))
+
+    def test_file_bloat_hard_fails_new_oversized_py_and_js(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_minimal_repo(root)
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "T"], cwd=root, check=True)
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            big_py = root / "modules/delta_monitor/huge.py"
+            big_py.write_text("\n".join(f"x_{i} = {i}" for i in range(805)) + "\n", encoding="utf-8")
+            big_js = root / "modules/web_console/static/js/huge.js"
+            big_js.parent.mkdir(parents=True)
+            big_js.write_text("\n".join(f"const v_{i} = {i};" for i in range(805)) + "\n", encoding="utf-8")
+
+            # strict=False MUST STILL hard-fail for NEW >800L .py and .js files
+            res = verify.check_file_bloat(root, strict=False)
+            self.assertFalse(res.passed)
+            self.assertTrue(any("huge.py" in e for e in res.errors))
+            self.assertTrue(any("huge.js" in e for e in res.errors))
+
+    def test_red_team_rfc_unlock_parenthetical_fail_closed_and_glob_boundary(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_minimal_repo(root)
+
+            # Backticks inside parenthetical notes MUST NOT authorize paths
+            (root / "docs/rfcs/RFC-010-paren.md").write_text(
+                "# RFC-010\n- **状态**：`Approved`\n"
+                "- **允许解锁路径**：`无`（严禁修改 `modules/metrics_engine/`）\n",
+                encoding="utf-8",
+            )
+            ok_paren, _ = verify._validate_rfc_approval(
+                root, "RFC-010", locked_hits=["modules/metrics_engine/calc.py"]
+            )
+            self.assertFalse(ok_paren)
+
+            # Overly broad `modules/` or `..` MUST be rejected
+            (root / "docs/rfcs/RFC-011-broad.md").write_text(
+                "# RFC-011\n- **状态**：`Approved`\n"
+                "- **允许解锁路径**：`modules/` `../contracts/`\n",
+                encoding="utf-8",
+            )
+            ok_broad, _ = verify._validate_rfc_approval(
+                root, "RFC-011", locked_hits=["modules/metrics_engine/calc.py"]
+            )
+            self.assertFalse(ok_broad)
+
+            # Missing 允许解锁路径 when 是否涉及锁区 is 无 or 是 MUST fail closed
+            (root / "docs/rfcs/RFC-012-missing.md").write_text(
+                "# RFC-012\n- **状态**：`Approved`\n"
+                "- **是否涉及 `locked` 锁区或 `contracts/`**：`无`\n",
+                encoding="utf-8",
+            )
+            ok_wu, _ = verify._validate_rfc_approval(
+                root, "RFC-012", locked_hits=["modules/metrics_engine/calc.py"]
+            )
+            self.assertFalse(ok_wu)
+            (root / "docs/rfcs/RFC-013-yes-no-paths.md").write_text(
+                "# RFC-013\n- **状态**：`Approved`\n"
+                "- **是否涉及 `locked` 锁区或 `contracts/`**：`是`\n",
+                encoding="utf-8",
+            )
+            ok_yes, _ = verify._validate_rfc_approval(
+                root, "RFC-013", locked_hits=["modules/metrics_engine/calc.py"]
+            )
+            self.assertFalse(ok_yes)
+
+            # RFC-001 lookup MUST NOT match RFC-0010-other.md
+            (root / "docs/rfcs/RFC-0010-other.md").write_text(
+                "# RFC-0010\n- **状态**：`Approved`\n- **允许解锁路径**：`contracts/`\n",
+                encoding="utf-8",
+            )
+            ok_glob, _ = verify._validate_rfc_approval(
+                root, "RFC-001", locked_hits=["contracts/a.sql"]
+            )
+            self.assertFalse(ok_glob)
+
+    def test_red_team_rename_and_delete_caught_by_locked_and_bloat(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_minimal_repo(root)
+            base_py = root / "modules/delta_monitor/base500.py"
+            base_py.write_text("\n".join(f"v_{i} = {i}" for i in range(500)) + "\n", encoding="utf-8")
+            subprocess.run(["git", "init"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "T"], cwd=root, check=True)
+            subprocess.run(["git", "add", "."], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=root, check=True, capture_output=True)
+
+            # Rename locked file out of locked zone -> MUST still fail check_locked_zones
+            subprocess.run(
+                ["git", "mv", "modules/metrics_engine/calc.py", "modules/delta_monitor/moved.py"],
+                cwd=root,
+                check=True,
+                capture_output=True,
+            )
+            res_lock = verify.check_locked_zones(root)
+            self.assertFalse(res_lock.passed)
+            self.assertTrue(any("modules/metrics_engine/calc.py" in e for e in res_lock.errors))
+
+            # Rename 500L -> 850L -> MUST fail check_file_bloat as new >800L file
+            moved_big = root / "modules/delta_monitor/renamed850.py"
+            subprocess.run(
+                ["git", "mv", "modules/delta_monitor/base500.py", "modules/delta_monitor/renamed850.py"],
+                cwd=root,
+                check=True,
+                capture_output=True,
+            )
+            moved_big.write_text("\n".join(f"v_{i} = {i}" for i in range(850)) + "\n", encoding="utf-8")
+            subprocess.run(["git", "add", "modules/delta_monitor/renamed850.py"], cwd=root, check=True)
+            res_bloat = verify.check_file_bloat(root, strict=False)
+            self.assertFalse(res_bloat.passed)
+            self.assertTrue(any("renamed850.py" in e for e in res_bloat.errors))
+
+    def test_governance_docs_catches_dropped_locked_status_in_arch_table(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_minimal_repo(root)
+            (root / "ARCHITECTURE.md").write_text(
+                "# Arch\n"
+                "| 1 | `core_store` | `modules/core_store/` | desc | dep | `verified` |\n"
+                "## 4. 核心实体影响面映射表\n",
+                encoding="utf-8",
+            )
+            res = verify.check_governance_docs(root)
+            self.assertFalse(res.passed)
+            self.assertTrue(any("modules/core_store/" in e for e in res.errors))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,10 +1,11 @@
 # RFC-00X：<特性名称>
 
-- **状态**：`Draft`（可选：`Draft` / `Approved` / `In Progress` / `Completed` / `Superseded`）
+- **状态**：`Draft` <!-- 可选值：Draft / Approved / In Progress / Completed / Superseded -->
 - **目标版本（Target Release）**：`v2.x.y`（发布版本号与不可变 `RFC-00X` 编号解耦，允许临时插队重排，交付合入 `main` 时打 Tag 落定）
 - **提出日期**：YYYY-MM-DD
 - **所属里程碑**：<对应 ROADMAP.md 中的 Epic / Milestone>
-- **是否涉及 `locked` 锁区或 `contracts/`**：`否` / `是（列出具体路径，需 Owner 明确批准解锁）`
+- **是否涉及 `locked` 锁区或 `contracts/`**：`否` / `是`
+- **允许解锁路径**：`无` <!-- 若涉及锁区，必须用反引号列出允许修改的具体路径或目录前缀，如 `contracts/` `modules/core_store/config.py`，由 scripts/verify.py 强制校验 -->
 - **计划开发分支**：`feat/rfc-00x-<slug>`
 
 > **填写铁律**：本阶段**只做宽设计，不写业务代码**。目的是在动第一行代码前锁死终局数据结构、扩展接缝与跨模块影响面，杜绝 AI 局部偷懒与后升级顾此失彼。
