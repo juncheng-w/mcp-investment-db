@@ -22,6 +22,13 @@ _VOCAB_FIELD_TO_KEY: dict[str, str] = {
     "confidence": "confidence_levels",
     "holding_horizon": "holding_horizons",
     "source_channel": "source_channels",
+    "claim_type": "claim_types",
+    "uncertainty_band": "uncertainty_bands",
+    "claim_status": "claim_statuses",
+    "horizon_precision": "horizon_precisions",
+    "impact_direction": "impact_directions",
+    "impact_weight": "impact_weights",
+    "event_source": "event_sources",
 }
 
 

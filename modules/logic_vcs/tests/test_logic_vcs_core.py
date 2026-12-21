@@ -26,7 +26,7 @@ from modules.logic_vcs import (
     time_travel,
     verify_chain,
 )
-from modules.logic_vcs.schema import EXPECTED_TABLES
+from modules.logic_vcs.schema import ALL_VCS_TABLES, EXPECTED_TABLES
 
 
 def _make_config(tmp: Path):
@@ -63,7 +63,8 @@ class TestLogicVcsCore(unittest.TestCase):
                         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';"
                     ).fetchall()
                 }
-                self.assertEqual(tables, EXPECTED_TABLES)
+                self.assertEqual(tables, ALL_VCS_TABLES)
+                self.assertTrue(EXPECTED_TABLES.issubset(tables))
 
                 c = record_commit(
                     cfg,

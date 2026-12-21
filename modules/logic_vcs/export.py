@@ -133,3 +133,138 @@ def export_backtest_dataset(
         "include_backfilled": include_backfilled,
         "row_count": len(records),
     }
+
+
+CLAIMS_CALIBRATION_COLUMNS: tuple[str, ...] = (
+    "claim_id",
+    "claim_group_id",
+    "supersedes_claim_id",
+    "scope",
+    "target_id",
+    "branch",
+    "claim_type",
+    "short_label",
+    "as_of_date",
+    "horizon_start_date",
+    "horizon_end_date",
+    "horizon_precision",
+    "review_date",
+    "prob_estimate",
+    "uncertainty_band",
+    "status",
+    "resolved_at",
+    "days_to_resolution",
+    "impact_count",
+    "reinforce_count",
+    "challenge_count",
+    "invalidate_count",
+    "created_commit_id",
+    "resolved_by_commit_id",
+    "recorded_at",
+)
+
+
+def export_claims_calibration(
+    config: AppConfig,
+    *,
+    output_path: Path,
+    fmt: str = "jsonl",
+    branch: str = DEFAULT_BRANCH,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Export deterministic claims calibration dataset (JSONL or CSV) for future Brier scoring."""
+    from datetime import date
+    from .claims import _claims_tables_exist
+
+    norm_fmt = str(fmt or "jsonl").strip().lower()
+    if norm_fmt not in {"jsonl", "csv"}:
+        raise LogicVcsError(f"Unsupported export format: {fmt!r} (expected 'jsonl' or 'csv')")
+    norm_branch = validate_branch(branch)
+    resolved_db = resolve_vcs_db_path(config, db_path)
+    if not resolved_db.is_file():
+        raise LogicVcsError(f"Logic VCS database does not exist: {resolved_db}")
+
+    records: list[dict[str, Any]] = []
+    conn = get_vcs_connection(config, db_path=resolved_db, read_only=True)
+    try:
+        if _claims_tables_exist(conn):
+            rows = conn.execute(
+                "SELECT * FROM logic_claims WHERE branch = ? ORDER BY as_of_date ASC, claim_id ASC",
+                (norm_branch,),
+            ).fetchall()
+            imp_stats: dict[str, dict[str, int]] = {}
+            for ir in conn.execute(
+                "SELECT claim_id, impact_direction, COUNT(*) AS cnt FROM claim_event_impacts "
+                "GROUP BY claim_id, impact_direction"
+            ).fetchall():
+                cid_s = str(ir["claim_id"])
+                bucket = imp_stats.setdefault(
+                    cid_s, {"total": 0, "reinforces": 0, "challenges": 0, "invalidates": 0}
+                )
+                cnt = int(ir["cnt"])
+                bucket["total"] += cnt
+                d_key = str(ir["impact_direction"])
+                if d_key in bucket:
+                    bucket[d_key] += cnt
+
+            for r in rows:
+                cid_s = str(r["claim_id"])
+                stats = imp_stats.get(cid_s, {"total": 0, "reinforces": 0, "challenges": 0, "invalidates": 0})
+                d_res: int | None = None
+                if r["resolved_at"]:
+                    d_res = (
+                        date.fromisoformat(str(r["resolved_at"])[:10])
+                        - date.fromisoformat(str(r["as_of_date"])[:10])
+                    ).days
+                records.append(
+                    {
+                        "claim_id": cid_s,
+                        "claim_group_id": r["claim_group_id"],
+                        "supersedes_claim_id": r["supersedes_claim_id"],
+                        "scope": r["scope"],
+                        "target_id": r["target_id"],
+                        "branch": r["branch"],
+                        "claim_type": r["claim_type"],
+                        "short_label": r["short_label"],
+                        "as_of_date": r["as_of_date"],
+                        "horizon_start_date": r["horizon_start_date"],
+                        "horizon_end_date": r["horizon_end_date"],
+                        "horizon_precision": r["horizon_precision"],
+                        "review_date": r["review_date"],
+                        "prob_estimate": r["prob_estimate"],
+                        "uncertainty_band": r["uncertainty_band"],
+                        "status": r["status"],
+                        "resolved_at": r["resolved_at"],
+                        "days_to_resolution": d_res,
+                        "impact_count": stats["total"],
+                        "reinforce_count": stats["reinforces"],
+                        "challenge_count": stats["challenges"],
+                        "invalidate_count": stats["invalidates"],
+                        "created_commit_id": r["created_commit_id"],
+                        "resolved_by_commit_id": r["resolved_by_commit_id"],
+                        "recorded_at": r["recorded_at"],
+                    }
+                )
+    finally:
+        conn.close()
+
+    out_path = Path(output_path).resolve()
+    if norm_fmt == "jsonl":
+        body = "".join(json.dumps(rec, ensure_ascii=False) + "\n" for rec in records)
+        atomic_write_text(out_path, body)
+    else:
+        import io
+
+        buf = io.StringIO()
+        writer = csv.DictWriter(buf, fieldnames=list(CLAIMS_CALIBRATION_COLUMNS), lineterminator="\n")
+        writer.writeheader()
+        for rec in records:
+            writer.writerow(rec)
+        atomic_write_text(out_path, buf.getvalue())
+
+    return {
+        "output_path": str(out_path),
+        "format": norm_fmt,
+        "branch": norm_branch,
+        "row_count": len(records),
+    }
