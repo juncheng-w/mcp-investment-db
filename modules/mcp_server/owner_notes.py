@@ -28,6 +28,11 @@ from modules.briefing_engine import (
 from modules.core_store import AppConfig, get_db_connection, get_logger, load_archetypes, validate_ticker
 from modules.core_store.logging_utils import utc_now_iso
 from modules.core_store.manifest import atomic_write_text, file_lock
+from modules.logic_vcs.bridge import (
+    list_rollback_commits, record_owner_rollback_commit, resolve_rollback_source,
+    sync_and_record_owner_commit, validate_and_pack_vcs_metadata,
+)
+from modules.logic_vcs.vocab import LogicVcsError
 from modules.qualitative_curator import ALLOWED_RISK_TRAITS
 
 ALLOWED_SCOPES = frozenset({"ticker", "macro", "theme"})
@@ -923,6 +928,8 @@ def propose_owner_note_update(
     archetype: str | None = None,
     patch_mode: str = "replace",
     section_edits: list[dict[str, str]] | None = None,
+    driver_category: str | None = None, stance: str | None = None, confidence: str | None = None,
+    holding_horizon: str | None = None, next_review_date: str | None = None, display_title: str | None = None,
 ) -> dict[str, Any]:
     """
     第一阶段（Dry-Run 预览）：
@@ -1068,6 +1075,13 @@ def propose_owner_note_update(
 
     diff_preview, diff_stats = _build_unified_diff(existing_md, proposed_md, note_path.name)
 
+    try:
+        vcs_meta = validate_and_pack_vcs_metadata(
+            config, driver_category=driver_category, stance=stance, confidence=confidence,
+            holding_horizon=holding_horizon, next_review_date=next_review_date, display_title=display_title,
+        )
+    except LogicVcsError as exc:
+        raise OwnerNotesError(str(exc)) from exc
     proposal_id = f"{target['proposal_prefix']}{uuid.uuid4().hex[:10]}"
     proposal = {
         "schema_version": "1.2.0",
@@ -1088,6 +1102,7 @@ def propose_owner_note_update(
         "diff_stats": diff_stats,
         "existing_content": existing_md,
         "proposed_content": proposed_md,
+        "vcs_meta": vcs_meta,
     }
     p_path = _proposals_dir(config) / f"{proposal_id}.json"
     with file_lock(config.owner_notes_dir / f".{target['history_prefix']}lock"):
@@ -1205,9 +1220,14 @@ def commit_owner_note_update(
                     conn.commit()
                 finally:
                     conn.close()
+        vcs_res = sync_and_record_owner_commit(
+            config, scope=target["scope"], target_id=target["target_id"],
+            prev_md=current_md, new_md=proposal["proposed_content"], proposal=proposal,
+        )
         proposal["status"] = "committed"
         proposal["committed_at"] = utc_now_iso()
         proposal["backup_snapshot"] = backup_path_str
+        proposal["logic_commit_id"] = vcs_res["logic_commit_id"]
         _atomic_write(p_path, json.dumps(proposal, ensure_ascii=False, indent=2) + "\n")
         _supersede_pending_proposals(
             config,
@@ -1228,6 +1248,8 @@ def commit_owner_note_update(
         "note_path": str(note_path),
         "backup_snapshot": backup_path_str,
         "committed_at": proposal["committed_at"],
+        "logic_commit_id": vcs_res["logic_commit_id"],
+        "upstream_refs": vcs_res["upstream_refs"],
     }
     if target["scope"] in ("macro", "theme"):
         resp["affected_tickers"] = find_affected_tickers_for_scope(
@@ -1245,6 +1267,7 @@ def rollback_owner_note(
     scope: str = "ticker",
     theme_id: str | None = None,
     snapshot_filename: str | None = None,
+    commit_id: str | None = None,
     confirmed: bool = False,
 ) -> dict[str, Any]:
     """查看 _history/ 历史快照或将指定层级驾驶舱文件回退到指定备份（默认 Dry-Run 列出备份）。"""
@@ -1262,7 +1285,8 @@ def rollback_owner_note(
         if hist_dir.is_dir()
         else []
     )
-    if not snapshots:
+    available_commits = list_rollback_commits(config, scope=target["scope"], target_id=target["target_id"])
+    if not snapshots and not available_commits:
         raise OwnerNotesError(f"{target['target_id']} 尚无历史快照可回退")
 
     if not confirmed:
@@ -1275,27 +1299,24 @@ def rollback_owner_note(
             "available_snapshots": [
                 {"filename": p.name, "size_bytes": p.stat().st_size} for p in snapshots[:15]
             ],
-            "next_step_instruction": "如需回退，请指定 snapshot_filename（不传默认最近一版）并确认 confirmed=True。",
+            "available_commits": available_commits,
+            "next_step_instruction": "如需回退，请指定 commit_id 或 snapshot_filename（不传默认最近一版快照）并确认 confirmed=True。",
         }
 
-    if snapshot_filename:
-        cand_name = Path(snapshot_filename).name
-        if not snap_name_re.fullmatch(cand_name):
-            raise OwnerNotesError(f"找不到有效历史快照: {snapshot_filename}")
-        target_snap = hist_dir / cand_name
-    else:
-        target_snap = snapshots[0]
-    if not target_snap.is_file():
-        raise OwnerNotesError(f"找不到有效历史快照: {snapshot_filename}")
+    try:
+        restored_content, restored_from_label = resolve_rollback_source(
+            config, scope=target["scope"], target_id=target["target_id"], hist_dir=hist_dir,
+            snap_name_re=snap_name_re, snapshots=snapshots, snapshot_filename=snapshot_filename, commit_id=commit_id,
+        )
+    except LogicVcsError as exc:
+        raise OwnerNotesError(str(exc)) from exc
 
     note_path: Path = target["note_path"]
     with file_lock(config.owner_notes_dir / f".{prefix}lock"):
-        if note_path.is_file():
+        prev_md = note_path.read_text(encoding="utf-8") if note_path.is_file() else None
+        if prev_md is not None:
             ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-            pre_rollback_bak = hist_dir / f"{prefix}{ts}_pre_rollback.md"
-            _atomic_write(pre_rollback_bak, note_path.read_text(encoding="utf-8"))
-
-        restored_content = target_snap.read_text(encoding="utf-8")
+            _atomic_write(hist_dir / f"{prefix}{ts}_pre_rollback.md", prev_md)
         _atomic_write(note_path, restored_content)
         if target["scope"] == "ticker" and target["ticker"]:
             arch_match = _CONFIRMED_ARCHETYPE_RE.search(restored_content)
@@ -1304,19 +1325,23 @@ def rollback_owner_note(
                 conn = get_db_connection(config)
                 try:
                     conn.execute(
-                        "UPDATE companies SET archetype = ?, archetype_confirmed_by_owner = 1, updated_at = ? "
-                        "WHERE ticker = ?",
+                        "UPDATE companies SET archetype = ?, archetype_confirmed_by_owner = 1, updated_at = ? WHERE ticker = ?",
                         (arch_match.group(1), utc_now_iso(), target["ticker"]),
                     )
                     conn.commit()
                 finally:
                     conn.close()
+        vcs_rb = record_owner_rollback_commit(
+            config, scope=target["scope"], target_id=target["target_id"],
+            prev_md=prev_md, restored_md=restored_content, restored_from=restored_from_label, reverted_commit_id=commit_id,
+        )
     return {
         "status": "rolled_back",
         "scope": target["scope"],
         "target_id": target["target_id"],
         "ticker": target["ticker"],
         "theme_id": target["theme_id"],
-        "restored_from": target_snap.name,
+        "restored_from": restored_from_label,
+        "logic_commit_id": vcs_rb["logic_commit_id"],
         "note_path": str(note_path),
     }
