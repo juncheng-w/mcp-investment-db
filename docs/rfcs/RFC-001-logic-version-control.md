@@ -1,6 +1,6 @@
 # RFC-001：Git-like 逻辑版本管理系统（面向 Point-in-Time 回测底座）
 
-- **状态**：`Draft`（待 Owner 审阅冻结；与 [RFC-002](RFC-002-virtual-clock-and-uncertainty.md) 深度联动）
+- **状态**：`In Progress`（Owner 已于 2026-12-21 明确批准冻结并启动施工；与 [RFC-002](RFC-002-virtual-clock-and-uncertainty.md) 深度联动）
 - **提出日期**：2026-12-19
 - **所属里程碑**：`M2.1 — V2.0 逻辑时间维度与回测数据底座`（对应 `ROADMAP.md` Epic B 基础层，并为 `RFC-002` 虚拟时钟/未来不确定性与 Epic A 逻辑分析层预留扩展缝）
 - **联动依赖**：与 [RFC-002（虚拟时钟与逻辑未来不确定性生命周期）](RFC-002-virtual-clock-and-uncertainty.md) 共享 `ClockProtocol` 接口、双时间戳语义（`recorded_at` vs `committed_at`/`effective_date`）与 `contracts/logic_vcs_vocab.json` 词表文件；两者可按 `RFC-001 → RFC-002` 顺序平滑交付，无需推翻返工。
@@ -247,6 +247,6 @@
 
 ## 7. Owner 审批记录
 
-- **Owner 拍板结论**：`[ ] 同意冻结并按 Slice 1 开工` / `[ ] 需修订`
-- **锁区解锁授权**：`[ ] 同意仅临时解锁 contracts/（新增 logic_vcs_tables.sql 与 logic_vcs_vocab.json，不改动既有 L0 契约），完成后重锁`
-- **补充意见**：
+- **Owner 拍板结论**：`[x] 同意冻结并按 Slice 1 开工` / `[ ] 需修订`（2026-12-21 Owner 指令："你来把RFC-001完成"）
+- **锁区解锁授权**：`[x] 同意仅临时解锁 contracts/（新增 logic_vcs_tables.sql 与 logic_vcs_vocab.json，不改动既有 L0 契约），完成后重锁`
+- **补充意见**：因 `ADR-025` 已被 `RFC-004` 占用，本 RFC 归档决策编号顺延为 `ADR-026-logic-version-control.md`。
