@@ -27,7 +27,7 @@
 - **`verified` 模块**（`qualitative_curator`、`briefing_engine`、`delta_monitor`、`mcp_server`、`logic_vcs`、`web_console`）：按路径 A 最小化修复或按已批 RFC 切片演进，改后必过 `python3 scripts/verify.py`（触及 `mcp_server`/`web_console` 后重启服务）。
 
 ### 2.2 六条硬红线
-1. **依赖受控管理（`ADR-024`）**：V1 既有 8 模块基于 Python 标准库实现；进入 2.0 后不再受“强行保持轻量”约束，但新增任何第三方依赖或重型组件仍须在 RFC 中说明理由与替代方案、经 Owner 明确批准，并在依赖清单锁定版本。
+1. **依赖受控管理（`ADR-024`）**：进入 2.0 后不再强求“零依赖”，**优先善用成熟开源、不重复造轮子**；新增任何第三方依赖或重型组件仍须在 RFC 中说明选型对比、体量与替代方案、经 Owner 明确批准，并在依赖清单锁定版本。
 2. **数据真实性红线**：严禁静默 `except: pass`、严禁编造数字、严禁给缺失字段瞎填 `0`（唯一例外：`metrics_engine` 已严格约束“同期锚点齐全且金融负债标签全为空”才判 `total_debt = 0.0`）。
 3. **保留中国内地云端 Yahoo 429 兜底**：`market_ingestor` 内置了 `urllib` 遇 429 时自动回退系统 `curl --http2` 的机制，**严禁删改或退回纯 `urllib`**。
 4. **绝不泄露密钥与隐私**：严禁把 `.env` 里的 API Key、OAuth 密钥、PIN 码或公网域名打印到对话、日志、代码或 Git 提交中。
@@ -52,7 +52,7 @@
 
 ### Step 0：新对话接手体检（分级按需读取，省 Token）
 每次新对话接手需求，**先读最小必要上下文**，严禁靠猜或要求 Owner 从头复述背景：
-1. **必读基础（路径 A 轻维修 / 日常排障）**：[INTENT.md](INTENT.md)（六大原则与绿/黄/红灯裁量矩阵）与 [docs/BOARD.md](docs/BOARD.md)（极薄活看板：当前聚焦、未清技术债、交接备忘）。
+1. **必读基础（路径 A 轻维修 / 日常排障）**：[INTENT.md](INTENT.md)（七大原则与绿/黄/红灯裁量矩阵）与 [docs/BOARD.md](docs/BOARD.md)（极薄活看板：当前聚焦、未清技术债、交接备忘）。
 2. **扩展必读（路径 B 写 RFC / 跨模块改造 / 触及锁区）**：在 1 的基础上补读 [ARCHITECTURE.md](ARCHITECTURE.md)（模块状态与 Impact Map）、[ROADMAP.md](ROADMAP.md) 与 [DECISIONS.md](DECISIONS.md) 索引表，以及当前活跃 RFC（若有）。
 3. **只读探查库内状态**：优先用只读短命令 `python3 scripts/dev_inspect.py overview | vcs-audit | ticker <T> | claims-due`。
 4. **线上排障/部署/数据改动前只读体检**：

@@ -66,7 +66,7 @@
 ```text
 /opt/harness/
 ├── STANDARDS.md             # 最高工程宪法（仅 Owner 可修改）
-├── INTENT.md                # 六大核心设计原则、冲突排序与 AI 裁量矩阵
+├── INTENT.md                # 七大核心设计原则、冲突排序与 AI 裁量矩阵
 ├── SPEC.md                  # 业务需求说明书与非目标
 ├── ARCHITECTURE.md          # 本文件：当前架构、模块状态与 Impact Map
 ├── DECISIONS.md             # 架构决策总索引（ADR 精简目录，< 25 KB）

@@ -133,7 +133,7 @@ python3 scripts/verify.py --fast   # 仅秒级静态门禁
 ## 核心文档导航
 
 1. [`STANDARDS.md`](STANDARDS.md) — 多 Agent 模块化工程宪法
-2. [`INTENT.md`](INTENT.md) — 六大核心设计原则与 AI 三色裁量矩阵
+2. [`INTENT.md`](INTENT.md) — 七大核心设计原则与 AI 三色裁量矩阵
 3. [`SPEC.md`](SPEC.md) — 业务规格、原型分类与非目标边界
 4. [`ARCHITECTURE.md`](ARCHITECTURE.md) — 模块拆分、数据流向、锁区状态表与 Impact Map
 5. [`DECISIONS.md`](DECISIONS.md) — 架构决策总索引（`ADR-001` ~ `ADR-030`）
