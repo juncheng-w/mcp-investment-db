@@ -1,7 +1,7 @@
 # AI Agent 协作与运维工作流手册（AGENTS.md）
 
 > **适用对象**：在云服务器（`/opt/harness`）或本地工作区接手本项目的任何新对话 AI Agent（如 Antigravity / 其他编程 Agent）。  
-> **生效顺序**：动手前**必须先读本文件**，并严格遵守最高工程宪法 [STANDARDS.md](STANDARDS.md)、设计意图与自主裁量边界 [INTENT.md](INTENT.md)、系统架构与影响面地图 [ARCHITECTURE.md](ARCHITECTURE.md)、决策索引 [DECISIONS.md](DECISIONS.md)、业务规格 [SPEC.md](SPEC.md)、演进路线 [ROADMAP.md](ROADMAP.md) 与动态看板 [docs/BOARD.md](docs/BOARD.md)。如本文件与 `STANDARDS.md` 冲突，以 `STANDARDS.md` 为准。
+> **生效顺序**：动手前**必须先读本文件**，并严格遵守最高工程宪法 [STANDARDS.md](STANDARDS.md)、设计意图与自主裁量边界 [INTENT.md](INTENT.md)、系统架构与影响面地图 [ARCHITECTURE.md](ARCHITECTURE.md)、决策索引 [DECISIONS.md](DECISIONS.md)、业务规格 [SPEC.md](SPEC.md)、演进路线 [ROADMAP.md](ROADMAP.md) 与动态看板 [docs/BOARD.md](docs/BOARD.md)；凡涉及 LLM 提示词或结构化输出 Schema 的开发与审查，必读 [docs/PROMPT_ENGINEERING.md](docs/PROMPT_ENGINEERING.md)。如本文件与 `STANDARDS.md` 冲突，以 `STANDARDS.md` 为准。
 
 ---
 
@@ -72,16 +72,15 @@ tail -n 60 /opt/harness/data/_mcp_state/jobs.json 2>/dev/null || true
 - **路径 B — 锁区变更 / 破坏性契约 / 新增重型依赖**：
   - **强制宽设计（先对齐，再解锁）**：复制 [docs/rfcs/TEMPLATE.md](docs/rfcs/TEMPLATE.md) 新建 `docs/rfcs/RFC-00X-<slug>.md`（明确终局数据模型、扩展接缝、Impact Matrix 与垂直切片），等待 Owner 明确拍板并标记 `状态: Approved/In Progress` 与 `允许解锁路径` 后，才允许动锁区代码。
 
-### Step 2：分支隔离 + 窄施工 + 五条反偷懒纪律
+### Step 2：分支隔离 + 窄施工 + 四条反偷懒纪律
 1. **分支与后悔药**：
    - 2.0 特性一律在独立分支（如 `feat/rfc-001-<slug>`）开发，每次只领 **1 个 Slice**，验收通过再合并 `main`，保护线上 `v1.0.x` 稳定运行。
    - 改动前确保 `git status` 干净；涉及 SQLite 迁移前必须先冷备 `data/02_metrics_db/metrics.sqlite` 至 `.backups/<YYYYMMDD_HHMMSS>/`。
-2. **五条反偷懒纪律（写代码时严守）**：
+2. **四条反偷懒纪律（写代码时严守）**：
    - **禁止降级数据结构**：必须按已批准 RFC 的终局 Schema 与扩展接缝实现，严禁为了图省事把配置写死或硬编码 `if/else`。
    - **禁止漏改消费者**：凡改到 `ARCHITECTURE.md` Impact Map 中的核心实体，必须按勾选清单同步处理全部消费者。
    - **禁止继续膨胀上帝文件**：严禁把新业务域逻辑继续堆进已超 `800` 行的历史大文件（如 `tools.py`、`briefing.py`、`owner_notes.py`、`web_ui.py`）；新能力必须落入独立新模块或拆分后的子模块。
    - **禁止遗留未登记的双轨僵尸代码**：新逻辑替代旧路径时，按 RFC 明确节点删除旧代码；确需暂缓清理的债必须登记进 [docs/BOARD.md](docs/BOARD.md) 的《已知技术债台账》。
-   - **禁止让 LLM 直填有歧义的内部枚举或符号**（防极性反转铁律）：凡新增/修改面向 LLM 的结构化输出 Schema，必须遵守三点：① **输出层与存储层分离**——用带明确主语的直觉词（如 `impact_on_thesis: favorable|unfavorable`），严禁把无主语内部枚举（`reinforces`/`challenges`）直接贴在负面风险规则旁；② **配齐双字段交叉对账**——影响灯色/极性/状态的分类必须额外输出直觉结果（如 `expected_verdict_now` / `expected_light`），由确定性代码验算并拦截矛盾；③ **过“删说明测试”**——删掉提示词长警告后，光看字段名+枚举值+邻近标题不会答反。
 3. **补齐离线单测**：每个 Slice 或 Bug 修复必须在对应 `tests/` 覆盖正常路径 + 至少 2 个异常/边界场景。
 
 ### Step 3：一键机器门禁 + 异脑红队审查（双重防线）
