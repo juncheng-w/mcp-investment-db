@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from pathlib import Path
 from typing import Any
 
 from modules.core_store import load_config
@@ -12,7 +13,7 @@ from modules.virtual_clock.clock import ResearchClock
 
 from .registry import load_catalog
 from .schema import query_series_history
-from .sync import diagnose_sources, sync_series
+from .sync import diagnose_sources, import_raw_payload, sync_series
 
 
 def _print_list(as_json: bool) -> int:
@@ -112,6 +113,15 @@ def main(argv: list[str] | None = None) -> int:
     p_show.add_argument("--limit", type=int, default=12)
     p_show.add_argument("--json", action="store_true")
 
+    p_imp = sub.add_parser("import", help="Import externally fetched raw JSON (e.g. pushed via SSH).")
+    p_imp.add_argument("series_id", help="Canonical series ID.")
+    p_imp.add_argument("--provider", default="eia_v2", choices=["eia_v2", "manual_json"])
+    src_grp = p_imp.add_mutually_exclusive_group(required=True)
+    src_grp.add_argument("--file", type=Path, help="Path to raw JSON file.")
+    src_grp.add_argument("--stdin", action="store_true", help="Read raw JSON payload from stdin.")
+    p_imp.add_argument("--no-raw", action="store_true", help="Skip archiving raw payload.")
+    p_imp.add_argument("--json", action="store_true")
+
     args = parser.parse_args(argv)
     config = load_config()
 
@@ -140,6 +150,24 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"  obs={r['obs_date']} vintage={r['vintage_date']} ({r['vintage_precision']:<9s}) "
                 f"val={r['value']} {r['unit']} src={r['source_provider']}"
+            )
+        return 0
+    if args.command == "import":
+        raw_bytes = sys.stdin.buffer.read() if args.stdin else args.file.read_bytes()
+        rep = import_raw_payload(
+            config,
+            canonical_id=args.series_id,
+            provider_id=args.provider,
+            raw_bytes=raw_bytes,
+            save_raw=not args.no_raw,
+        )
+        if args.json:
+            print(json.dumps(rep, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"[OK ] Imported {rep['canonical_id']} via {rep['provider']}: "
+                f"val={rep['latest_value']} {rep['unit']} @ {rep['latest_obs_date']} "
+                f"(+{rep['rows_inserted']}/{rep['fetched_rows']} rows)"
             )
         return 0
     return 1

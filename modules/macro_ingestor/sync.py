@@ -14,8 +14,9 @@ from modules.core_store.manifest import atomic_write_text, file_lock
 from modules.virtual_clock import ClockProtocol, ResearchClock, assert_live_network_allowed, format_utc_iso
 
 from .adapters import SeriesAdapter, build_default_adapters
+from .adapters.eia_v2 import parse_eia_v2_payload
 from .http_client import apply_proxy_env_if_missing, scrub_url_secrets
-from .models import MacroIngestError, RawObservation, SeriesDefinition, validate_series_key
+from .models import MacroIngestError, RawObservation, SeriesDefinition, parse_finite_float, validate_series_key
 from .registry import compute_derived_observations, load_catalog
 from .schema import (
     _open_rw,
@@ -465,4 +466,125 @@ def diagnose_sources(
         "db_path": str(resolve_macro_db_path(config, db_path)),
         "adapters": adapter_status,
         "series": series_reports,
+    }
+
+
+_MAX_IMPORT_BYTES = 10 * 1024 * 1024
+
+
+def import_raw_payload(
+    config: AppConfig,
+    *,
+    canonical_id: str,
+    provider_id: str,
+    raw_bytes: bytes,
+    catalog_path: Path | None = None,
+    db_path: Path | None = None,
+    clock: ClockProtocol | None = None,
+    save_raw: bool = True,
+) -> dict[str, Any]:
+    """Import an externally fetched raw payload (e.g. pushed from Win11) into macro_series.sqlite."""
+    if len(raw_bytes) > _MAX_IMPORT_BYTES:
+        raise MacroIngestError(f"Import payload exceeded {_MAX_IMPORT_BYTES} bytes safety cap")
+    cid = validate_series_key(canonical_id)
+    pid = str(provider_id or "").strip().lower()
+    clk = clock or ResearchClock.live()
+    as_of_date = clk.as_of_date()
+    catalog = load_catalog(catalog_path)
+    if cid not in catalog:
+        raise MacroIngestError(f"Unknown canonical series ID: {cid}")
+    defn = catalog[cid]
+    if defn.is_derived:
+        raise MacroIngestError(f"Cannot import raw payload into derived series: {cid}")
+
+    started_at = format_utc_iso(clk.wall_now_utc())
+    scale = 1.0
+    if pid == "eia_v2":
+        pspec = next((p for p in defn.providers if p.provider == "eia_v2"), None)
+        if pspec is None:
+            raise MacroIngestError(f"Series {cid!r} has no eia_v2 binding in catalog.json")
+        route = str(pspec.ref.get("route") or "").strip().strip("/")
+        series_code = str(pspec.ref.get("series") or "").strip()
+        scale = pspec.scale
+        raw_obs = parse_eia_v2_payload(
+            raw_bytes,
+            series_code=series_code,
+            as_of_date=as_of_date,
+            release_lag_days=defn.release_lag_days,
+            scrub_fn=scrub_url_secrets,
+        )
+        scaled = _scale_observations(raw_obs, scale)
+        source_ref = f"eia_v2:{route}:{series_code}"
+    elif pid == "manual_json":
+        try:
+            payload = json.loads(raw_bytes.decode("utf-8-sig"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise MacroIngestError(f"Invalid manual_json payload: {exc}") from None
+        if not isinstance(payload, list):
+            raise MacroIngestError("manual_json payload must be a JSON array of objects")
+        scaled = []
+        for row in payload:
+            if not isinstance(row, dict):
+                continue
+            od = str(row.get("obs_date") or "").strip()[:10]
+            val = parse_finite_float(row.get("value"))
+            if not od or val is None or od > as_of_date:
+                continue
+            vd = str(row.get("vintage_date") or od).strip()[:10]
+            prec = str(row.get("vintage_precision") or "estimated").strip()
+            scaled.append(RawObservation(obs_date=od, value=val, vintage_date=vd, vintage_precision=prec))
+        if not scaled:
+            raise MacroIngestError("manual_json payload contained zero valid observations")
+        source_ref = f"manual_json:{cid}"
+    else:
+        raise MacroIngestError(f"Unsupported import provider {pid!r} (expected 'eia_v2' or 'manual_json')")
+
+    resolved = init_macro_db(config, db_path=db_path, clock=clk)
+    now_iso = format_utc_iso(clk.wall_now_utc())
+    with file_lock(macro_lock_path(config, resolved)):
+        conn = _open_rw(resolved)
+        try:
+            upsert_catalog(conn, list(catalog.values()), now_iso)
+            if save_raw:
+                _archive_raw_payload(
+                    config, cid, pid, as_of_date, raw_bytes, "json", source_ref, now_iso
+                )
+            rows_inserted = insert_observations(conn, cid, pid, source_ref, scaled, now_iso)
+            latest = max(scaled, key=lambda o: (o.obs_date, o.vintage_date))
+            record_fetch_run(
+                conn,
+                canonical_id=cid,
+                attempted_providers=[
+                    {
+                        "provider": pid,
+                        "status": "ok",
+                        "mode": "import_push",
+                        "fetched_rows": len(scaled),
+                        "inserted_rows": rows_inserted,
+                    }
+                ],
+                used_provider=pid,
+                fallback_used=False,
+                status="success",
+                rows_upserted=rows_inserted,
+                latest_obs_date=latest.obs_date,
+                latest_value=round(latest.value, 8),
+                error_message=None,
+                started_at=started_at,
+                finished_at=format_utc_iso(clk.wall_now_utc()),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+    return {
+        "canonical_id": cid,
+        "provider": pid,
+        "source_ref": source_ref,
+        "fetched_rows": len(scaled),
+        "rows_inserted": rows_inserted,
+        "latest_obs_date": latest.obs_date,
+        "latest_value": round(latest.value, 8),
+        "unit": defn.unit,
+        "db_path": str(resolved),
     }

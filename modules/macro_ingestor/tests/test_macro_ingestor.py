@@ -451,6 +451,66 @@ class TestMacroIngestor(unittest.TestCase):
             self.assertEqual(picked["source_provider"], "eia_v2")
             self.assertAlmostEqual(picked["value"], 263.1, places=4)
 
+    def test_import_raw_payload_eia_and_manual_json(self) -> None:
+        from modules.macro_ingestor import MacroIngestError
+        from modules.macro_ingestor.sync import import_raw_payload
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = self._make_workspace(tmp)
+            clk = _TestClock("2026-12-23")
+            raw_eia = json.dumps(
+                {
+                    "response": {
+                        "data": [
+                            {"period": "2026-12-04", "value": "264500"},
+                            {"period": "2026-12-11", "value": "263100"},
+                        ]
+                    }
+                }
+            ).encode("utf-8")
+            rep1 = import_raw_payload(
+                cfg,
+                canonical_id="energy.us_spr_stocks",
+                provider_id="eia_v2",
+                raw_bytes=raw_eia,
+                clock=clk,
+            )
+            self.assertEqual(rep1["rows_inserted"], 2)
+            self.assertAlmostEqual(rep1["latest_value"], 263.1, places=4)
+            # Re-importing identical payload inserts 0 rows (idempotent)
+            rep2 = import_raw_payload(
+                cfg,
+                canonical_id="energy.us_spr_stocks",
+                provider_id="eia_v2",
+                raw_bytes=raw_eia,
+                clock=clk,
+            )
+            self.assertEqual(rep2["rows_inserted"], 0)
+            obs = query_latest_series_observation(cfg, "energy.us_spr_stocks", as_of_date="2026-12-23")
+            self.assertIsNotNone(obs)
+            self.assertAlmostEqual(obs["value"], 263.1, places=4)
+            self.assertEqual(obs["source_provider"], "eia_v2")
+            # Raw archive persisted
+            archives = list((cfg.raw_vault_dir / "_macro" / "eia_v2").glob("*.json"))
+            self.assertEqual(len(archives), 1)
+            # Rejects derived target & bad provider
+            with self.assertRaises(MacroIngestError):
+                import_raw_payload(
+                    cfg,
+                    canonical_id="macro.us_core_pce_yoy",
+                    provider_id="manual_json",
+                    raw_bytes=b"[]",
+                    clock=clk,
+                )
+            with self.assertRaises(MacroIngestError):
+                import_raw_payload(
+                    cfg,
+                    canonical_id="energy.us_spr_stocks",
+                    provider_id="unknown_src",
+                    raw_bytes=b"{}",
+                    clock=clk,
+                )
+
     def test_catalog_loads_validly(self) -> None:
         cat = load_catalog()
         self.assertIn("energy.us_spr_stocks", cat)

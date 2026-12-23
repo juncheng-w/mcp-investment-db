@@ -13,6 +13,51 @@ from .base import compute_estimated_vintage
 EIA_V2_BASE_URL = "https://api.eia.gov/v2"
 
 
+def parse_eia_v2_payload(
+    raw: bytes,
+    *,
+    series_code: str,
+    as_of_date: str,
+    release_lag_days: int,
+    scrub_fn: Any | None = None,
+) -> list[RawObservation]:
+    """Parse official EIA API v2 JSON bytes into RawObservation rows (zero network)."""
+    try:
+        payload = json.loads(raw.decode("utf-8-sig"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise AdapterFetchError(f"EIA API returned invalid JSON for {series_code}: {exc}") from None
+
+    rows = (payload.get("response") or {}).get("data") if isinstance(payload, dict) else None
+    if not isinstance(rows, list):
+        err = payload.get("error") if isinstance(payload, dict) else "missing response.data"
+        safe_err = scrub_fn(str(err)) if callable(scrub_fn) else str(err)
+        raise AdapterFetchError(f"EIA API error for {series_code}: {safe_err}")
+
+    observations: list[RawObservation] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        period = str(row.get("period") or "").strip()[:10]
+        if len(period) == 7:  # monthly YYYY-MM
+            period = f"{period}-01"
+        val = parse_finite_float(row.get("value"))
+        if not period or val is None or period > as_of_date[:10]:
+            continue
+        v_date = compute_estimated_vintage(period, release_lag_days, as_of_date)
+        observations.append(
+            RawObservation(
+                obs_date=period,
+                value=val,
+                vintage_date=v_date,
+                vintage_precision="estimated",
+            )
+        )
+
+    if not observations:
+        raise AdapterFetchError(f"EIA API returned zero valid observations for {series_code}")
+    return observations
+
+
 class EiaV2Adapter:
     """EIA Open Data API v2 adapter (e.g. weekly SPR stocks WCSSTUS1)."""
 
@@ -60,39 +105,13 @@ class EiaV2Adapter:
 
         url = f"{EIA_V2_BASE_URL}/{route}/data/?{urllib.parse.urlencode(params)}"
         raw = self._http.get_bytes(url, accept="application/json")
-        try:
-            payload = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-            raise AdapterFetchError(f"EIA API returned invalid JSON for {series_code}: {exc}") from None
-
-        rows = (payload.get("response") or {}).get("data") if isinstance(payload, dict) else None
-        if not isinstance(rows, list):
-            err = payload.get("error") if isinstance(payload, dict) else "missing response.data"
-            safe_err = self._http.scrub(str(err)) if hasattr(self._http, "scrub") else str(err)
-            raise AdapterFetchError(f"EIA API error for {series_code}: {safe_err}")
-
-        observations: list[RawObservation] = []
-        for row in rows:
-            if not isinstance(row, dict):
-                continue
-            period = str(row.get("period") or "").strip()[:10]
-            if len(period) == 7:  # monthly YYYY-MM
-                period = f"{period}-01"
-            val = parse_finite_float(row.get("value"))
-            if not period or val is None or period > as_of_date[:10]:
-                continue
-            v_date = compute_estimated_vintage(period, release_lag_days, as_of_date)
-            observations.append(
-                RawObservation(
-                    obs_date=period,
-                    value=val,
-                    vintage_date=v_date,
-                    vintage_precision="estimated",
-                )
-            )
-
-        if not observations:
-            raise AdapterFetchError(f"EIA API returned zero valid observations for {series_code}")
+        observations = parse_eia_v2_payload(
+            raw,
+            series_code=series_code,
+            as_of_date=as_of_date,
+            release_lag_days=release_lag_days,
+            scrub_fn=getattr(self._http, "scrub", None),
+        )
 
         return FetchResult(
             provider_id=self.provider_id,

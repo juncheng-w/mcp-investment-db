@@ -26,6 +26,10 @@ python3 -m modules.macro_ingestor doctor
 python3 -m modules.macro_ingestor show energy.us_spr_stocks --limit 10
 python3 -m modules.macro_ingestor show macro.us_core_pce_yoy --as-of 2026-06-01
 
+# 导入外部推送的原始 JSON（如 Win11 计划任务经 SSH stdin 单向推送 EIA SPR；见 deploy/win11_push_eia_spr.ps1）
+python3 -m modules.macro_ingestor import energy.us_spr_stocks --provider eia_v2 --stdin
+python3 -m modules.macro_ingestor import energy.us_spr_stocks --provider eia_v2 --file path/to/spr.json
+
 # 运行本模块全部离线单元测试
 python3 -m unittest discover -s modules/macro_ingestor/tests -v
 ```

@@ -18,7 +18,7 @@ from .schema import (
     query_series_history,
     resolve_macro_db_path,
 )
-from .sync import diagnose_sources, sync_series
+from .sync import diagnose_sources, import_raw_payload, sync_series
 
 __all__ = [
     "MACRO_DB_FILENAME",
@@ -31,6 +31,7 @@ __all__ = [
     "SeriesDefinition",
     "compute_derived_observations",
     "diagnose_sources",
+    "import_raw_payload",
     "init_macro_db",
     "list_canonical_ids",
     "load_catalog",
