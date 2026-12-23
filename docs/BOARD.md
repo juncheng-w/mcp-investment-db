@@ -37,10 +37,11 @@
   - **GOOGL 样板规则与审计基线收口（冷备 `.backups/20261223_134700/`）**：停用旧假红灯 `rul_160f165878854c` 并重建带 `min_period_end_date: "2026-12-31"` 的 `rul_058a3be3b3544d`（`rules_breached: 1 → 0`）；补建 Cloud（RPO 确收/YoY/OPM）、Search/Services 及表外重大采购承诺（`$924.4B`）共 6 条 `filing_fact` 规则，并在 `rul_dffa57e847564f` 补录完整股债融资与治理明细。
   - **Batch 1–4 结构化迁入（23 份）**：完成 `macro:MARKET`、其余 8 个主题及 `MSFT/ORCL/KLAC/ANT/ETN/FIX/TPL/FNV/LIN/V/CME/MCO/COIN/GEN` 迁入三态生命周期与 `claim_rules`（冷备 `.backups/20261223_batch_migration/`）；
   - **新增 `modules/logic_distiller/`（`a308ecd` + 本轮 `expected_verdict_now` 语义对账）**：独立 L2 低成本逻辑蒸馏器（`owner_note` 锁 `private` 禁免费层、`external_article` 走 `public` 免费链禁写 `04_owner_notes/`），含非 `NULL` 菜单注入、PoT 内存试算、`expected_verdict_now` 确定性对账防 `op` 写反及 1 次修复；
-  - **Batch 5 网安股蒸馏并落库（5 份，冷备 `.backups/20261223_cybersec_apply/`）**：`PANW / FTNT / CHKP / FFIV / RBRK` 经 `logic_distiller` 实测蒸馏（总花费 ~¥0.77，平均 ~¥0.10/篇）并通过零额外成本 `apply` 落库（补齐了 `FTNT` 被 40 字限制拦截的 DIO/FCF 利润率红线）。
+  - **Batch 5 网安股蒸馏并落库（5 份，冷备 `.backups/20261223_cybersec_apply/`）**：`PANW / FTNT / CHKP / FFIV / RBRK` 经 `logic_distiller` 实测蒸馏（总花费 ~¥0.77，平均 ~¥0.10/篇）并通过零额外成本 `apply` 落库（补齐了 `FTNT` 被 40 字限制拦截的 DIO/FCF 利润率红线）；
+  - **`MU` 提案融并并完成 `31/31` 全量覆盖（冷备 `.backups/20261223_mu_final/`）**：先提交 `prop_MU_56a1e1d63d`（`c4e254c592`），再用升级 `expected_verdict_now` 门禁的 `logic_distiller` 一次直过蒸馏并落库（`2bf1c0407d`，`6 claims / 13 rules`，花费 `¥0.146`，0 遗漏数字）；全库 **`pending=0`**、`claims=133`、`drifted` 从 `38` 降至 **`5`**（仅剩 `Theme:Hyperscaler_AI_CapEx` 1 条与 `GOOGL` 4 条）。
 - **下一步入口**：
-  1. 请 Owner 拍板 `MU`（保留着未提交的 `prop_MU_56a1e1d63d.json`，本次刻意未覆写）是否融并后迁入三态生命周期，以及是否一键对齐 `Theme:Hyperscaler_AI_CapEx` / `GOOGL` 剩余漂移边；
-  2. 可直接复用 `python3 -m modules.logic_distiller article --file ...` 批量蒸馏外部研报/新闻稿至 `runs/` 候选池。
+  1. 一键对齐最后 5 条漂移边（`Theme:Hyperscaler_AI_CapEx` 与 `GOOGL`）；
+  2. 直接复用 `python3 -m modules.logic_distiller article --file ...` 批量蒸馏外部研报/新闻稿至 `runs/` 候选池，或推进 `2C-Drift` 漂移边复核交互。
 - **明确提醒**：
   - `claim_rules` 当前作为 `modules/logic_vcs` 独立扩展表运行（未动锁区 `contracts/`）；待字段经实战稳定后再集中收口进 `contracts/`。
   - 已完结的 `RFC-001`–`RFC-005` 详细状态与决策已统一收口至 [DECISIONS.md](../DECISIONS.md)（`ADR-025`–`ADR-030`）与 [BOARD_ARCHIVE.md](BOARD_ARCHIVE.md)。
