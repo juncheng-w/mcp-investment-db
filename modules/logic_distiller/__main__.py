@@ -13,6 +13,7 @@ from modules.core_store.manifest import atomic_write_text
 from modules.qualitative_curator.pricing import calculate_usage_cost
 
 from .drift_review import align_drifted_entities, align_from_drift_report, check_drifted_edges
+from .event_bridge import apply_event_bridge_report, scan_event_bridge_candidates
 from .runner import apply_distilled_batch, distill_document, distill_owner_notes_batch
 
 
@@ -95,6 +96,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_da.add_argument("--targets", nargs="*", help="Explicit targets (e.g. Theme:Hyperscaler_AI_CapEx GOOGL)")
     p_da.add_argument("--reason", default="上游结构瘦身/无实质观点变更，确认对齐引用指针")
 
+    p_le = sub.add_parser(
+        "link-events",
+        help="Bridge L1 event_inbox.jsonl CHALLENGES/REINFORCES -> claim_event_impacts (dry-run by default)",
+    )
+    p_le.add_argument("--tickers", nargs="*", help="Optional ticker subset (default: all inboxes)")
+    p_le.add_argument("--no-ai", action="store_true", help="Strict 0-LLM keyword-only matching")
+    p_le.add_argument("--apply", action="store_true", help="Immediately apply matches to claim_event_impacts")
+
+    p_ae = sub.add_parser("apply-events", help="Apply a reviewed event_bridge report.json (0 LLM cost)")
+    p_ae.add_argument("report_path", help="Path to runs/event_bridge_*/report.json")
+
     args = parser.parse_args(argv)
     cfg = load_config(Path.cwd())
 
@@ -173,6 +185,34 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         print(json.dumps(aligned, ensure_ascii=False, indent=2))
         return 0
+
+    if args.cmd == "link-events":
+        rep = scan_event_bridge_candidates(
+            cfg,
+            tickers=args.tickers or None,
+            use_ai=not args.no_ai,
+        )
+        print(
+            f"=== link-events === scanned={rep['tickers_scanned']} rules={rep['active_event_watch_rules']} "
+            f"candidates={rep['candidate_events']} matched={rep['matched_links']} "
+            f"cost={_fmt_cost(cfg, rep.get('usage') or {})} -> {rep['report_path']}"
+        )
+        for m in rep["matches"]:
+            cap_note = f" (capped from {m['direction_capped_from']})" if m.get("direction_capped_from") else ""
+            print(
+                f"  [{m['impact_direction']}/{m['impact_weight']}{cap_note}] "
+                f"{m['scope']}:{m['target_id']} | {m['rule_label']} <- {m['event_id']} ({m['event_published_at'][:10]}): {m['summary']}"
+            )
+        if args.apply and rep["matched_links"] > 0:
+            applied = apply_event_bridge_report(cfg, Path(rep["report_path"]))
+            print("Applied:", json.dumps(applied, ensure_ascii=False, indent=2))
+            return 0 if not applied["errors"] else 1
+        return 0
+
+    if args.cmd == "apply-events":
+        applied = apply_event_bridge_report(cfg, Path(args.report_path))
+        print(json.dumps(applied, ensure_ascii=False, indent=2))
+        return 0 if not applied["errors"] else 1
 
     return 2
 

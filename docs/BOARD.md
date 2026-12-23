@@ -6,7 +6,7 @@
 
 ## 1. Current Focus（当前聚焦）
 
-- **Last Verified Baseline**：`v2.3.0+`（全库 `31/31` 实体已迁入三态生命周期与 `claim_rules`，`133` 条活跃预期，`71` 条上游引用边全对齐 **`drifted=0`**，`pending=0`；新增零月费可插拔 L0 `macro_ingestor`，实盘 `15/16` 序列在线同步并接通 `7` 条生产规则）
+- **Last Verified Baseline**：`v2.3.0+`（全库 `31/31` 实体、`133` 条活跃预期、`71` 条上游边 `drifted=0`；`macro_ingestor` `16/16` 全 `[OK]`（含 Win11 推送 `eia_v2` SPR）且 `7` 条生产规则在线；`event_bridge` 已落库 `35` 条真实 `claim_event_impacts` 激活 `8` 条 `event_watch` 规则）
 - **Active RFC**：`无`（按 Owner 指示，2.0 结构化与前端交互采用“边讨论边改”敏捷切片推进，不写重型 RFC；涉及锁区时仍须 Owner 拍板）
 - **Active Branch**：`main`
 
@@ -41,10 +41,11 @@
   - **Batch 5 网安股蒸馏并落库（5 份，冷备 `.backups/20261223_cybersec_apply/`）**：`PANW / FTNT / CHKP / FFIV / RBRK` 经 `logic_distiller` 实测蒸馏（总花费 ~¥0.77，平均 ~¥0.10/篇）并通过零额外成本 `apply` 落库（补齐了 `FTNT` 被 40 字限制拦截的 DIO/FCF 利润率红线）；
   - **`MU` 提案融并并完成 `31/31` 全量覆盖（冷备 `.backups/20261223_mu_final/`）**：先提交 `prop_MU_56a1e1d63d`（`c4e254c592`），再用升级 `expected_verdict_now` 门禁的 `logic_distiller` 一次直过蒸馏并落库（`2bf1c0407d`，`6 claims / 13 rules`，花费 `¥0.146`，0 遗漏数字）；
   - **新增 `drift_review.py` 并全库漂移归零（冷备 `.backups/20261223_drift_align/`）**：0 Token 自动识别结构瘦身与 `confirm_review` 纯指针对齐，仅实质变化边调 `triage`（`private` 链）；实盘分批对齐 `Theme:Hyperscaler_AI_CapEx`、`GOOGL` 及级联 8 个下游标的，`aligned=71`、**`drifted=0`**、`pending=0`、`logic_vcs verify` 全绿。
-  - **新增可插拔零月费 `modules/macro_ingestor/` 并接通 `claim_rules`（`844222b`，冷备 `.backups/20261223_165752/`）**：三层解耦（规范 ID ↔ `catalog.json` 降级链 ↔ `SeriesAdapter` 协议），内置 `fred_api`（含 ALFRED 精确 `vintage_date`）/`fred_csv`/`eia_v2`/`treasury_fiscal`/`yahoo_v8`（复用 `YahooChartClient`）；实盘 `15/16` 序列 `[OK]` 并绑定 `7` 条生产规则（`macro:MARKET` 5 条走 `macro_series` 全 `stale=False`，2 条 SPR 规则因 `*.eia.gov` Akamai 403 且 FRED 无 `WCSSTUS1` 自动干净回落 `manual_fallback` `263.1`）；独立红队审查发现的 `logic_distiller/gate.py` 调用兼容、密钥精准脱敏、gzip 解压上限、`yoy_pct` 基期修正、`manual_fallback` PoT 等问题已全修（`15 suites / 226 tests PASS`）。
+  - **新增可插拔零月费 `modules/macro_ingestor/` 并接通 `claim_rules`（`844222b` / `a2d6fe5`，冷备 `.backups/20261223_165752/`）**：三层解耦（规范 ID ↔ `catalog.json` 降级链 ↔ `SeriesAdapter` 协议），内置 `fred_api`（ALFRED 精确 `vintage_date`）/`fred_csv`/`eia_v2`/`treasury_fiscal`/`yahoo_v8` 及 `import` 子命令与 [win11_push_eia_spr.ps1](../deploy/win11_push_eia_spr.ps1)；Owner Win11 首次推送 `263.108 M bbl` 已入库，全库 **`16/16` 序列 `[OK]`**、7 条生产规则全走 `macro_series` 且 `stale=False`。
+  - **打通 `event_inbox.jsonl → claim_event_impacts` L2 闭环（冷备 `.backups/20261223_200933/`）**：新增 `modules/logic_distiller/event_bridge.py`（严守 ADR-011 零改 L1、`private` 链核验、统一父预期极性、`yahoo_rss` 上限 `challenges`、优先级去重、PoT 精确时间戳、`inconclusive` 不误亮绿灯）；实盘花费 `¥0.164` 落库 **35 条**真实事件影响，激活 3 只标的 + 4 个主题共 **8 条 `event_watch` 规则**（`CME`/`MU` 绿灯，`TPL`/4 个主题黄灯）。
 - **下一步入口**：
-  1. 可按需给 `energy.us_spr_stocks` 接入非 Akamai 封锁的合法公开镜像源或经 MCP 定期更新观测值（`eia_v2` 适配器保留在链首）；
-  2. 将 `python3 -m modules.macro_ingestor sync` 挂入现有定时巡检任务，或继续补齐其余数据源痛点（榨干 `01_raw_vault` 自动回填 `filing_fact` / 打通 `claim_event_impacts` 闭环）。
+  1. 可继续补齐剩余数据源痛点：**B（榨干本地 `01_raw_vault/` 半自动回填 50+ 条 `filing_fact` 附注规则）** 或 **升级一手事件源**（Federal Register / DOJ / 主题 Google News RSS）；
+  2. 可将 `python3 -m modules.macro_ingestor sync` 与 `link-events` 挂入现有定时巡检（注意 `link-events` 走 `private` 链路且仅处理未关联的 `CHALLENGES`/`REINFORCES`）。
 - **明确提醒**：
   - `claim_rules` 当前作为 `modules/logic_vcs` 独立扩展表运行（未动锁区 `contracts/`）；待字段经实战稳定后再集中收口进 `contracts/`。
   - 已完结的 `RFC-001`–`RFC-005` 详细状态与决策已统一收口至 [DECISIONS.md](../DECISIONS.md)（`ADR-025`–`ADR-030`）与 [BOARD_ARCHIVE.md](BOARD_ARCHIVE.md)。

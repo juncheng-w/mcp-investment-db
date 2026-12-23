@@ -449,20 +449,21 @@ def _eval_event_watch(
     out = _base_result(rule, as_of=as_of)
     challenges = [i for i in impacts if i["impact_direction"] == "challenges"]
     invalidates = [i for i in impacts if i["impact_direction"] == "invalidates"]
+    reinforces = [i for i in impacts if i["impact_direction"] == "reinforces"]
     if invalidates:
         verdict = "breached"
     elif challenges:
         verdict = "approaching"
-    elif not impacts:
-        verdict = "unverified"
-    else:
+    elif reinforces:
         verdict = "safe"
+    else:
+        verdict = "unverified"
     latest_neg = (invalidates or challenges or [])[-1]["summary"] if (invalidates or challenges) else None
     detail = (
         "事件监控: 暂无关联事件流入（待巡检/录入）"
         if not impacts
         else (
-            f"事件监控: {len(invalidates)} 条证伪 / {len(challenges)} 条挑战 / 共 {len(impacts)} 条关联事件"
+            f"事件监控: {len(invalidates)} 条证伪 / {len(challenges)} 条挑战 / {len(reinforces)} 条印证 / 共 {len(impacts)} 条关联事件"
             + (f"（最新: {latest_neg[:40]}）" if latest_neg else "")
         )
     )

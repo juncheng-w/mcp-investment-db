@@ -14,6 +14,7 @@
 - `gate.py`：确定性契约校验 + `rule_evaluator` 内存只读试算 + 遗漏数字体检。
 - `runner.py`：单篇/批量蒸馏（默认 `--dry-run` 落 `runs/`）及零 LLM 成本 `apply_distilled_batch` 正式落库管道。
 - `drift_review.py`：上游漂移边低成本分诊（0 Token 过滤纯结构/时间戳变更 + `triage` 链路判 `NO_IMPACT`/`IMPACTED`）与一键 `confirm_review` 对齐指针。
+- `event_bridge.py`：L2 事件收件箱桥接器（只读 `03_curated_kb/*/event_inbox.jsonl`，严守 ADR-011 L1 盲审隔离）→ `claim_event_impacts` 幂等挂接（默认 dry-run，`private` 链核验，`yahoo_rss` 上限 `challenges`）。
 - `__main__.py`：CLI 入口。
 
 ## 常用 CLI 命令
@@ -30,4 +31,8 @@ python3 -m modules.logic_distiller article --file path/to/article.txt --ticker G
 # 4. 上游漂移边廉价分诊（0 Token 过滤 + 仅对有实质变化边调 triage；--no-ai 为纯确定性）
 python3 -m modules.logic_distiller drift-check
 python3 -m modules.logic_distiller drift-align --from-report runs/drift_check_<ts>/report.json
+
+# 5. 事件收件箱 -> claim_event_impacts 闭环（默认 dry-run 预览，审阅后 0 LLM 成本 apply）
+python3 -m modules.logic_distiller link-events
+python3 -m modules.logic_distiller apply-events runs/event_bridge_<ts>/report.json
 ```
