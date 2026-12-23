@@ -6,8 +6,8 @@
 
 ## 1. Current Focus（当前聚焦）
 
-- **Last Verified Baseline**：`v2.3.0`（`ADR-025`–`ADR-030` 已生效；已完成 P0–P2 治理加固、门禁拆包与跨模块离线 E2E 冒烟套件）
-- **Active RFC**：`无`（下一步按 [ROADMAP.md](../ROADMAP.md) 与 Owner 立项冻结 **2.0 主线 Epic 2A — `RFC-006` 结构化 SSOT 升级与 TradingView 式前端交互**，目标 `v2.4.0`；“创投分析逻辑引进”已推迟至 3.0）
+- **Last Verified Baseline**：`v2.3.0+`（三态生命周期实体模型、`claim_rules` 确定性 PoT 三通道规则评估引擎、前端实体详情工作台与 Horizon 渐进染色/防叠字已上线验真）
+- **Active RFC**：`无`（按 Owner 指示，2.0 结构化与前端交互采用“边讨论边改”敏捷切片推进，不写重型 RFC；涉及锁区时仍须 Owner 拍板）
 - **Active Branch**：`main`
 
 ---
@@ -16,7 +16,8 @@
 
 | Slice | 任务目标 | 状态 | 允许触碰范围 | 反偷懒红线 | 关联 Commit |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| *(待立项)* | 起草并冻结 `RFC-006`（Epic 2A：结构化 SSOT、TradingView 式二级详情页与历史文本抽提工人 LLM） | `TODO` | `docs/rfcs/RFC-006-*.md` | 只设计不写代码；先对齐终局结构化 Schema、`ADR-030` 双轨能力对等核查与人工直改/AI 两段式分流 | — |
+| `2A-Pilot` | 三态生命周期实体模型 + `claim_rules` 独立扩展表与 PoT 评估器 + MCP 高信噪比投影 + 前端实体详情工作台 + Horizon 渐进染色对齐（样板 `GOOGL` / `Theme:Hyperscaler_AI_CapEx` 已落库验真） | `DONE` | `modules/logic_vcs/`, `modules/mcp_server/`, `modules/web_console/` | 零触碰锁区；严格 PoT `filing_date <= as_of` 且按 `period_end_date DESC` 排序；守住 ADR-030 双轨隔离与单文件 `<500L` | *(本轮提交)* |
+| `2C-Drift` | 上游变更漂移边一键复核与对齐流（清理剩余 38 条 `drifted` 边）+ 继续分批清洗存量笔记 | `TODO` | `modules/logic_vcs/`, `modules/mcp_server/`, `modules/web_console/` | 支持看上游 Diff → 区分“无实质影响一键对齐 (`confirm_review`)”与“有影响顺手修订” | — |
 
 > 状态枚举：`TODO` / `IN_PROGRESS` / `IN_REVIEW` / `DONE` / `BLOCKED`
 
@@ -25,11 +26,17 @@
 ## 3. Session Handoff Notes（新对话接力备忘）
 
 - **刚刚完成了什么**：
-  - 治理架构 P0–P2 全量加固：`scripts/verify.py` 拆包为 `scripts/gates/`（并移除 `scripts/verify_l2.py`）；修复 `_validate_rfc_approval` 假阳性与解锁路径绑定漏洞；将 `modules/virtual_clock/` 补入 `LOCKED_PREFIXES` 并与 `ARCHITECTURE.md` 自动对账；新增 `STANDARDS.md` Hook 保护、`INTENT.md`/`BOARD.md` 体积与占位符校验、新建 `>800L` `.py`/`.js` 硬拦截、`pre-push` 相对 `main` 累计增量检查；补齐根目录 `tests/` 跨模块离线 E2E 冒烟套件；精简本看板、归档历史至 [BOARD_ARCHIVE.md](BOARD_ARCHIVE.md) 并同步 `AGENTS.md` / `ROADMAP.md` / `SPEC.md` / `CONTRIBUTING.md` / `README*.md` / `STANDARDS.md`。
+  - 在 `ROADMAP.md` 远期愿景补录“情报分析‘上帝系统’预言机（AI 驱动的全自动化军用级情报分析系统）”；
+  - 生产库冷备并启用 `logic_claims`、`claim_event_impacts` 与独立扩展表 `claim_rules`；
+  - 落地三态生命周期（`standing` 演进 / `guardrail` 哨兵 / `forecast` 赌注）、确定性 PoT 三通道规则评估器（`metric_rule` / `filing_fact` / `event_watch`）、MCP 投影与 2 个新工具（总数 `26 → 28`）；
+  - 落地前端实体详情工作台（`#entity/<scope>/<target_id>`，支持人类点击保存直写 `logic_vcs`）并打通 Dashboard/Horizon 入口；
+  - 对齐 Horizon 时空图：接入 `rule_verdict` 三色灯、改为以 `NOW` 为界的两段式渐进染色（未来保持冷灰），并实现中英文精准像素测宽与宽条内置/短条外置防叠字；
+  - 跑通 `Theme:Hyperscaler_AI_CapEx`（5 claims / 4 rules）与 `GOOGL`（6 claims / 9 rules）双样板并重启 `harness-mcp` 验真（`scripts/verify.py` 13 suites / 208 tests PASS）。
 - **下一步入口**：
-  1. 与 Owner 对齐并起草 `RFC-006`（Epic 2A：结构化数据 SSOT 升级、TradingView 式二级详情页、历史 Markdown 抽提工人 LLM 及 MCP 对等工具，目标 `v2.4.0`）；
-  2. 随后推进 Epic 2B（`TD-005` 契约收口与 `TD-002` 清债）与 Epic 2C（标脏交互工作流）；“创投分析逻辑引进”已定为 3.0 主线，2.0 期间仅留扩展缝。
+  1. 对齐清理与新理念不符的治理文档（见对话盘点清单，待 Owner 拍板）；
+  2. 推进上游漂移边一键复核对齐流（剩余 38 条 `drifted` 边），并分批把剩余 29 份文档清洗迁入三态生命周期与 `claim_rules`。
 - **明确提醒**：
+  - `claim_rules` 当前作为 `modules/logic_vcs` 独立扩展表运行（未动锁区 `contracts/`）；待字段经实战稳定后再集中收口进 `contracts/`。
   - 已完结的 `RFC-001`–`RFC-005` 详细状态与决策已统一收口至 [DECISIONS.md](../DECISIONS.md)（`ADR-025`–`ADR-030`）与 [BOARD_ARCHIVE.md](BOARD_ARCHIVE.md)。
 
 ---

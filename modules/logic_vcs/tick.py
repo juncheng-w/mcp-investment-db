@@ -12,7 +12,10 @@ from modules.core_store import AppConfig
 
 from .claims import TERMINAL_CLAIM_STATUSES, _claims_tables_exist
 from .clock import ClockProtocol, ensure_clock
+from .entity_view import classify_lifecycle_mode
 from .queries import compute_drift, display_title_for, fetch_upstream_refs_map, scope_order_map
+from .rule_evaluator import _evaluate_rules_batch, _load_impacts_by_claim, worst_verdict
+from .rules import rules_table_exists
 from .schema import get_vcs_connection, resolve_vcs_db_path
 from .vocab import DEFAULT_BRANCH, load_vocab, validate_branch
 
@@ -30,10 +33,17 @@ def _classify_claim_health(
     is_upstream_drifted: bool,
     stale_days: int,
     due_soon_days: int,
+    claim_type: str | None = None,
+    horizon_precision: str | None = None,
 ) -> tuple[str, list[str], bool]:
     reasons: list[str] = []
     overdue = False
     if horizon_end_date and horizon_end_date < as_of:
+        if classify_lifecycle_mode(claim_type, horizon_precision) == "guardrail":
+            reasons.append(
+                f"guardrail window {horizon_end_date} ended safely; review to renew or retire"
+            )
+            return "due_for_review", reasons, True
         reasons.append(f"horizon_end_date {horizon_end_date} < as_of {as_of}")
         return "horizon_expired", reasons, True
     if is_upstream_drifted:
@@ -187,12 +197,18 @@ def run_logic_health_tick(
                     is_upstream_drifted=is_drifted or (key in drifted_keys),
                     stale_days=stale_days,
                     due_soon_days=due_soon_days,
+                    claim_type=str(cr["claim_type"]),
+                    horizon_precision=str(cr["horizon_precision"]),
                 )
                 summary_counts[health] += 1
+                lifecycle_mode = classify_lifecycle_mode(
+                    str(cr["claim_type"]), str(cr["horizon_precision"])
+                )
                 c_entry = {
                     "claim_id": cr["claim_id"], "claim_group_id": cr["claim_group_id"],
                     "scope": key[0], "target_id": key[1], "short_label": cr["short_label"],
-                    "claim_type": cr["claim_type"], "status": effective_status,
+                    "claim_type": cr["claim_type"], "lifecycle_mode": lifecycle_mode,
+                    "status": effective_status,
                     "as_of_date": cr["as_of_date"], "horizon_end_date": cr["horizon_end_date"],
                     "horizon_precision": cr["horizon_precision"], "review_date": cr["review_date"],
                     "prob_estimate": cr["prob_estimate"], "uncertainty_band": cr["uncertainty_band"],
@@ -356,6 +372,9 @@ def build_bitemporal_horizon_view(
                         "created_commit_id": cr["created_commit_id"],
                         "scope": sc, "target_id": tid, "lane_id": f"{sc}:{tid}",
                         "short_label": cr["short_label"], "claim_type": cr["claim_type"],
+                        "lifecycle_mode": classify_lifecycle_mode(
+                            str(cr["claim_type"]), str(cr["horizon_precision"])
+                        ),
                         "as_of_date": cr["as_of_date"],
                         "horizon_start_date": cr["horizon_start_date"] or cr["as_of_date"],
                         "horizon_end_date": cr["horizon_end_date"],
@@ -396,6 +415,30 @@ def build_bitemporal_horizon_view(
                             "resulting_commit_id": safe_res_cid,
                         }
                     )
+
+                if rules_table_exists(conn):
+                    vis_claim_rows = [cr for cr in c_rows if str(cr["claim_id"]) in visible_claim_ids]
+                    r_rows = conn.execute(
+                        f"SELECT * FROM claim_rules WHERE claim_id IN ({ph}) AND is_active = 1 "
+                        f"ORDER BY claim_id ASC, created_at ASC",
+                        sorted(visible_claim_ids),
+                    ).fetchall()
+                    if r_rows:
+                        impacts_map = _load_impacts_by_claim(conn, sorted(visible_claim_ids), as_of)
+                        r_res = _evaluate_rules_batch(
+                            config,
+                            claim_rows=vis_claim_rows,
+                            rule_rows=r_rows,
+                            impacts_by_claim=impacts_map,
+                            as_of=as_of,
+                        )
+                        rules_by_claim = r_res.get("rules_by_claim", {})
+                        for bar in future_bars:
+                            evs = rules_by_claim.get(bar["claim_id"], [])
+                            bar["rule_verdict"] = worst_verdict([e["verdict"] for e in evs])
+                            bar["rules_count"] = len(evs)
+                            bar["rules_breached"] = sum(1 for e in evs if e["verdict"] == "breached")
+                            bar["rules_approaching"] = sum(1 for e in evs if e["verdict"] == "approaching")
 
         lanes = [
             {"lane_id": f"{sc}:{tid}", "scope": sc, "target_id": tid}

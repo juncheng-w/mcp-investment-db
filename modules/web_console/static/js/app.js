@@ -1,16 +1,32 @@
 // Lightweight view_registry router (5.0+ extension seam for adding new views cleanly).
 import { getBootConfig } from './api_client.js';
 import { dashboardView } from './views/dashboard_view.js';
+import { entityView } from './views/entity_view.js';
 import { horizonView } from './views/horizon_view.js';
 
 const viewRegistry = new Map();
 let activeViewId = null;
+let activeRouteKey = '';
 
 export function registerView(viewDef) {
   if (!viewDef || !viewDef.id || typeof viewDef.mount !== 'function') {
     throw new Error('Invalid view definition');
   }
   viewRegistry.set(viewDef.id, viewDef);
+}
+
+function parseHashRoute() {
+  const raw = (location.hash || '').replace(/^#/, '');
+  if (!raw) return { viewId: 'dashboard', params: {}, key: 'dashboard' };
+  const parts = raw.split('/');
+  const viewId = parts[0];
+  if (!viewRegistry.has(viewId)) return { viewId: 'dashboard', params: {}, key: 'dashboard' };
+  if (viewId === 'entity' && parts.length >= 3) {
+    const scope = decodeURIComponent(parts[1] || '').trim();
+    const targetId = decodeURIComponent(parts.slice(2).join('/') || '').trim();
+    return { viewId, params: { scope, targetId }, key: `${viewId}/${scope}/${targetId}` };
+  }
+  return { viewId, params: {}, key: viewId };
 }
 
 function renderSwitcher() {
@@ -28,10 +44,13 @@ function renderSwitcher() {
   }
 }
 
-export function switchView(viewId, { updateHash = true } = {}) {
+export function switchView(viewId, { updateHash = true, params = {}, force = false } = {}) {
   const next = viewRegistry.get(viewId) || viewRegistry.values().next().value;
   if (!next) return;
-  if (activeViewId === next.id) return;
+  const routeKey = (next.id === 'entity' && params.scope && params.targetId)
+    ? `entity/${params.scope}/${params.targetId}`
+    : next.id;
+  if (!force && activeViewId === next.id && activeRouteKey === routeKey) return;
 
   const root = document.getElementById('app-view-root');
   if (!root) return;
@@ -42,11 +61,19 @@ export function switchView(viewId, { updateHash = true } = {}) {
   }
   root.innerHTML = '';
   activeViewId = next.id;
+  activeRouteKey = routeKey;
   if (updateHash) {
-    history.replaceState(null, '', `#${next.id}`);
+    const hashTarget = (next.id === 'entity' && params.scope && params.targetId)
+      ? `#entity/${encodeURIComponent(params.scope)}/${encodeURIComponent(params.targetId)}`
+      : `#${next.id}`;
+    history.replaceState(null, '', hashTarget);
   }
   renderSwitcher();
-  next.mount(root);
+  next.mount(root, params);
+}
+
+export function navigateToEntity(scope, targetId) {
+  switchView('entity', { params: { scope, targetId }, updateHash: true, force: true });
 }
 
 function initApp() {
@@ -56,16 +83,16 @@ function initApp() {
     logoutForm.classList.add('hidden');
   }
   registerView(dashboardView);
+  registerView(entityView);
   registerView(horizonView);
-  const initialHash = (location.hash || '').replace(/^#/, '');
-  const initialView = viewRegistry.has(initialHash) ? initialHash : 'dashboard';
-  switchView(initialView, { updateHash: false });
+  const route = parseHashRoute();
+  switchView(route.viewId, { updateHash: false, params: route.params, force: true });
 }
 
 window.addEventListener('hashchange', () => {
-  const target = (location.hash || '').replace(/^#/, '');
-  if (target && viewRegistry.has(target) && target !== activeViewId) {
-    switchView(target, { updateHash: false });
+  const route = parseHashRoute();
+  if (route.key !== activeRouteKey) {
+    switchView(route.viewId, { updateHash: false, params: route.params, force: true });
   }
 });
 

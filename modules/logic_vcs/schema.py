@@ -33,7 +33,9 @@ CLAIMS_TABLES: frozenset[str] = frozenset(
     }
 )
 
-ALL_VCS_TABLES: frozenset[str] = EXPECTED_TABLES | CLAIMS_TABLES
+RULES_TABLES: frozenset[str] = frozenset({"claim_rules"})
+
+ALL_VCS_TABLES: frozenset[str] = EXPECTED_TABLES | CLAIMS_TABLES | RULES_TABLES
 
 EXPECTED_TRIGGERS: frozenset[str] = frozenset(
     {
@@ -118,6 +120,8 @@ def init_vcs_db(
     claims_ddl = claims_sql_path.read_text(encoding="utf-8") if claims_sql_path.is_file() else ""
 
     def _run_init() -> None:
+        from .rules import CLAIM_RULES_DDL
+
         resolved.parent.mkdir(parents=True, exist_ok=True)
         conn = get_vcs_connection(config, db_path=resolved, read_only=False)
         try:
@@ -128,6 +132,7 @@ def init_vcs_db(
             conn.executescript(ddl)
             if claims_ddl:
                 conn.executescript(claims_ddl)
+                conn.executescript(CLAIM_RULES_DDL)
             rows = conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';"
             ).fetchall()

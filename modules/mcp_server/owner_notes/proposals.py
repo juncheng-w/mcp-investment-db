@@ -13,6 +13,7 @@ from modules.core_store.logging_utils import utc_now_iso
 from modules.core_store.manifest import file_lock
 from modules.logic_vcs.bridge import validate_and_pack_vcs_metadata
 from modules.logic_vcs.claims import validate_claims_ops
+from modules.logic_vcs.entity_view import classify_lifecycle_mode
 from modules.logic_vcs.vocab import LogicVcsError
 
 from .common import (
@@ -75,6 +76,43 @@ def _supersede_pending_proposals(
         _atomic_write(p_path, json.dumps(doc, ensure_ascii=False, indent=2) + "\n")
         superseded_ids.append(pid)
     return superseded_ids
+
+
+def _build_claims_ops_preview(
+    validated_ops: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    previews: list[dict[str, Any]] = []
+    for spec in validated_ops:
+        item = dict(spec)
+        if spec.get("claim_type"):
+            item["lifecycle_mode"] = classify_lifecycle_mode(
+                spec.get("claim_type"), spec.get("horizon_precision")
+            )
+        previews.append(item)
+    return previews
+
+
+def _build_claims_only_diff_preview(
+    claims_ops_preview: list[dict[str, Any]],
+) -> str:
+    lines = ["[claims_ops only — markdown body unchanged]"]
+    for item in claims_ops_preview:
+        op = str(item.get("op") or "")
+        mode = item.get("lifecycle_mode")
+        label = item.get("short_label") or item.get("claim_id") or item.get("supersedes_claim_id") or ""
+        bits: list[str] = [op]
+        if mode:
+            bits.append(f"mode={mode}")
+        if label:
+            bits.append(str(label))
+        if item.get("horizon_end_date"):
+            bits.append(f"end={item['horizon_end_date']}")
+        if item.get("review_date"):
+            bits.append(f"review={item['review_date']}")
+        if item.get("status"):
+            bits.append(f"status={item['status']}")
+        lines.append("+ " + " | ".join(bits))
+    return "\n".join(lines)
 
 
 def _build_proposal_payload(
@@ -228,64 +266,17 @@ def propose_owner_note_update(
                 set(_extract_existing_risk_traits(existing_md)) | set(norm_risk_traits)
             )
 
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    history_line = f"- **`{today}` · [{_ACTION_LABELS[act]}]**：{reason_summary.strip()}"
-
-    if target["scope"] == "ticker":
-        norm_ticker = target["ticker"]
-        conn = get_db_connection(config)
-        try:
-            row = conn.execute(
-                "SELECT company_name, archetype, archetype_confirmed_by_owner FROM companies WHERE ticker = ?",
-                (norm_ticker,),
-            ).fetchone()
-        finally:
-            conn.close()
-        company_name = row["company_name"] if row else None
-        db_archetype = row["archetype"] if row else None
-        confirmed_db_arch = (
-            db_archetype if (row and row["archetype_confirmed_by_owner"] == 1) else None
-        )
-        existing_arch_m = _CONFIRMED_ARCHETYPE_RE.search(existing_md or "")
-        existing_arch = (
-            existing_arch_m.group(1)
-            if existing_arch_m and existing_arch_m.group(1) != "待确认"
-            else None
-        )
-        effective_archetype = norm_archetype or existing_arch or confirmed_db_arch
-        confirmed_archetype_to_sync = norm_archetype or existing_arch
-        proposed_md = _render_ticker_note_markdown(
-            ticker=norm_ticker,
-            company_name=company_name,
-            archetype=effective_archetype,
-            existing_md=existing_md,
-            thesis_and_horizon=final_judgment,
-            valuation_anchor_and_kill_criteria=final_kill,
-            core_positioning=core_positioning,
-            linked_themes=final_linked_themes,
-            risk_traits=final_risk_traits,
-            new_history_line=history_line,
-        )
-    elif target["scope"] == "macro":
-        confirmed_archetype_to_sync = None
-        proposed_md = _render_macro_note_markdown(
-            existing_md=existing_md,
-            macro_judgment=final_judgment,
-            constraints_and_kill_criteria=final_kill,
-            new_history_line=history_line,
-        )
-    else:
-        confirmed_archetype_to_sync = None
-        proposed_md = _render_theme_note_markdown(
-            theme_id=target["theme_id"],
-            existing_md=existing_md,
-            theme_definition=core_positioning,
-            theme_judgment=final_judgment,
-            indicators_and_kill_criteria=final_kill,
-            new_history_line=history_line,
-        )
-
-    diff_preview, diff_stats = _build_unified_diff(existing_md, proposed_md, note_path.name)
+    is_claims_only_edit = (
+        bool(claims_ops)
+        and existing_md is not None
+        and main_judgment is None
+        and valuation_anchor_and_kill_criteria is None
+        and core_positioning is None
+        and norm_linked_themes is None
+        and norm_risk_traits is None
+        and norm_archetype is None
+        and not has_section_edits
+    )
 
     try:
         vcs_meta = validate_and_pack_vcs_metadata(
@@ -300,6 +291,81 @@ def propose_owner_note_update(
         validated_claims_ops = validate_claims_ops(config, claims_ops)
     except LogicVcsError as exc:
         raise OwnerNotesError(str(exc)) from exc
+
+    claims_ops_preview = (
+        _build_claims_ops_preview(validated_claims_ops)
+        if validated_claims_ops
+        else []
+    )
+
+    if is_claims_only_edit and existing_md is not None:
+        confirmed_archetype_to_sync = None
+        proposed_md = existing_md
+        diff_preview = _build_claims_only_diff_preview(claims_ops_preview)
+        diff_stats: dict[str, int] = {
+            "added_lines": 0,
+            "removed_lines": 0,
+            "claims_ops_count": len(validated_claims_ops),
+        }
+    else:
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        history_line = f"- **`{today}` · [{_ACTION_LABELS[act]}]**：{reason_summary.strip()}"
+
+        if target["scope"] == "ticker":
+            norm_ticker = target["ticker"]
+            conn = get_db_connection(config)
+            try:
+                row = conn.execute(
+                    "SELECT company_name, archetype, archetype_confirmed_by_owner FROM companies WHERE ticker = ?",
+                    (norm_ticker,),
+                ).fetchone()
+            finally:
+                conn.close()
+            company_name = row["company_name"] if row else None
+            db_archetype = row["archetype"] if row else None
+            confirmed_db_arch = (
+                db_archetype if (row and row["archetype_confirmed_by_owner"] == 1) else None
+            )
+            existing_arch_m = _CONFIRMED_ARCHETYPE_RE.search(existing_md or "")
+            existing_arch = (
+                existing_arch_m.group(1)
+                if existing_arch_m and existing_arch_m.group(1) != "待确认"
+                else None
+            )
+            effective_archetype = norm_archetype or existing_arch or confirmed_db_arch
+            confirmed_archetype_to_sync = norm_archetype or existing_arch
+            proposed_md = _render_ticker_note_markdown(
+                ticker=norm_ticker,
+                company_name=company_name,
+                archetype=effective_archetype,
+                existing_md=existing_md,
+                thesis_and_horizon=final_judgment,
+                valuation_anchor_and_kill_criteria=final_kill,
+                core_positioning=core_positioning,
+                linked_themes=final_linked_themes,
+                risk_traits=final_risk_traits,
+                new_history_line=history_line,
+            )
+        elif target["scope"] == "macro":
+            confirmed_archetype_to_sync = None
+            proposed_md = _render_macro_note_markdown(
+                existing_md=existing_md,
+                macro_judgment=final_judgment,
+                constraints_and_kill_criteria=final_kill,
+                new_history_line=history_line,
+            )
+        else:
+            confirmed_archetype_to_sync = None
+            proposed_md = _render_theme_note_markdown(
+                theme_id=target["theme_id"],
+                existing_md=existing_md,
+                theme_definition=core_positioning,
+                theme_judgment=final_judgment,
+                indicators_and_kill_criteria=final_kill,
+                new_history_line=history_line,
+            )
+
+        diff_preview, diff_stats = _build_unified_diff(existing_md, proposed_md, note_path.name)
 
     proposal_id = f"{target['proposal_prefix']}{uuid.uuid4().hex[:10]}"
     proposal = _build_proposal_payload(
@@ -349,6 +415,8 @@ def propose_owner_note_update(
             "并征求明确同意；仅当 Owner 明确回复确认后，再调用 commit_owner_note_update(proposal_id, confirmed=True) 落盘。"
         ),
     }
+    if claims_ops_preview:
+        resp["claims_ops_preview"] = claims_ops_preview
     if superseded_ids:
         resp["superseded_proposals"] = superseded_ids
     if target["scope"] in ("macro", "theme"):

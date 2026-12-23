@@ -449,6 +449,11 @@ def dispatch_ui_get_api(
         from .horizon_api import handle_get_logic_claim
 
         return handle_get_logic_claim(config, suffix, qs)
+    from .entity_api import dispatch_entity_get
+
+    ent_res = dispatch_entity_get(path, qs, config)
+    if ent_res is not None:
+        return ent_res
     raise WebUiNotFoundError(f"Unknown endpoint: {path}")
 
 
@@ -468,4 +473,9 @@ def dispatch_ui_post_api(
         return handle_policy_sync(config)
     if path == "/api/ui/tracking/run":
         return handle_dispatch_tracking(config, jobs, body)
+    from .entity_api import dispatch_entity_post
+
+    ent_res = dispatch_entity_post(path, body, config)
+    if ent_res is not None:
+        return ent_res
     raise WebUiNotFoundError(f"Unknown endpoint: {path}")

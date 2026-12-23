@@ -33,7 +33,14 @@ export const HEALTH_COLOR_VAR = {
   stale: 'var(--health-stale)',
   horizon_expired: 'var(--health-expired)',
   upstream_drifted: 'var(--health-drifted)',
+  rule_breached: 'var(--health-expired)',
+  rule_approaching: 'var(--health-due)',
   resolved: 'var(--status-superseded)',
+};
+export const LIFECYCLE_TAG = {
+  guardrail: '哨兵',
+  forecast: '赌注',
+  standing: '演进',
 };
 export const STATUS_COLOR_VAR = {
   confirmed: 'var(--status-confirmed)',
@@ -72,26 +79,122 @@ export function svgEl(tag, attrs = {}, text = null) {
   return el;
 }
 
-export function stackBars(bars, fallbackMs) {
+export function estimateTextWidth(text) {
+  if (!text) return 0;
+  let w = 0;
+  for (const ch of String(text)) {
+    const code = ch.codePointAt(0);
+    if (code > 0x7f) w += 11.5;
+    else if ('il1.,:;|!()[] '.includes(ch)) w += 4.2;
+    else if (/[A-Z]/.test(ch)) w += 7.6;
+    else w += 6.5;
+  }
+  return Math.ceil(w * 1.05);
+}
+
+export function truncateTextToWidth(text, maxPx) {
+  const s = String(text || '');
+  if (maxPx <= 14) return '';
+  if (estimateTextWidth(s) <= maxPx) return s;
+  let out = '';
+  for (const ch of s) {
+    if (estimateTextWidth(`${out}${ch}…`) > maxPx) break;
+    out += ch;
+  }
+  return out ? `${out}…` : '…';
+}
+
+export function formatBarLabel(bar) {
+  const tag = LIFECYCLE_TAG[bar?.lifecycle_mode] ? `[${LIFECYCLE_TAG[bar.lifecycle_mode]}] ` : '';
+  return `${tag}${bar?.short_label || bar?.claim_id || ''}`;
+}
+
+export function barVisualEndPx(bar, startMs, endMs, xScale) {
+  const bx = xScale(startMs);
+  const bw = Math.max(28, xScale(endMs) - bx);
+  const fullLabel = formatBarLabel(bar);
+  const textW = estimateTextWidth(fullLabel);
+  const labelInside = bw >= textW + 18;
+  const badge = !TERMINAL_STATUSES.has(bar.status) ? barAlertBadge(bar) : null;
+  const badgeW = badge ? estimateTextWidth(badge.text) + 10 : 0;
+  if (labelInside) return bx + bw + badgeW;
+  return bx + bw + badgeW + Math.min(textW, 240) + 16;
+}
+
+export function stackBars(bars, fallbackMs, opts = null) {
   const sorted = [...bars].sort((a, b) => String(a.horizon_start_date || a.as_of_date || '').localeCompare(String(b.horizon_start_date || b.as_of_date || '')));
   const rowEnds = [];
   const placed = [];
+  const usePx = Boolean(opts && typeof opts.xScale === 'function');
   for (const bar of sorted) {
     const rawStart = parseDayMs(bar.horizon_start_date || bar.as_of_date);
     const startMs = Number.isFinite(rawStart) ? rawStart : fallbackMs;
     const endRaw = parseDayMs(bar.horizon_end_date || bar.review_date);
     const endMs = Number.isFinite(endRaw) ? Math.max(endRaw, startMs + 14 * DAY_MS) : startMs + 90 * DAY_MS;
-    let rowIdx = rowEnds.findIndex((lastEnd) => startMs > lastEnd + 7 * DAY_MS);
-    if (rowIdx === -1) { rowIdx = rowEnds.length; rowEnds.push(endMs); }
-    else { rowEnds[rowIdx] = endMs; }
+    const startEdge = usePx ? opts.xScale(startMs) : startMs;
+    const endEdge = usePx ? barVisualEndPx(bar, startMs, endMs, opts.xScale) : endMs;
+    const gap = usePx ? 10 : 7 * DAY_MS;
+    let rowIdx = rowEnds.findIndex((lastEnd) => startEdge > lastEnd + gap);
+    if (rowIdx === -1) { rowIdx = rowEnds.length; rowEnds.push(endEdge); }
+    else { rowEnds[rowIdx] = endEdge; }
     placed.push({ bar, rowIdx, startMs, endMs });
   }
   return { placed, rowCount: Math.max(1, rowEnds.length) };
 }
 
+export function computeBarVisualSpec({ bar, bx, bw, nowX, isResolved, badge, svgRight }) {
+  const fullLabel = formatBarLabel(bar);
+  const rawElapsed = isResolved ? bw : Math.max(0, Math.min(bw, nowX - bx));
+  const elapsedW = Math.round(rawElapsed * 10) / 10;
+  const showStartCap = !isResolved && elapsedW < 5;
+  const textPadLeft = showStartCap ? 10 : 7;
+  const textW = estimateTextWidth(fullLabel);
+  const labelInside = bw >= textW + textPadLeft + 8;
+  const badgeX = bx + bw + 5;
+  const badgeW = badge ? Math.max(30, estimateTextWidth(badge.text) + 8) : 0;
+  if (labelInside) {
+    return {
+      fullLabel, elapsedW, showStartCap, labelInside: true,
+      labelText: fullLabel, labelX: bx + textPadLeft, badgeX,
+      maxTextW: Math.max(12, bw - textPadLeft - 6),
+    };
+  }
+  const labelX = badge ? badgeX + badgeW + 4 : bx + bw + 7;
+  const availW = Math.max(24, (svgRight ?? (labelX + 260)) - labelX);
+  return {
+    fullLabel, elapsedW, showStartCap, labelInside: false,
+    labelText: truncateTextToWidth(fullLabel, availW),
+    labelX, badgeX, maxTextW: availW,
+  };
+}
+
+export function effectiveBarColorKey(bar) {
+  if (TERMINAL_STATUSES.has(bar.status)) return bar.status;
+  if (bar.rule_verdict === 'breached') return 'rule_breached';
+  if (bar.rule_verdict === 'approaching') return 'rule_approaching';
+  return bar.health_status || 'default';
+}
+
+export function isBarAlert(bar) {
+  if (!bar || TERMINAL_STATUSES.has(bar.status)) return false;
+  return ALERT_HEALTHS.has(bar.health_status)
+    || bar.rule_verdict === 'breached'
+    || bar.rule_verdict === 'approaching';
+}
+
+export function barAlertBadge(bar) {
+  if (bar.rule_verdict === 'breached') return { text: 'BREACH', cls: 'expired' };
+  if (bar.health_status === 'horizon_expired') return { text: 'EXP', cls: 'expired' };
+  if (bar.rule_verdict === 'approaching') return { text: 'WARN', cls: '' };
+  if (bar.health_status === 'upstream_drifted') return { text: 'DRIFT', cls: 'drifted' };
+  if (bar.health_status === 'due_for_review') return { text: 'DUE', cls: '' };
+  return null;
+}
+
 export function barFillColor(bar) {
-  if (TERMINAL_STATUSES.has(bar.status)) return STATUS_COLOR_VAR[bar.status] || 'var(--status-superseded)';
-  return HEALTH_COLOR_VAR[bar.health_status] || 'var(--blue)';
+  const key = effectiveBarColorKey(bar);
+  if (TERMINAL_STATUSES.has(bar.status)) return STATUS_COLOR_VAR[key] || 'var(--status-superseded)';
+  return HEALTH_COLOR_VAR[key] || 'var(--blue)';
 }
 
 export function barOpacity(bar) {

@@ -209,6 +209,7 @@ class TestClockToolsAndCli(unittest.TestCase):
             self.assertTrue(c_bad.get("isError"))
 
             # Supersede via two-phase propose -> commit linking the recorded impact
+            # Also verify pure claims_ops proposal leaves the Markdown body untouched
             p2 = json.loads(
                 _rpc(
                     "propose_owner_note_update",
@@ -232,6 +233,9 @@ class TestClockToolsAndCli(unittest.TestCase):
                     },
                 )["content"][0]["text"]
             )
+            self.assertEqual(p2["proposed_content"], p2["existing_content"])
+            self.assertIn("[claims_ops only", p2["diff_preview"])
+            self.assertEqual(p2["claims_ops_preview"][0]["lifecycle_mode"], "forecast")
             c2 = json.loads(
                 _rpc("commit_owner_note_update", {"proposal_id": p2["proposal_id"], "confirmed": True})[
                     "content"
@@ -239,6 +243,75 @@ class TestClockToolsAndCli(unittest.TestCase):
             )
             self.assertEqual(len(c2["claims_result"]["superseded"]), 1)
             self.assertEqual(c2["claims_result"]["linked_impacts"], 1)
+
+            # get_owner_notes returns entity_view & rendered_markdown for single-target read
+            note_res = json.loads(
+                _rpc("get_owner_notes", {"scope": "ticker", "ticker": "ACME"})["content"][0]["text"]
+            )
+            self.assertIn("entity_view", note_res)
+            self.assertIn("rendered_markdown", note_res)
+            ev = note_res["entity_view"]
+            self.assertEqual(ev["counts"]["forecast"], 1)
+            self.assertEqual(ev["counts"]["total_open"], 1)
+            self.assertIn("# Entity View: ticker:ACME", note_res["rendered_markdown"])
+            self.assertIn("FY27 FCF margin >= 22%", note_res["rendered_markdown"])
+
+            # manage_claim_rules: dry-run unless confirmed=true, then create & evaluate
+            new_claim_id = c2["claims_result"]["created"][0]["claim_id"]
+            r_dry = json.loads(
+                _rpc(
+                    "manage_claim_rules",
+                    {
+                        "action": "create",
+                        "claim_id": new_claim_id,
+                        "rule_kind": "filing_fact",
+                        "label": "Uncommenced leases > 100B",
+                        "rule_spec": {"op": ">", "threshold": 100, "warn_threshold": 80, "unit": "B"},
+                        "confirmed": False,
+                    },
+                )["content"][0]["text"]
+            )
+            self.assertEqual(r_dry["status"], "pending_owner_confirmation")
+            listed_empty = json.loads(
+                _rpc("manage_claim_rules", {"action": "list", "claim_id": new_claim_id})["content"][0]["text"]
+            )
+            self.assertEqual(listed_empty["count"], 0)
+
+            r_created = json.loads(
+                _rpc(
+                    "manage_claim_rules",
+                    {
+                        "action": "create",
+                        "claim_id": new_claim_id,
+                        "rule_kind": "filing_fact",
+                        "label": "Uncommenced leases > 100B",
+                        "rule_spec": {"op": ">", "threshold": 100, "warn_threshold": 80, "unit": "B"},
+                        "confirmed": True,
+                    },
+                )["content"][0]["text"]
+            )
+            self.assertEqual(r_created["status"], "created")
+            rid = r_created["rule"]["rule_id"]
+
+            r_obs = json.loads(
+                _rpc(
+                    "manage_claim_rules",
+                    {
+                        "action": "record_observation",
+                        "rule_id": rid,
+                        "observed_value": 90.0,
+                        "observed_period": "FY2026Q3",
+                        "observed_source": "10-Q",
+                        "confirmed": True,
+                    },
+                )["content"][0]["text"]
+            )
+            self.assertEqual(r_obs["status"], "updated")
+
+            ev_res = json.loads(
+                _rpc("evaluate_entity_rules", {"scope": "ticker", "target_id": "ACME"})["content"][0]["text"]
+            )
+            self.assertEqual(ev_res["summary_counts"]["approaching"], 1)
             self.assertTrue(verify_chain(cfg)["ok"])
 
     def test_virtual_clock_cli_simulate_zero_prod_mutation(self) -> None:

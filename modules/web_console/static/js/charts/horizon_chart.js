@@ -2,26 +2,26 @@
 // ZERO fetch() calls, ZERO external CDNs, ZERO build step. Uses tokens.css CSS variables.
 import {
   ACTION_COLOR_VAR,
-  ALERT_HEALTHS,
   BAR_GAP,
   BAR_H,
   BOTTOM_PAD,
   DAY_MS,
   DEP_GUTTER_W,
-  HEALTH_COLOR_VAR,
   IMPACT_COLOR_VAR,
   LABEL_COL_W,
   LANE_MIN_H,
   PLOT_X0,
   RIGHT_PAD,
-  STATUS_COLOR_VAR,
   SVG_NS,
   TERMINAL_STATUSES,
   TOP_AXIS_H,
+  barAlertBadge,
   barFillColor,
   barOpacity,
   classifyCommitKind,
+  computeBarVisualSpec,
   fmtShortDay,
+  isBarAlert,
   parseDayMs,
   stackBars,
   svgEl,
@@ -106,7 +106,7 @@ export class HorizonChart {
     let totalBars = 0;
     for (const b of d.future_bars || []) {
       if (this.filters.statuses && !this.filters.statuses.has(b.status)) continue;
-      if (this.filters.alertOnly && !ALERT_HEALTHS.has(b.health_status)) continue;
+      if (this.filters.alertOnly && !isBarAlert(b)) continue;
       totalBars += 1;
       claimToLane.set(b.claim_id, b.lane_id);
       if (!barsByLane.has(b.lane_id)) barsByLane.set(b.lane_id, []);
@@ -189,7 +189,7 @@ export class HorizonChart {
     for (const ln of model.lanes) {
       const collapsed = this.collapsedLanes.has(ln.lane_id);
       const bars = model.barsByLane.get(ln.lane_id) || [];
-      const stacked = collapsed ? { placed: [], rowCount: 0 } : stackBars(bars, asOfMs);
+      const stacked = collapsed ? { placed: [], rowCount: 0 } : stackBars(bars, asOfMs, { xScale, svgRight: svgW - 12 });
       const h = collapsed ? 36 : Math.max(LANE_MIN_H, 28 + stacked.rowCount * (BAR_H + BAR_GAP));
       layouts.push({ lane: ln, y: curY, h, collapsed, stacked });
       curY += h;
@@ -201,13 +201,11 @@ export class HorizonChart {
 
     const svg = svgEl('svg', { class: 'horizon-svg', width: svgW, height: svgH, viewBox: `0 0 ${svgW} ${svgH}` });
     const defs = svgEl('defs');
-    for (const [key, col] of Object.entries({ ...HEALTH_COLOR_VAR, ...STATUS_COLOR_VAR, default: 'var(--blue)' })) {
-      const grad = svgEl('linearGradient', { id: `${this._uid}-fade-${key}`, x1: '0%', y1: '0%', x2: '100%', y2: '0%' });
-      grad.appendChild(svgEl('stop', { offset: '0%', 'stop-color': col, 'stop-opacity': '0.82' }));
-      grad.appendChild(svgEl('stop', { offset: '65%', 'stop-color': col, 'stop-opacity': '0.45' }));
-      grad.appendChild(svgEl('stop', { offset: '100%', 'stop-color': col, 'stop-opacity': '0.04' }));
-      defs.appendChild(grad);
-    }
+    const neutralGrad = svgEl('linearGradient', { id: `${this._uid}-fade-neutral`, x1: '0%', y1: '0%', x2: '100%', y2: '0%' });
+    neutralGrad.appendChild(svgEl('stop', { offset: '0%', 'stop-color': '#64748b', 'stop-opacity': '0.28' }));
+    neutralGrad.appendChild(svgEl('stop', { offset: '68%', 'stop-color': '#64748b', 'stop-opacity': '0.16' }));
+    neutralGrad.appendChild(svgEl('stop', { offset: '100%', 'stop-color': '#64748b', 'stop-opacity': '0.03' }));
+    defs.appendChild(neutralGrad);
     svg.appendChild(defs);
 
     // 1. Dedicated header band: Lane col | Dependency gutter | Time zones (Past / NOW / Future)
@@ -398,28 +396,45 @@ export class HorizonChart {
         const sel = this.selected?.kind === 'claim' && this.selected.id === bar.claim_id;
         const isResolved = TERMINAL_STATUSES.has(bar.status);
         const isOpenEnded = bar.horizon_precision === 'open_ended' || !bar.horizon_end_date;
-        const gradKey = isResolved ? bar.status : (bar.health_status || 'default');
-        const fill = isOpenEnded ? `url(#${this._uid}-fade-${HEALTH_COLOR_VAR[gradKey] || STATUS_COLOR_VAR[gradKey] ? gradKey : 'default'})` : barFillColor(bar);
-        const alertCls = !isResolved && ALERT_HEALTHS.has(bar.health_status) ? `alert-${bar.health_status}` : '';
+        const statusCol = barFillColor(bar);
+        const badge = !isResolved ? barAlertBadge(bar) : null;
+        const spec = computeBarVisualSpec({ bar, bx, bw, nowX, isResolved, badge, svgRight: svgW - 10 });
+        const clipId = `${this._uid}-bc-${item.lane.lane_id.replace(/[^a-zA-Z0-9]/g, '_')}-${bar.claim_id.replace(/[^a-zA-Z0-9]/g, '_')}`;
+        const cp = svgEl('clipPath', { id: clipId });
+        cp.appendChild(svgEl('rect', { x: bx, y: by, width: bw, height: BAR_H, rx: 4, ry: 4 }));
+        defs.appendChild(cp);
+
         const grp = svgEl('g', { class: `hz-claim-group${sel ? ' selected' : ''}` });
+        const shellFill = isResolved ? statusCol : (isOpenEnded ? `url(#${this._uid}-fade-neutral)` : 'rgba(100,116,139,0.20)');
         grp.appendChild(svgEl('rect', {
-          class: `hz-claim-bar ${alertCls}${isResolved ? ' resolved' : ''}`,
-          x: bx, y: by, width: bw, height: BAR_H, fill, 'fill-opacity': isOpenEnded ? 1 : barOpacity(bar),
-          stroke: barFillColor(bar),
+          class: `hz-claim-bar hz-claim-shell${isResolved ? ' resolved' : ''}`,
+          x: bx, y: by, width: bw, height: BAR_H, fill: shellFill, 'fill-opacity': isResolved ? barOpacity(bar) : 1,
         }));
+        if (!isResolved && spec.elapsedW > 0) {
+          grp.appendChild(svgEl('rect', {
+            class: 'hz-claim-elapsed', x: bx, y: by, width: Math.min(bw, spec.elapsedW), height: BAR_H,
+            fill: statusCol, 'fill-opacity': barOpacity(bar), 'clip-path': `url(#${clipId})`,
+          }));
+        } else if (spec.showStartCap) {
+          grp.appendChild(svgEl('rect', {
+            class: 'hz-claim-cap', x: bx, y: by, width: 5, height: BAR_H,
+            fill: statusCol, 'clip-path': `url(#${clipId})`,
+          }));
+        }
         if (!isOpenEnded && (bar.horizon_precision === 'day' || bar.horizon_precision === 'event')) {
           grp.appendChild(svgEl('line', { class: 'hz-cap-solid', x1: bx + bw, y1: by + 2, x2: bx + bw, y2: by + BAR_H - 2 }));
         } else if (!isOpenEnded && (bar.horizon_precision === 'month' || bar.horizon_precision === 'quarter')) {
           grp.appendChild(svgEl('path', { class: 'hz-cap-dashed', d: `M ${bx + bw - 5} ${by} L ${bx + bw} ${by} L ${bx + bw} ${by + BAR_H} L ${bx + bw - 5} ${by + BAR_H}` }));
         }
 
-        const labelText = bar.short_label || bar.claim_id;
-        grp.appendChild(svgEl('text', { class: 'hz-claim-label', x: bx + 7, y: by + 15 }, labelText.length > 26 && bw < 180 ? `${labelText.slice(0, 22)}..` : labelText));
-        if (!isResolved && ALERT_HEALTHS.has(bar.health_status)) {
-          const badgeTxt = bar.health_status === 'horizon_expired' ? 'EXP' : (bar.health_status === 'upstream_drifted' ? 'DRIFT' : 'DUE');
-          const bCls = bar.health_status === 'horizon_expired' ? 'expired' : (bar.health_status === 'upstream_drifted' ? 'drifted' : '');
-          grp.appendChild(svgEl('text', { class: `hz-claim-badge ${bCls}`, x: bx + bw + 4, y: by + 14 }, badgeTxt));
+        const labelAttrs = spec.labelInside
+          ? { class: 'hz-claim-label', x: spec.labelX, y: by + 15, 'clip-path': `url(#${clipId})` }
+          : { class: 'hz-claim-label hz-claim-label-ext', x: spec.labelX, y: by + 15 };
+        grp.appendChild(svgEl('text', labelAttrs, spec.labelText));
+        if (badge) {
+          grp.appendChild(svgEl('text', { class: `hz-claim-badge ${badge.cls}`, x: spec.badgeX, y: by + 14 }, badge.text));
         }
+        const labelText = spec.fullLabel;
 
         for (const ms of bar.milestones || []) {
           const mMs = parseDayMs(ms.date);
@@ -432,7 +447,8 @@ export class HorizonChart {
         }
 
         const probTxt = typeof bar.prob_estimate === 'number' ? ` · p=${Math.round(bar.prob_estimate * 100)}%` : '';
-        grp.appendChild(svgEl('title', {}, `${bar.short_label} [${bar.status}/${bar.health_status}]${probTxt}`));
+        const ruleTxt = bar.rule_verdict ? ` · rule=${bar.rule_verdict}` : '';
+        grp.appendChild(svgEl('title', {}, `${labelText} [${bar.status}/${bar.health_status}${ruleTxt}]${probTxt}`));
         grp.addEventListener('click', (ev) => {
           ev.stopPropagation();
           this.selected = { kind: 'claim', id: bar.claim_id, laneId: item.lane.lane_id };

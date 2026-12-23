@@ -15,6 +15,7 @@ from modules.briefing_engine import (
     normalize_theme_id,
 )
 from modules.core_store import AppConfig, get_db_connection, get_logger, validate_ticker
+from modules.logic_vcs import build_entity_view, render_entity_markdown
 
 from .common import (
     OwnerNotesError,
@@ -245,6 +246,26 @@ def _read_all_theme_contents(config: AppConfig) -> dict[str, str]:
     return themes_content
 
 
+def _attach_entity_view(
+    out: dict[str, Any],
+    config: AppConfig,
+    *,
+    scope: str,
+    target_id: str,
+    raw_content: str | None,
+) -> None:
+    entity_view = build_entity_view(
+        config,
+        scope=scope,
+        target_id=target_id,
+        include_resolved=False,
+    )
+    out["entity_view"] = entity_view
+    out["rendered_markdown"] = render_entity_markdown(
+        entity_view, raw_note_content=raw_content
+    )
+
+
 def read_owner_notes(
     config: AppConfig,
     *,
@@ -270,15 +291,19 @@ def read_owner_notes(
         target = _resolve_note_target(config, scope="macro")
         note_path: Path = target["note_path"]
         exists = note_path.is_file()
+        content = note_path.read_text(encoding="utf-8") if exists else None
         out.update(
             {
                 "target_id": target["target_id"],
                 "note_path": str(note_path),
                 "exists": exists,
-                "content": note_path.read_text(encoding="utf-8") if exists else None,
+                "content": content,
                 "affected_tickers": find_affected_tickers_for_scope(config, scope="macro"),
                 "theme_notes_summary": build_theme_notes_summary(config),
             }
+        )
+        _attach_entity_view(
+            out, config, scope="macro", target_id=target["target_id"], raw_content=content
         )
         pending_target_id = target["target_id"]
 
@@ -287,17 +312,21 @@ def read_owner_notes(
             target = _resolve_note_target(config, scope="theme", theme_id=theme_id)
             note_path = target["note_path"]
             exists = note_path.is_file()
+            content = note_path.read_text(encoding="utf-8") if exists else None
             out.update(
                 {
                     "theme_id": target["theme_id"],
                     "target_id": target["target_id"],
                     "note_path": str(note_path),
                     "exists": exists,
-                    "content": note_path.read_text(encoding="utf-8") if exists else None,
+                    "content": content,
                     "affected_tickers": find_affected_tickers_for_scope(
                         config, scope="theme", theme_id=target["theme_id"]
                     ),
                 }
+            )
+            _attach_entity_view(
+                out, config, scope="theme", target_id=target["target_id"], raw_content=content
             )
             pending_target_id = target["target_id"]
         else:
@@ -357,6 +386,9 @@ def read_owner_notes(
                     "risk_traits": _extract_existing_risk_traits(content) if content else [],
                     "linked_theme_notes": linked_theme_notes,
                 }
+            )
+            _attach_entity_view(
+                out, config, scope="ticker", target_id=target["target_id"], raw_content=content
             )
             pending_target_id = target["target_id"]
         else:

@@ -15,6 +15,8 @@ from modules.logic_vcs import (
     TERMINAL_CLAIM_STATUSES,
     LogicVcsError,
     build_bitemporal_horizon_view,
+    classify_lifecycle_mode,
+    evaluate_claim_rules,
     get_claim,
     get_commit_detail,
     list_claims,
@@ -214,9 +216,29 @@ def handle_get_logic_claim(
         raise WebUiNotFoundError(f"Claim not found: {clean_id}")
 
     if norm_as_of is None:
-        return claim
+        r_eval = evaluate_claim_rules(config.app, clean_id)
+        return {
+            **claim,
+            "lifecycle_mode": classify_lifecycle_mode(
+                claim.get("claim_type"), claim.get("horizon_precision")
+            ),
+            "rule_verdict": r_eval.get("worst_verdict"),
+            "rule_evaluations": r_eval.get("evaluations", []),
+        }
 
     projected = _project_claim_as_of(config, claim, norm_as_of, {})
     if projected is None:
         raise WebUiNotFoundError(f"Claim not found as of {norm_as_of}: {clean_id}")
-    return projected
+    r_eval = evaluate_claim_rules(
+        config.app,
+        clean_id,
+        clock=ResearchClock.virtual(norm_as_of, sandbox_id="ui-readonly-preview"),
+    )
+    return {
+        **projected,
+        "lifecycle_mode": classify_lifecycle_mode(
+            projected.get("claim_type"), projected.get("horizon_precision")
+        ),
+        "rule_verdict": r_eval.get("worst_verdict"),
+        "rule_evaluations": r_eval.get("evaluations", []),
+    }

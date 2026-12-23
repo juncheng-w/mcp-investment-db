@@ -38,7 +38,10 @@ def list_tool_definitions(config: AppConfig) -> list[dict[str, Any]]:
                 "get_evidence_links, and get_decision_dossier. Call scope='all' ONCE for full macro "
                 "context, all full theme texts (theme_contents), theme summaries, and tracked/note-only "
                 "ticker summaries—no need to follow up with scope='macro' or scope='theme'. Also supports "
-                "'macro', 'theme', and 'ticker' (reads disk markdown directly, including note-only tickers)."
+                "'macro', 'theme', and 'ticker' (reads disk markdown directly, including note-only tickers). "
+                "Single-target reads additionally return `entity_view` (three-mode lifecycle claims grouped "
+                "into `standing`, `guardrail`, and `forecast`, plus upstream drift and recent commits) and "
+                "`rendered_markdown` (a high-SNR Markdown projection)."
             ),
             "annotations": dict(_ANNOT_READ_ONLY),
             "inputSchema": {
@@ -73,10 +76,14 @@ def list_tool_definitions(config: AppConfig) -> list[dict[str, Any]]:
                 "strictly separated: scope='macro' for global market context (04_owner_notes/_macro/MARKET.md); "
                 "scope='theme' for sector/theme cycles (04_owner_notes/_themes/<Slug>.md); scope='ticker' "
                 "(default) for company-specific thesis, horizon, linked themes, and valuation anchors "
-                "(04_owner_notes/<TICKER>.md). Prefer patch_mode='append' or section_edits for incremental "
-                "updates on existing notes to avoid rewriting unaffected sections, and present the returned "
-                "diff_preview to the user. Generates a preview only; never modifies live notes until confirmed "
-                "via commit_owner_note_update."
+                "(04_owner_notes/<TICKER>.md). Keep the Markdown body concise (slow-moving core thesis only; "
+                "avoid dumping stale metric snapshots or duplicating kill-criteria essays). Route falsification "
+                "rules (`kill_condition` guardrail, typically open-ended with `review_date`), time-bounded "
+                "forecasts (`fundamental_metric` / `catalyst_event`), and evolving qualitative judgments "
+                "(`competitive_moat` / `industry_cycle` / `macro_regime`) into `claims_ops`. Pure `claims_ops` "
+                "updates on an existing note leave the Markdown body untouched. Prefer patch_mode='append' or "
+                "section_edits for incremental body edits, and present the returned diff_preview to the user. "
+                "Generates a preview only; never modifies live notes until confirmed via commit_owner_note_update."
             ),
             "annotations": dict(_ANNOT_LOCAL_WRITE),
             "inputSchema": {

@@ -102,17 +102,17 @@
 .hz-impact-node:hover, .hz-impact-node.selected { stroke: var(--text-strong); stroke-width: 2.2; }
 .hz-impact-link { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 2 3; fill: none; opacity: 0.7; }
 
-/* Future uncertainty Gantt bars */
+/* Future uncertainty Gantt bars (neutral future shell + progressive elapsed tint) */
 .hz-claim-group { cursor: pointer; }
-.hz-claim-bar { stroke-width: 1.5; rx: 4; ry: 4; }
-.hz-claim-bar.alert-due_for_review { stroke: var(--health-due); stroke-width: 2; }
-.hz-claim-bar.alert-horizon_expired { stroke: var(--health-expired); stroke-width: 2.2; }
-.hz-claim-bar.alert-upstream_drifted { stroke: var(--health-drifted); stroke-width: 2.2; stroke-dasharray: 4 2; }
-.hz-claim-bar.resolved { stroke-dasharray: 3 2; }
+.hz-claim-bar { stroke-width: 1.25; rx: 4; ry: 4; }
+.hz-claim-shell { stroke: rgba(148, 163, 184, 0.36); stroke-width: 1.1; }
+.hz-claim-elapsed, .hz-claim-cap { pointer-events: none; }
+.hz-claim-bar.resolved { stroke-dasharray: 3 2; stroke: var(--border-strong); }
 .hz-claim-group:hover .hz-claim-bar, .hz-claim-group.selected .hz-claim-bar {
-  stroke: var(--text-strong); stroke-width: 2.4;
+  stroke: var(--text-strong); stroke-width: 2.2;
 }
 .hz-claim-label { font-size: 11px; font-weight: 600; fill: var(--text-strong); pointer-events: none; }
+.hz-claim-label-ext { fill: var(--slate-text); }
 .hz-claim-badge { font-size: 9px; font-weight: 700; fill: var(--amber-bright); font-family: var(--font-mono); pointer-events: none; }
 .hz-claim-badge.expired { fill: var(--red-light); }
 .hz-claim-badge.drifted { fill: var(--amber-bright); }
@@ -171,9 +171,9 @@
   display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 10px; font-weight: 700;
   background: var(--panel-2); color: var(--slate-text); border: 1px solid var(--border);
 }
-.hz-tag.fresh { color: var(--health-fresh); border-color: var(--health-fresh); }
-.hz-tag.due_for_review { color: var(--health-due); border-color: var(--health-due); }
-.hz-tag.horizon_expired, .hz-tag.falsified, .hz-tag.invalidates { color: var(--health-expired); border-color: var(--health-expired); }
+.hz-tag.fresh, .hz-tag.safe { color: var(--health-fresh); border-color: var(--health-fresh); }
+.hz-tag.due_for_review, .hz-tag.approaching { color: var(--health-due); border-color: var(--health-due); }
+.hz-tag.horizon_expired, .hz-tag.falsified, .hz-tag.invalidates, .hz-tag.breached { color: var(--health-expired); border-color: var(--health-expired); }
 .hz-tag.upstream_drifted, .hz-tag.challenges { color: var(--health-drifted); border-color: var(--health-drifted); }
 .hz-tag.confirmed, .hz-tag.reinforces { color: var(--status-confirmed); border-color: var(--status-confirmed); }
 

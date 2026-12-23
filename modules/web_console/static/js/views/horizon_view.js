@@ -1,7 +1,7 @@
 // Bitemporal Logic Horizon View (RFC-003 Slice 3): filter bar, read-only as_of preview, chart & detail drawer.
 import { apiFetch, escapeHtml, showToast } from '../api_client.js';
 import { HorizonChart } from '../charts/horizon_chart.js';
-import { classifyCommitKind } from '../charts/horizon_geometry.js';
+import { LIFECYCLE_TAG, classifyCommitKind, isBarAlert } from '../charts/horizon_geometry.js';
 
 const TEMPLATE = `
   <div class="horizon-toolbar">
@@ -34,9 +34,10 @@ const TEMPLATE = `
         <span class="hz-legend-item"><span class="hz-diamond" style="background:var(--impact-reinforces)"></span>加强</span>
         <span class="hz-legend-item"><span class="hz-diamond" style="background:var(--impact-challenges)"></span>挑战</span>
         <span class="hz-legend-item"><span class="hz-diamond" style="background:var(--impact-invalidates)"></span>证伪</span>
-        <span class="hz-legend-item"><span class="hz-bar-swatch" style="background:var(--health-fresh)"></span>正常预期</span>
-        <span class="hz-legend-item"><span class="hz-bar-swatch" style="background:var(--health-due)"></span>待复审</span>
-        <span class="hz-legend-item"><span class="hz-bar-swatch" style="background:var(--health-expired)"></span>已到期</span>
+        <span class="hz-legend-item"><span class="hz-bar-swatch" style="background:rgba(100,116,139,0.45);border:1px solid rgba(148,163,184,0.5);"></span>未到未来</span>
+        <span class="hz-legend-item"><span class="hz-bar-swatch" style="background:var(--health-fresh)"></span>已走过/正常</span>
+        <span class="hz-legend-item"><span class="hz-bar-swatch" style="background:var(--health-due)"></span>待复审/规则预警</span>
+        <span class="hz-legend-item"><span class="hz-bar-swatch" style="background:var(--health-expired)"></span>到期/规则触线</span>
         <span class="hz-legend-item"><span class="hz-line-swatch drifted"></span>漂移连线</span>
       </div>
     </div>
@@ -53,7 +54,7 @@ const TEMPLATE = `
   </div>
 `;
 
-const ALERT_HEALTHS = new Set(['due_for_review', 'horizon_expired', 'upstream_drifted']);
+const VERDICT_ICON = { breached: '🔴', approaching: '🟡', safe: '🟢', unverified: '⚪', insufficient_data: '⚪' };
 
 let state = {
   chart: null,
@@ -85,7 +86,7 @@ function renderStats(data) {
   const commits = data.past_commits || [];
   const bars = data.future_bars || [];
   const openBars = bars.filter((b) => b.status === 'open' || b.status === 'under_review');
-  const alertBars = openBars.filter((b) => ALERT_HEALTHS.has(b.health_status));
+  const alertBars = openBars.filter((b) => isBarAlert(b));
   const drifted = (data.dependency_edges || []).filter((e) => e.is_drifted);
   const modeCls = data.clock_mode === 'live' ? 'live' : 'virtual';
   box.innerHTML = `
@@ -151,6 +152,7 @@ async function inspectCommit(commitId) {
         </div>
         <button class="btn btn-sm" data-hz-close>关闭</button>
       </div>
+      <div style="margin-bottom:8px;"><a class="btn btn-sm btn-primary" style="text-decoration:none;" href="#entity/${encodeURIComponent(det.scope)}/${encodeURIComponent(det.target_id)}">打开实体工作台 →</a></div>
       <div class="hz-kv-grid">
         <div class="hz-kv"><div class="hz-kv-k">生效日期</div><div class="hz-kv-v">${escapeHtml(det.effective_date)}</div></div>
         <div class="hz-kv"><div class="hz-kv-k">动作 / 立场</div><div class="hz-kv-v">${escapeHtml(classifyCommitKind(det).label)} / ${escapeHtml(det.stance || '—')}</div></div>
@@ -200,9 +202,10 @@ async function inspectClaim(claimId) {
         </div>
         <button class="btn btn-sm" data-hz-close>关闭</button>
       </div>
+      <div style="margin-bottom:8px;"><a class="btn btn-sm btn-primary" style="text-decoration:none;" href="#entity/${encodeURIComponent(c.scope)}/${encodeURIComponent(c.target_id)}">打开实体工作台 →</a></div>
       <div class="hz-kv-grid">
         <div class="hz-kv"><div class="hz-kv-k">状态</div><div class="hz-kv-v"><span class="hz-tag ${escapeHtml(c.status)}">${escapeHtml(c.status)}</span></div></div>
-        <div class="hz-kv"><div class="hz-kv-k">预期类型</div><div class="hz-kv-v">${escapeHtml(c.claim_type)}</div></div>
+        <div class="hz-kv"><div class="hz-kv-k">预期类型 / 三态</div><div class="hz-kv-v">${escapeHtml(c.claim_type)} · ${escapeHtml(LIFECYCLE_TAG[c.lifecycle_mode] || c.lifecycle_mode || '—')}</div></div>
         <div class="hz-kv"><div class="hz-kv-k">立论日 / 截止日</div><div class="hz-kv-v">${escapeHtml(c.as_of_date)} → ${escapeHtml(c.horizon_end_date || 'open_ended')}</div></div>
         <div class="hz-kv"><div class="hz-kv-k">窗口精度 / 检视日</div><div class="hz-kv-v">${escapeHtml(c.horizon_precision)} · ${escapeHtml(c.review_date || '—')}</div></div>
         <div class="hz-kv"><div class="hz-kv-k">主观概率 / 不确定度</div><div class="hz-kv-v">${fmtPct(c.prob_estimate)} / ${escapeHtml(c.uncertainty_band || '—')}</div></div>
@@ -212,6 +215,9 @@ async function inspectClaim(claimId) {
       <div class="hz-text-box">${escapeHtml(c.claim_text)}</div>
       <div class="hz-section-title">证伪触发条件</div>
       <div class="hz-text-box">${escapeHtml(c.falsification_rule || '未填写')}</div>
+      ${(c.rule_evaluations && c.rule_evaluations.length) ? `<div class="hz-section-title">结构化规则对账 (${c.rule_evaluations.length})</div>` + c.rule_evaluations.map((r) =>
+        `<div class="hz-list-item"><div>${VERDICT_ICON[r.verdict] || '⚪'} <strong>${escapeHtml(r.label)}</strong> <span class="hz-tag ${escapeHtml(r.verdict)}">${escapeHtml(r.verdict)}</span></div><div class="hz-drawer-sub">${escapeHtml(r.detail || '')}</div></div>`
+      ).join('') : ''}
       ${msList.length ? `<div class="hz-section-title">中途里程碑 (${msList.length})</div>` + msList.map((m) =>
         `<div class="hz-list-item"><strong>${escapeHtml(m.date)}</strong><span>${escapeHtml(m.label)}</span></div>`
       ).join('') : ''}

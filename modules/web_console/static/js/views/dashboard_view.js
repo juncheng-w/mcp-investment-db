@@ -216,7 +216,7 @@ function renderTable() {
     return `<tr class="${r.patrol_enabled ? '' : 'row-paused'}" data-ticker="${tEsc}">
       <td><input type="checkbox" class="row-chk" ${state.selected.has(r.ticker) ? 'checked' : ''} /></td>
       <td>
-        <div class="ticker-sym">${tEsc}</div>
+        <div class="ticker-sym"><a class="ent-ticker-link" href="#entity/ticker/${encodeURIComponent(r.ticker)}" title="打开 ${tEsc} 实体工作台">${tEsc}</a></div>
         <div class="company-sub" title="${escapeHtml(r.company_name)}">${escapeHtml(r.company_name || '未入库名称')}</div>
         ${r.archetype ? `<span class="arch-tag">${escapeHtml(r.archetype)}</span>` : ''}
       </td>
