@@ -1,5 +1,10 @@
 # `modules/virtual_clock/` — L0 虚拟时钟与 PoT 仿真底座（RFC-002）
 
+## 设计意图与反面测试（Intent）
+- **为什么存在**：为全系统提供统一的确定性时间抽象、严格 Point-in-Time（PoT）防未来函数读视图与物理隔离仿真沙箱，让回测和推演绝不偷看未来、绝不污染生产库。
+- **核心取舍与不变量**：归属 **L0 纯确定性层（零 LLM、零 `04_owner_notes/` 访问）**；`VIRTUAL` 模式硬阻断公网与生产 `data/` 写入；财报/内部人 PoT 强制按 `filing_date <= as_of` 过滤；除 `clock.py` 外严禁裸调墙钟。
+- **反面测试（写成这样就偏了）**：按 `period_end_date` 过滤财报偷看未披露数据、虚拟时钟下向 `data/` 写盘或发公网请求、把业务 `as_of` 混进 OAuth/SMTP 运维墙钟、导入 `logic_vcs` 或 `web_console`。
+
 纯 Python 标准库 + SQLite 实现的确定性时间基础设施（**零 LLM 调用、零 `04_owner_notes/` 访问**），可被 L0/L1/L2 安全导入。
 
 ## 模块结构

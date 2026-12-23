@@ -1,5 +1,10 @@
 # 模块说明：core_store
 
+## 设计意图与反面测试（Intent）
+- **为什么存在**：作为整个系统最底层的 L0 确定性基础设施，统一管好目录布局、配置/LLM 路由解析、SQLite 建表迁移、原子写与文件锁，让上层业务模块零重复造轮子。
+- **核心取舍与不变量**：**零网络请求、零 LLM 调用、零业务逻辑**；所有写盘走原子写 + 文件锁；配置摘要严格脱敏（严禁打印密钥）；LLM 隐私域（`private` 禁入 `google_free`）在此统一解析。
+- **反面测试（写成这样就偏了）**：在 `core_store` 里塞 HTTP 抓取/财报解析或提示词、日志/报错打印 `.env` 密钥、绕过 `contracts/metrics_tables.sql` 另写第二套建表 SQL、静默吞掉 SQLite 迁移错误。
+
 ## 1. 模块职责与边界
 - **负责**：
   1. 幂等初始化本地四层数据目录（`data/01_raw_vault`、`data/02_metrics_db`、`data/03_curated_kb`、`data/04_owner_notes`）及 `runs/` 目录；

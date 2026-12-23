@@ -1,5 +1,10 @@
 # 模块说明：sec_ingestor
 
+## 设计意图与反面测试（Intent）
+- **为什么存在**：把 SEC EDGAR 的一手原始财报、公告、委托书与 Form 4 忠实、幂等、可审计地沉淀到 Layer 1 `01_raw_vault`，作为全部下游计算与定性抽取的唯一原始事实底座。
+- **核心取舍与不变量**：**L0 纯确定性、零 LLM、零财务算账**；严格遵守 SEC `<= 5 req/s` 限流与 `SEC_USER_AGENT`；全部落盘经 `manifest.json`（含 `sha256`）登记；绝不覆写 Owner 已确认的 `archetype`。
+- **反面测试（写成这样就偏了）**：在采集阶段顺手调 LLM 做摘要或算比率、跳过 `manifest.json` 散落写入、并发扫荡大量股票触发 SEC 限流或 OOM、静默吞掉下载失败不留痕。
+
 ## 1. 模块职责与边界
 - **负责**：
   1. 严格遵守 SEC EDGAR 官方访问规范（必须配置 `SEC_USER_AGENT`，内置 `<= 5 req/s` 限流、30s 超时、Gzip 解压与指数退避重试）；

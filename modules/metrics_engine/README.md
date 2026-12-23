@@ -1,5 +1,10 @@
 # 模块说明：metrics_engine
 
+## 设计意图与反面测试（Intent）
+- **为什么存在**：用 100% 确定性数学代码把原始 XBRL/Form 4 与 10 年行情算成可审计、可复现的硬财务指标与历史估值分位，写入 `metrics.sqlite` 与 CSV，彻底杜绝 LLM 幻觉算账。
+- **核心取舍与不变量**：**L0 纯确定性、零网络、零 LLM**；严格区分 `fcf_standard` 与扣 SBC 的 `fcf_ex_sbc`；**严禁给缺失字段静默填 `0`**（唯一合法例外：同期锚点齐全且金融负债标签全空时 `total_debt = 0.0`）；季度 `roic` 为单季年化口径，奇异小分母返回 `None`。
+- **反面测试（写成这样就偏了）**：缺失数据瞎填 `0` 或 `except: pass`、把 `period_end_date` 混作 `filing_date` 埋下未来函数、忽略拆股调整或 10-K Q4 累计差值还原、引入 LLM 补全数字。
+
 ## 1. 模块职责与边界
 - **负责**：
   1. 读取 Layer 1 Raw Vault（SEC `companyfacts.json`、`Form 4` XML、10-K 多类别股本回退文本与 Yahoo 10 年日线股价）；
