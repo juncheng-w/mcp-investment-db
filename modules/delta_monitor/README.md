@@ -1,5 +1,10 @@
 # 模块说明：delta_monitor
 
+## 设计意图与反面测试（Intent）
+- **为什么存在**：低成本、零噪音地持续盯住库内标的的财报增量、公告/Form 4 变化与突发新闻，仅在真正碰到红线/主题枢纽时唤醒高阶审查。
+- **核心取舍与不变量**：归属 **L1 盲审层**，严禁读取 `04_owner_notes/` 或导入 `logic_vcs`/`web_console`（防确认偏误）；坚持“无变化 0 Token → 轻量 `triage` 早停 → 仅 `core`/击球区升级 `auditor`”四关漏斗；跨公司传导必须经 `Theme:<slug>` 中继。
+- **反面测试（写成这样就偏了）**：读取 `04_owner_notes/` 判断是否预警、把每条 RSS 噪音都丢给高阶模型烧钱、悄悄跳过 `event_inbox.jsonl` 去重、直接修改 `04_owner_notes/` 或 `logic_claims` 状态。
+
 ## 1. 模块职责与边界
 - **负责**：
   1. 为每家跟踪/持仓公司维护确定性基线快照（`data/03_curated_kb/<TICKER>/monitor_baseline.json`）；

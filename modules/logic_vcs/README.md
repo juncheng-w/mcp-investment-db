@@ -1,29 +1,33 @@
-# `modules/logic_vcs` — L2 Git-like 逻辑版本管理系统（RFC-001）
+# `modules/logic_vcs` — L2 不可变逻辑版本库、三态生命周期与规则评估引擎
+
+## 设计意图与反面测试（Intent）
+- **为什么存在**：把投资逻辑的“慢变量底盘、长期红线、限时赌注、验证规则与历史演变”拆成不可篡改、可按时间点回放的结构化单一事实源（SSOT），让 Markdown 回归简洁叙述而非易过期的流水账。
+- **核心取舍与不变量**：
+  - 历史提交、`logic_claims` 终态与正文严格 Append-Only；回退只能新增 `revert` 提交。
+  - **严格 Point-in-Time**：财报先按 `filing_date <= as_of` 过滤再按 `period_end_date DESC` 排序；挂在未来窗口的 `metric_rule` 应配 `min_period_end_date`，未出报前返回 `unverified`。
+  - **诚实三色灯**：规则评估只读亮灯、绝不擅改 `logic_claims` 正式状态；`event_watch` 零关联事件时返回 `unverified`，仅在有 ≥1 条事件且无挑战/证伪时判 `safe`。
+  - **高信噪比投影**：`render_entity_markdown` 统一输出单 `#` 标题与状态栏，剥离已渲染的重复头部元数据与末尾 Append-Only 日志（同时保留非重复备注与缺失字段，绝不丢信息）。
+- **反面测试（写成这样就偏了）**：把 `filing_fact` 阈值/日期埋回散文不建规则、拿上季已知负值判下季预测红灯、把“0 条事件”标成绿灯 `safe`、在投影里重复堆双标题与两份元数据、在 L0/L1 导入本模块。
 
 ## 职责与隔离边界
-- **所属层级**：`L2`（驾驶舱与意图管理层）。
+- **所属层级**：`L2`（共享领域底座与意图管理层）。
 - **默认数据库路径**：`data/04_owner_notes/_vcs/logic_vcs.sqlite`（天然继承 `ADR-011` L1 盲审隔离；`L0` 与 `L1` 严禁导入本模块或访问该路径，由 `scripts/verify.py` 静态拦截）。
 - **核心契约（SSOT）**：
-  - `contracts/logic_vcs_tables.sql`：终局 6 张核心表（`logic_blobs`、`logic_commits`、`commit_context_snapshots`、`commit_upstream_refs`、`logic_refs`、`logic_tags`）及 8 个 Append-Only 防篡改触发器；
-  - `contracts/logic_vcs_vocab.json`：受控词表单一事实源（`scopes` / `action_types` / `driver_categories` / `stances` / `confidence_levels` / `holding_horizons` / `source_channels`）。
-- **关键不变量**：
-  1. 历史提交/正文/快照/上游引用严格 Append-Only，回退仅能通过新增 `action_type='revert'` 提交实现；
-  2. 严格 Point-in-Time（财报仅按 `filing_date <= effective_date` 过滤，行情仅按 `date <= effective_date` 过滤；创世回填 `is_backfilled=1` 严禁混入当前估值分位、`tracking_tier` 或知识库哈希）；
-  3. 仅 `clock.py` 允许调用墙钟时间，其余文件全部通过 `ClockProtocol` 注入时间（为 `RFC-002` 虚拟时钟预留接缝）。
+  - `contracts/logic_vcs_tables.sql`：终局 6 张核心表（`logic_blobs`、`logic_commits`、`commit_context_snapshots`、`commit_upstream_refs`、`logic_refs`、`logic_tags`）及防篡改触发器；
+  - `contracts/logic_claims_tables.sql`：`logic_claims` 与 `claim_event_impacts`（未来预期与事件冲击）；
+  - `contracts/logic_vcs_vocab.json`：受控词表单一事实源（含 `scopes`、`action_types`、`stances`、`claim_types`、`impact_directions` 等）；
+  - 独立扩展表 `claim_rules`（当前定义在 `rules.py`，待字段稳定后收口至 `contracts/`）。
+- **额外不变量**：仅 `clock.py` 允许调用墙钟时间，其余文件全部通过 `ClockProtocol` 注入时间。
 
 ## 模块结构
-- `clock.py`：`ClockProtocol`、`LiveClock`、`FixedClock`
-- `vocab.py`：SSOT 词表加载与 scope/date 校验
-- `hashing.py`：规范化 Markdown、Blob SHA-256、确定性 `commit_id` 与 unified diff
-- `schema.py`：WAL 建库与文件锁
-- `store.py`：原子提交（`record_commit` / `record_commits_batch`）
-- `refs.py`：单标的/全局快照 `tag` 与非破坏性 `revert_to_commit`
-- `integrity.py`：全链完整性校验（触发器、Blob/Commit 哈希、Diff、1:1 快照、无环 DAG、Refs/Upstreams/Tags）
-- `queries.py` / `projection.py`：日志、Diff、任意日期 `time_travel` 与纯 JSON 时间轴投影 `build_timeline_projection`（供 `RFC-003` 前端直接消费）
-- `context_capture.py`：Point-in-Time 客观上下文冻结器与 Markdown 元数据提取
-- `genesis.py`：工作区扫描、`status` / `sync` 手工编辑捕获与幂等 `import-genesis`
-- `bridge.py`：对接 `owner_notes.py` 的原子提交与异常补偿回滚桥
-- `export.py`：确定性 `JSONL` / `CSV` 回测宽表导出
+- `clock.py` / `vocab.py` / `hashing.py` / `schema.py`：时钟、SSOT 词表校验、内容寻址哈希与 WAL 建库锁
+- `store.py` / `refs.py` / `integrity.py`：原子提交、`tag`/`revert` 与全链完整性校验
+- `queries.py` / `projection.py` / `context_capture.py`：日志/Diff/时间旅行、PoT 客观快照冻结与时间轴投影
+- `claims.py` / `claims_validation.py`：未来预期（`logic_claims`）与事件冲击记录（`claim_event_impacts`）
+- `rules.py` / `rule_evaluator.py`：三通道验证规则（`metric_rule` / `filing_fact` / `event_watch`）校验、CRUD 与只读 PoT 评估（支持 `min_period_end_date`）
+- `entity_view.py` / `entity_mutations.py`：三态生命周期（`standing` / `guardrail` / `forecast`）实体视图、高信噪比 Markdown 投影与人类直写接口（`ADR-030`）
+- `tick.py`：`clock_tick` 健康体检与双态时空图纯 JSON 投影（`build_bitemporal_horizon_view`）
+- `genesis.py` / `bridge.py` / `export.py`：创世导入、手工同步、MCP 提交桥与回测宽表导出
 
 ## 常用 CLI 命令
 ```bash

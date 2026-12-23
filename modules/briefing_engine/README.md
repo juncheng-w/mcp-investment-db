@@ -1,5 +1,10 @@
 # 模块说明：briefing_engine
 
+## 设计意图与反面测试（Intent）
+- **为什么存在**：作为 L2 综合简报与证据网引擎，把确定性数据体检、管理层承诺与 Owner 三层假设拉到同一张桌上交叉对撞，辅助人类自己做判断。
+- **核心取舍与不变量**：确定性算账/横评/覆盖度体检绝不交给 LLM；双链边仅接受精确匹配的合法 Anchor ID；含 `04_owner_notes/` 的 LLM 调用锁定 `privacy_scope="private"`（禁入免费链）；绝不给买卖建议或目标价。
+- **反面测试（写成这样就偏了）**：让 LLM 自己算估值分位/矩阵、允许悬空或编造 Anchor ID 入库、把私有笔记发给 `google_free`、输出“建议买入/目标价”、往 `briefing.py` 继续堆新业务域逻辑（`TD-002`）。
+
 ## 1. 模块职责与边界
 - **负责**：
   1. 校验并读取人类 Owner 下发的《研究委托单》（`domain` + `tickers` + `holding_horizon` + `cycle_thesis` + `hard_exclusions` + `focus_questions`）；
