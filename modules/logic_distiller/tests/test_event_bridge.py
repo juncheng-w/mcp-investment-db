@@ -216,14 +216,16 @@ class TestEventBridge(unittest.TestCase):
                         {
                             "event_id": "evt_cme_good",
                             "rule_id": r_cme["rule_id"],
-                            "direction": "invalidates",  # must be capped to challenges for yahoo_rss!
+                            "impact_on_thesis": "fatal_disproof",  # mapped -> invalidates, capped -> challenges for yahoo_rss!
+                            "expected_light": "red",
                             "weight": "high",
                             "summary": "RSS headline claims delay.",
                         },
                         {
                             "event_id": "evt_hallucinated",
                             "rule_id": "rul_fake",
-                            "direction": "challenges",
+                            "impact_on_thesis": "unfavorable",
+                            "expected_light": "yellow",
                             "weight": "low",
                             "summary": "Must be dropped.",
                         },
@@ -235,7 +237,9 @@ class TestEventBridge(unittest.TestCase):
             )
             self.assertEqual(fake_llm.privacy_scopes, ["private"])
             self.assertEqual(rep["matched_links"], 1)
+            self.assertEqual(rep["rejected_polarity_mismatch"], [])
             m = rep["matches"][0]
+            self.assertEqual(m["impact_on_thesis"], "fatal_disproof")
             self.assertEqual(m["impact_direction"], "challenges")
             self.assertEqual(m["direction_capped_from"], "invalidates")
 
@@ -281,21 +285,32 @@ class TestEventBridge(unittest.TestCase):
                 + "\n",
                 encoding="utf-8",
             )
-            # Priority dedup: reinforces (low) then challenges (high) -> challenges wins!
+            # Priority dedup: favorable (low) then unfavorable (high) -> challenges wins!
+            # Also verify polarity/light mismatch (favorable + yellow) is deterministically rejected!
             fake_llm = _FakeLlm(
                 {
                     "matches": [
                         {
                             "event_id": "evt_cme_good",
                             "rule_id": r_cme["rule_id"],
-                            "direction": "reinforces",
+                            "impact_on_thesis": "favorable",
+                            "expected_light": "yellow",  # mismatch -> rejected!
+                            "weight": "high",
+                            "summary": "Polarity contradiction.",
+                        },
+                        {
+                            "event_id": "evt_cme_good",
+                            "rule_id": r_cme["rule_id"],
+                            "impact_on_thesis": "favorable",
+                            "expected_light": "green",
                             "weight": "low",
                             "summary": "Weaker positive.",
                         },
                         {
                             "event_id": "evt_cme_good",
                             "rule_id": r_cme_2["rule_id"],
-                            "direction": "challenges",
+                            "impact_on_thesis": "unfavorable",
+                            "expected_light": "yellow",
                             "weight": "high",
                             "summary": "Stronger risk.",
                         },
@@ -304,6 +319,8 @@ class TestEventBridge(unittest.TestCase):
             )
             rep = scan_event_bridge_candidates(cfg, use_ai=True, client=fake_llm, clock=clk)
             self.assertEqual(rep["matched_links"], 1)
+            self.assertEqual(len(rep["rejected_polarity_mismatch"]), 1)
+            self.assertIn("polarity_light_mismatch", rep["rejected_polarity_mismatch"][0]["reason"])
             self.assertEqual(rep["matches"][0]["impact_direction"], "challenges")
             self.assertEqual(rep["matches"][0]["impact_weight"], "high")
             self.assertNotIn("evt_cme_same_day_future", [m["event_id"] for m in rep["matches"]])

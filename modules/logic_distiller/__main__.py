@@ -192,11 +192,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             tickers=args.tickers or None,
             use_ai=not args.no_ai,
         )
+        rej = rep.get("rejected_polarity_mismatch") or []
         print(
             f"=== link-events === scanned={rep['tickers_scanned']} rules={rep['active_event_watch_rules']} "
             f"candidates={rep['candidate_events']} matched={rep['matched_links']} "
-            f"cost={_fmt_cost(cfg, rep.get('usage') or {})} -> {rep['report_path']}"
+            f"rejected={len(rej)} cost={_fmt_cost(cfg, rep.get('usage') or {})} -> {rep['report_path']}"
         )
+        for rj in rej:
+            print(f"  [REJECTED] {rj['event_id']} x {rj['rule_id']}: {rj['reason']}")
         for m in rep["matches"]:
             cap_note = f" (capped from {m['direction_capped_from']})" if m.get("direction_capped_from") else ""
             print(

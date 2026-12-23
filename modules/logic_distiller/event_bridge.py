@@ -34,6 +34,18 @@ from modules.logic_vcs.vocab import validate_branch
 from modules.qualitative_curator.llm_client import LlmClient, summarize_llm_responses
 
 _ALLOWED_DIRECTIONS = frozenset({"reinforces", "challenges", "invalidates", "inconclusive"})
+_THESIS_IMPACT_TO_DIRECTION: dict[str, str] = {
+    "favorable": "reinforces",
+    "unfavorable": "challenges",
+    "fatal_disproof": "invalidates",
+    "unclear": "inconclusive",
+}
+_THESIS_IMPACT_VALID_LIGHTS: dict[str, frozenset[str]] = {
+    "favorable": frozenset({"green"}),
+    "unfavorable": frozenset({"yellow"}),
+    "fatal_disproof": frozenset({"yellow", "red"}),
+    "unclear": frozenset({"gray"}),
+}
 _ALLOWED_WEIGHTS = frozenset({"low", "medium", "high"})
 _SECONDARY_MEDIA_SOURCES = frozenset({"yahoo_rss", "rss_auto"})
 _DIRECTION_PRIORITY = {"invalidates": 4, "challenges": 3, "inconclusive": 2, "reinforces": 1}
@@ -218,16 +230,19 @@ def _build_verify_prompts(ticker: str, candidates: list[dict[str, Any]]) -> tupl
     sys_p = (
         "你是投研事件与监控规则关联验证器。请严格判断每个候选市场事件是否**实质命中**列出的某条 event_watch 监控规则的 trigger_pattern。"
         "宁缺毋滥：泛行业评论、无关公告、擦边词命中一律不要输出。\n"
-        "【direction 方向铁律（至关重要）】：direction **一律相对于【父预期/投资逻辑】，绝不是相对于风险规则的字面意思！**\n"
-        "- `challenges` = 对投资逻辑不利 / 风险红线正在兑现（如：出口管制升级、CDS 飙升、客户违约、换股稀释、合约价转跌、业务延期）→ 系统将亮黄灯预警。\n"
-        "- `reinforces` = 对投资逻辑有利 / 风险担忧被证伪 / 催化如期落地（如：成交量创新高、长约锁定、新业务上线、价格大涨、融资渠道拓宽且未恶化）→ 系统将亮绿灯印证。\n"
-        "- `inconclusive` = 相关但方向不明或报道数字互相矛盾。\n"
-        "- `invalidates` = 一手铁证彻底证伪核心假设（谨慎使用）。\n"
-        "反例警戒：① 规则为“丧失投资级评级”，事件为“CDS 飙破 400bp” → 必须填 `challenges`（严禁填 `reinforces`！）；"
-        "② 规则为“替代平台分流”，事件为“本平台成交量创新高” → 必须填 `reinforces`（严禁填 `challenges`！）。\n"
+        "请用两个直觉一致的字段回答该事件对【该公司/该主题投资逻辑】的好坏：\n"
+        "- `impact_on_thesis`: "
+        '`"favorable"`（好消息 / 催化落地 / 担忧缓解）| '
+        '`"unfavorable"`（坏消息 / 风险兑现 / 基本面承压）| '
+        '`"fatal_disproof"`（一手铁证彻底推翻核心逻辑）| '
+        '`"unclear"`（相关但方向不明或报道矛盾）\n'
+        "- `expected_light`: 预期监控灯色："
+        '`"green"`（对应 favorable）| `"yellow"`（对应 unfavorable）| `"red"`（对应 fatal_disproof）| `"gray"`（对应 unclear）。\n'
         "严格输出单个 JSON 对象（不要代码块）："
-        '{"matches": [{"event_id": "...", "rule_id": "...", "direction": "reinforces|challenges|invalidates|inconclusive", '
-        '"weight": "low|medium|high", "summary": "1句中文（<=75字），说明事实与对投资逻辑的影响"}]}'
+        '{"matches": [{"event_id": "...", "rule_id": "...", '
+        '"impact_on_thesis": "favorable|unfavorable|fatal_disproof|unclear", '
+        '"expected_light": "green|yellow|red|gray", '
+        '"weight": "low|medium|high", "summary": "1句中文（<=75字），说明事实与影响"}]}'
         "。若没有任何实质命中，返回 {\"matches\": []}。"
     )
     blocks: list[str] = []
@@ -276,6 +291,7 @@ def _validate_match_item(
     allowed_pairs: dict[tuple[str, str], tuple[dict[str, Any], dict[str, Any]]],
     *,
     llm_verified: bool,
+    rejections: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
     eid = str(item.get("event_id") or "").strip()
     rid = str(item.get("rule_id") or "").strip()
@@ -283,9 +299,35 @@ def _validate_match_item(
     if pair is None:
         return None
     ev, rule = pair
-    raw_dir = str(item.get("direction") or "").strip().lower()
-    if raw_dir not in _ALLOWED_DIRECTIONS:
-        return None
+    thesis_impact: str | None = None
+    expected_light: str | None = None
+    if llm_verified:
+        raw_imp = str(item.get("impact_on_thesis") or "").strip().lower()
+        if raw_imp not in _THESIS_IMPACT_TO_DIRECTION:
+            if rejections is not None:
+                rejections.append(
+                    {"event_id": eid, "rule_id": rid, "reason": f"invalid_impact_on_thesis:{raw_imp!r}"}
+                )
+            return None
+        raw_light = str(item.get("expected_light") or "").strip().lower()
+        valid_lights = _THESIS_IMPACT_VALID_LIGHTS[raw_imp]
+        if raw_light not in valid_lights:
+            if rejections is not None:
+                rejections.append(
+                    {
+                        "event_id": eid,
+                        "rule_id": rid,
+                        "reason": f"polarity_light_mismatch: impact_on_thesis={raw_imp!r} vs expected_light={raw_light!r}",
+                    }
+                )
+            return None
+        thesis_impact = raw_imp
+        expected_light = raw_light
+        raw_dir = _THESIS_IMPACT_TO_DIRECTION[raw_imp]
+    else:
+        raw_dir = str(item.get("direction") or "").strip().lower()
+        if raw_dir not in _ALLOWED_DIRECTIONS:
+            return None
     raw_w = str(item.get("weight") or "medium").strip().lower()
     if raw_w not in _ALLOWED_WEIGHTS:
         raw_w = "medium"
@@ -306,6 +348,8 @@ def _validate_match_item(
         "scope": rule["scope"],
         "target_id": rule["target_id"],
         "rule_label": rule["label"],
+        "impact_on_thesis": thesis_impact,
+        "expected_light": expected_light,
         "impact_direction": capped_dir,
         "direction_capped_from": raw_dir if capped_dir != raw_dir else None,
         "impact_weight": raw_w,
@@ -344,6 +388,7 @@ def scan_event_bridge_candidates(
     start_idx = len(llm.call_history) if llm is not None else 0
 
     best_by_claim_event: dict[tuple[str, str], dict[str, Any]] = {}
+    rejected_polarity_mismatch: list[dict[str, Any]] = []
     total_candidates = 0
     per_ticker_stats: list[dict[str, Any]] = []
     as_of_now_utc = clk.now_utc()
@@ -408,7 +453,9 @@ def scan_event_bridge_candidates(
                 for raw_m in raw_matches:
                     if not isinstance(raw_m, dict):
                         continue
-                    validated = _validate_match_item(raw_m, chunk_pairs, llm_verified=True)
+                    validated = _validate_match_item(
+                        raw_m, chunk_pairs, llm_verified=True, rejections=rejected_polarity_mismatch
+                    )
                     if validated is not None:
                         _record_best_match(ticker_best, validated)
                         _record_best_match(best_by_claim_event, validated)
@@ -435,6 +482,7 @@ def scan_event_bridge_candidates(
         "active_event_watch_rules": len(rules),
         "candidate_events": total_candidates,
         "matched_links": len(all_matches),
+        "rejected_polarity_mismatch": rejected_polarity_mismatch,
         "usage": usage,
         "per_ticker": per_ticker_stats,
         "matches": all_matches,
