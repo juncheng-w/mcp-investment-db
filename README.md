@@ -16,11 +16,11 @@ Instead of one-off AI chat summaries, this system maintains a compounding, local
 - **Four-Layer Isolation & Dual-Track L2 Surfaces (`ADR-011`, `ADR-028`, `ADR-030`)**:
   - **L0 Deterministic Core** (`core_store`, `sec_ingestor`, `market_ingestor`, `metrics_engine`, `virtual_clock`): Pure code ingestion, XBRL/Form 4 parsing, dual-basis FCF (standard & ex-SBC), ROIC, cycle valuation percentiles, and isolated past/future clock simulation. **Zero LLM calls.**
   - **L1 Blind-Audited AI Curators** (`qualitative_curator`, `delta_monitor`): Read only raw filings and deterministic metrics; **strictly blocked from reading human notes** (`04_owner_notes/`) or importing `logic_vcs`/`web_console`.
-  - **L2 Shared Domain Services + Dual-Track Surfaces** (`briefing_engine`, `logic_vcs` + `web_console` / `mcp_server`): `web_console` provides the human dashboard and native SVG bitemporal horizon chart (direct human saves commit to `logic_vcs`); `mcp_server` exposes 26 compact tools & 5 prompts for external AI proxies (owner-note edits require `propose -> confirm -> commit` + `_history/` snapshots).
+  - **L2 Shared Domain Services + Dual-Track Surfaces** (`briefing_engine`, `logic_vcs` + `web_console` / `mcp_server`): `web_console` provides the human dashboard, entity detail workbench, and native SVG bitemporal horizon chart (direct human saves commit to `logic_vcs`); `mcp_server` exposes 28 compact tools & 5 prompts for external AI proxies (owner-note edits require `propose -> confirm -> commit` + `_history/` snapshots).
   - **L3 External Strategic AI**: Connects via MCP (`Streamable HTTP + OAuth 2.1` or `stdio`) to query zero-token deterministic dossiers, debate theses, and dispatch single-concurrency background jobs.
 - **Verbatim Citation Gate**: Every qualitative claim extracted by LLMs must pass schema and anchor-existence verification against real SEC filings (`10-K`, `20-F`, `40-F`, `10-Q`, `8-K`, `6-K`, `DEF 14A`) or manually registered earnings transcripts.
 - **Archetype-Aware Analysis**: Computes all financial metrics uniformly at the storage layer, then routes analysis, peer matrices, and red-team kill criteria by company archetype (`compounder`, `cyclical`, `transition_capex`, `deep_value`, `real_asset_royalty`, `cyclical_compounder`) plus deterministic risk traits.
-- **Built-in MCP Server (26 Tools & 5 Prompt Templates)**:
+- **Built-in MCP Server (28 Tools & 5 Prompt Templates)**:
   - Zero-token read tools (`list_companies`, `get_decision_dossier`, `search_raw_filings`, `get_owner_notes`, `get_evidence_links`, `get_latest_briefing`, `get_job_status`, `get_api_cost_summary`).
   - Logic VCS & virtual-clock tools (`logic_vcs` commit log/diff/time-travel/tag/export and `clock_tools` health tick/claims/horizon views).
   - Dynamic tracking & delta tools (`check_deltas`, `manage_tracking_policy`, `ingest_market_event`).
@@ -63,8 +63,8 @@ External Sources (SEC EDGAR XBRL/Filings/Form 4 + Yahoo Finance Chart/RSS + Manu
 | 5 | `qualitative_curator` | `modules/qualitative_curator/` | Tiered LLM extraction (`extractor` / `auditor` / `repair`) with verbatim citation gate |
 | 6 | `briefing_engine` | `modules/briefing_engine/` | Research mandate execution, peer matrix, Map-Reduce resumable briefings, evidence backlinks & Obsidian sync |
 | 7 | `delta_monitor` | `modules/delta_monitor/` | Hold-period diffing, Yahoo RSS + event inbox triage funnel, priority-gated escalation & Theme propagation |
-| 8 | `mcp_server` | `modules/mcp_server/` | Streamable HTTP (`/mcp`) + OAuth 2.1 & `stdio` MCP gateway (`tools/` ToolGroup registry, `owner_notes/`, `vcs_tools`, `clock_tools`, 26 tools, 5 prompts, serial job queue) |
-| 9 | `logic_vcs` | `modules/logic_vcs/` | L2 Git-like immutable logic version control, Point-in-Time snapshots, `logic_claims` uncertainty lifecycle, health ticks & bitemporal horizon projection |
+| 8 | `mcp_server` | `modules/mcp_server/` | Streamable HTTP (`/mcp`) + OAuth 2.1 & `stdio` MCP gateway (`tools/` ToolGroup registry, `owner_notes/`, `vcs_tools`, `clock_tools`, 28 tools, 5 prompts, serial job queue) |
+| 9 | `logic_vcs` | `modules/logic_vcs/` | L2 Git-like immutable logic version control, Point-in-Time snapshots, `logic_claims` three-mode lifecycle, `claim_rules` PoT rule evaluator, entity workbench service & bitemporal horizon projection |
 | 10 | `virtual_clock` | `modules/virtual_clock/` | L0 deterministic `live`/`virtual_past`/`virtual_future` clock, network hard-gate, isolated sandboxes & strict `filing_date <= as_of` PoT reader |
 | 11 | `web_console` | `modules/web_console/` | L2 modular web console backend & zero-build ES-module UI featuring the native SVG bitemporal horizon chart (no CDN, no direct SQL) |
 

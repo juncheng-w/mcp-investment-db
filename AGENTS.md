@@ -66,13 +66,11 @@ tail -n 60 /opt/harness/data/_mcp_state/jobs.json 2>/dev/null || true
 
 ### Step 1：任务分流与 Pre-flight 对齐
 先判断本次任务属于哪条路径：
-- **路径 A — 轻维修（单模块小 Bug / 运维微调）**：
-  - 条件：仅触碰单个 `verified` 模块、不改跨模块契约、不碰 `locked` 锁区、不新增数据实体。
-  - 做法：用只读方式拿一手实证定位根因 → 简明告知 Owner 根因与计划改动文件 → 直接最小化修复。
-- **路径 B — 2.0 特性 / 跨模块演进 / 任何触碰 `locked` 或 `contracts/` 的改动**：
-  - **强制宽设计（只设计，不写业务代码）**：复制 [docs/rfcs/TEMPLATE.md](docs/rfcs/TEMPLATE.md) 新建 `docs/rfcs/RFC-00X-<slug>.md`。
-  - 必须锁定 4 项硬内容：**① 终局数据模型与不变量**（严禁 Slice 1 凑合临时字段）；**② 扩展接缝与单一事实源（SSOT）**；**③ 对照 [ARCHITECTURE.md](ARCHITECTURE.md) 第 4 节逐行勾选的变更影响面（Impact Matrix）**；**④ 垂直切片计划（末尾固定挂《收口、删旧与清债》切片）**。
-  - **冻结门禁**：必须暂停等待 Owner 明确拍板（“同意冻结 / 解锁开工”）并更新 `docs/BOARD.md` 后，才允许进入 Step 2 写代码。
+- **路径 A — 轻维修 / 非锁区敏捷演进（含边讨论边改）**：
+  - 条件：不触碰 `locked` 锁区、不做破坏性跨模块契约迁移、不新增重型第三方依赖。
+  - 做法：用只读方式拿一手实证对齐需求 → 小步实证实现 → 补齐单测并跑通全量 `scripts/verify.py`（触及 `mcp_server`/`web_console` 后重启服务）。
+- **路径 B — 锁区变更 / 破坏性契约 / 新增重型依赖**：
+  - **强制宽设计（先对齐，再解锁）**：复制 [docs/rfcs/TEMPLATE.md](docs/rfcs/TEMPLATE.md) 新建 `docs/rfcs/RFC-00X-<slug>.md`（明确终局数据模型、扩展接缝、Impact Matrix 与垂直切片），等待 Owner 明确拍板并标记 `状态: Approved/In Progress` 与 `允许解锁路径` 后，才允许动锁区代码。
 
 ### Step 2：分支隔离 + 窄施工 + 四条反偷懒纪律
 1. **分支与后悔药**：

@@ -16,11 +16,11 @@
 - **四层隔离与 L2 双轨分治（`ADR-011`、`ADR-028`、`ADR-030`）**：
   - **L0 确定性内核**（`core_store` / `sec_ingestor` / `market_ingestor` / `metrics_engine` / `virtual_clock`）：纯代码采集、XBRL/Form 4 解析、双口径 FCF、ROIC、周期估值分位与物理隔离的过去/未来虚拟时钟，**零 LLM 调用**。
   - **L1 库内盲审 AI**（`qualitative_curator` / `delta_monitor`）：只读原始底稿与硬指标库，**严禁读取 `04_owner_notes/`** 或导入 `logic_vcs`/`web_console`。
-  - **L2 共享领域底座 + 双轨交互面**（`briefing_engine` / `logic_vcs` + `web_console` / `mcp_server`）：人类前端（`web_console`）提供仪表盘与原生 SVG 双态时空逻辑图（点击保存隐式确认直写版本链）；外部 AI 轨（`mcp_server`）暴露 26 项工具与 5 项 Prompt 模板（AI 代理修改笔记强制走 `propose → 确认 → commit` 两段式提交与 `_history/` 快照回滚）。
+  - **L2 共享领域底座 + 双轨交互面**（`briefing_engine` / `logic_vcs` + `web_console` / `mcp_server`）：人类前端（`web_console`）提供仪表盘、实体详情工作台与原生 SVG 双态时空逻辑图（点击保存隐式确认直写版本链）；外部 AI 轨（`mcp_server`）暴露 28 项工具与 5 项 Prompt 模板（AI 代理修改笔记强制走 `propose → 确认 → commit` 两段式提交与 `_history/` 快照回滚）。
   - **L3 外部战略 AI**：经由 `/mcp`（HTTPS + OAuth 2.1）或本地 `stdio` 接入，秒查 0 Token 确定性档案并异步派发单并发后台任务。
 - **原文溯源门禁（Verbatim Citation Gate）**：AI 抽取的所有商业模式、周期口径与管理层承诺必须通过 Schema 校验及原文锚点存在性核验，杜绝编造引用。
 - **底层全量算账 + 上层原型路由（Archetype）**：底层统一并行计算多口径财务与估值指标，上层按 6 大公司原型（`compounder`、`cyclical`、`transition_capex`、`deep_value`、`real_asset_royalty`、`cyclical_compounder`）及辅助风控标签路由横评矩阵与红队证伪清单。
-- **内置 MCP Server（26 项工具 + 5 项 Prompt 模板）**：覆盖 0 Token 只读档案查询、原文全文检索、逻辑版本库（`logic_vcs`）与虚拟时钟工具、动态跟踪四关漏斗、三层驾驶舱两段式提交、API 费用账本与单并发防重任务队列（英文控制面，支持 SSE 流式保活与可配置语言/时区的 SMTP 进度/费用通知）。
+- **内置 MCP Server（28 项工具 + 5 项 Prompt 模板）**：覆盖 0 Token 只读档案查询、原文全文检索、逻辑版本库（`logic_vcs`）、三态生命周期与 `claim_rules` 规则引擎、动态跟踪四关漏斗、三层驾驶舱两段式提交、API 费用账本与单并发防重任务队列（英文控制面，支持 SSE 流式保活与可配置语言/时区的 SMTP 进度/费用通知）。
 
 ---
 
@@ -35,8 +35,8 @@
 | 5 | `qualitative_curator` | `modules/qualitative_curator/` | 分层 LLM 抽取（`extractor`/`auditor`/`repair`）+ 原文出处门禁校验 |
 | 6 | `briefing_engine` | `modules/briefing_engine/` | 《研究委托单》执行、横评矩阵、Map-Reduce 断点续跑简报、双链证据网与 Obsidian 同步 |
 | 7 | `delta_monitor` | `modules/delta_monitor/` | 持有期增量 Diff、Yahoo RSS + 事件收件箱四关漏斗、优先级门控复核与 Theme 反链传导 |
-| 8 | `mcp_server` | `modules/mcp_server/` | Streamable HTTP (`/mcp`) + OAuth 2.1 & `stdio` MCP 网关（`tools/` `ToolGroup` 插件注册、`owner_notes/`、`vcs_tools`、`clock_tools`，26 项工具 + 5 项 Prompt 模板） |
-| 9 | `logic_vcs` | `modules/logic_vcs/` | L2 Git-like 不可变逻辑版本库、Point-in-Time 快照、`logic_claims` 未来不确定性生命周期、健康巡检与时空图 JSON 投影 |
+| 8 | `mcp_server` | `modules/mcp_server/` | Streamable HTTP (`/mcp`) + OAuth 2.1 & `stdio` MCP 网关（`tools/` `ToolGroup` 插件注册、`owner_notes/`、`vcs_tools`、`clock_tools`，28 项工具 + 5 项 Prompt 模板） |
+| 9 | `logic_vcs` | `modules/logic_vcs/` | L2 Git-like 不可变逻辑版本库、Point-in-Time 快照、三态生命周期 `logic_claims`、`claim_rules` PoT 规则评估器、实体工作台服务与时空图 JSON 投影 |
 | 10 | `virtual_clock` | `modules/virtual_clock/` | L0 纯确定性 `live`/`virtual_past`/`virtual_future` 虚拟时钟、公网硬闸门、物理隔离沙箱与 `filing_date <= as_of` PoT 读取器 |
 | 11 | `web_console` | `modules/web_console/` | L2 模块化 Web 控制台后端与零构建原生 ES Modules 前端（含零依赖原生 SVG 双态时空逻辑图，零 CDN 零直连 SQL） |
 
