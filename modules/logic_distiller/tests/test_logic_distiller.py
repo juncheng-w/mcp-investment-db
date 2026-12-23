@@ -235,6 +235,41 @@ class TestLogicDistiller(unittest.TestCase):
             )
             self.assertTrue(res_neg["ok"], res_neg["hard_errors"])
 
+            # expected_verdict_now mismatch catches inverted op deterministically even with neutral label.
+            mismatch = _valid_payload()
+            mismatch["claims"][0]["rules"][0]["label"] = "毛利率阈值检查"
+            mismatch["claims"][0]["rules"][0]["rule_spec"]["op"] = ">="
+            mismatch["claims"][0]["rules"][0]["rule_spec"]["threshold"] = 0.77
+            mismatch["claims"][0]["rules"][0]["expected_verdict_now"] = "safe"
+            res_mis = validate_and_dry_eval(
+                cfg,
+                mismatch,
+                source_mode="owner_note",
+                scope="ticker",
+                target_id="ACME",
+                source_text="gross margin 79%.",
+                metrics_menu=menu,
+                as_of="2026-12-23",
+            )
+            self.assertFalse(res_mis["ok"])
+            self.assertIn("语义对账失败", "\n".join(res_mis["hard_errors"]))
+
+            # Matching expected_verdict_now passes cleanly.
+            matched = _valid_payload()
+            matched["claims"][0]["rules"][0]["expected_verdict_now"] = "safe"
+            matched["claims"][1]["rules"][0]["expected_verdict_now"] = "unverified"
+            res_match = validate_and_dry_eval(
+                cfg,
+                matched,
+                source_mode="owner_note",
+                scope="ticker",
+                target_id="ACME",
+                source_text="RPO $7.98B, gross margin 79%.",
+                metrics_menu=menu,
+                as_of="2026-12-23",
+            )
+            self.assertTrue(res_match["ok"], res_match["hard_errors"])
+
     def test_repair_flow_and_apply_batch_end_to_end(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             cfg = _make_cfg(Path(td))

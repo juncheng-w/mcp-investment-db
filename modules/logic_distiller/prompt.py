@@ -97,7 +97,8 @@ JSON 输出 Schema：
           "last_observed_value": null,
           "last_observed_text": null,
           "last_observed_period": null,
-          "last_observed_source": null
+          "last_observed_source": null,
+          "expected_verdict_now": "safe|approaching|breached|unverified"
         }}
       ]
     }}
@@ -107,6 +108,7 @@ JSON 输出 Schema：
 约束：
 - claims 控制在 3-6 条（通常 1 条 standing + 2-4 条 guardrail + 0-1 条 forecast）。
 - 所有原文中独有且不在 metrics.sqlite 的数字（如表外债务/可转债/并购对价/退税/RPO/Billings/分部增速/毛利/回购授权/减持金额等），务必落入 `claim_text` 或 `filing_fact.last_observed_text`，做到零信息丢失。
+- 请为每条规则填写 `expected_verdict_now`（仅用于门禁对账、不入库）：按原文意思，该规则用当前已知值/菜单实算应该亮什么灯（无观测值、event_watch 暂无事件或未来财期 forecast 一律填 `unverified`）。
 - 请简洁高效直接输出 JSON，避免冗长重复思考；保持字段精炼高信噪比。
 - 今天日期 as_of={as_of}。"""
 
@@ -144,6 +146,7 @@ def build_repair_prompts(
         "- 仅允许使用菜单中非 NULL 的 metric_rule 指标，否则改用 filing_fact 或 event_watch；\n"
         "- 挂在 forecast 上的 metric_rule 必须填写严格晚于最新已披露 period_end_date 的 min_period_end_date；\n"
         "- 挂在 forecast 上的 filing_fact 的 last_observed_value 必须为 null；\n"
+        "- 若报错提示 expected_verdict_now 与引擎实算不一致，请核查 op/threshold 是否把“安全达标条件”写反成“违约条件”，修正后保留正确的 expected_verdict_now；\n"
         f"- 今天日期 as_of={as_of}。"
     )
     err_lines = "\n".join(f"- {e}" for e in errors)

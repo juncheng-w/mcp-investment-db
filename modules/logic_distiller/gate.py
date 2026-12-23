@@ -214,8 +214,6 @@ def validate_and_dry_eval(
                     _check_pct_unit(spec.get("warn_threshold"), f"claims[{ci}].rules[{ri}].warn_threshold", hard_errors)
                     _check_pct_unit(obs_val, f"claims[{ci}].rules[{ri}].last_observed_value", hard_errors)
 
-                if r_kind in ("metric_rule", "filing_fact"):
-                    _check_op_label_polarity(r_label, spec["op"], f"claims[{ci}].rules[{ri}]", hard_errors)
                 if lmode == "forecast" and r_kind == "filing_fact" and obs_val is not None:
                     hard_errors.append(
                         f"claims[{ci}].rules[{ri}] 挂在 forecast 上的 filing_fact 的 last_observed_value 应为 null（当前基线放 last_observed_text，避免用旧财报值误判未来预测）"
@@ -262,6 +260,25 @@ def validate_and_dry_eval(
                     ev = _eval_filing_fact(rule_obj, as_of=as_of)
                 else:
                     ev = _eval_event_watch(rule_obj, [], as_of=as_of)
+
+                # Deterministic semantic cross-check: compare LLM's declared expected_verdict_now
+                # against actual engine verdict to catch inverted ops without relying on fragile regexes.
+                raw_expected = raw_r.get("expected_verdict_now")
+                expected_v = str(raw_expected).strip().lower() if raw_expected is not None else ""
+                valid_expected = {"safe", "approaching", "breached", "unverified"}
+                if expected_v and expected_v != "null":
+                    if expected_v not in valid_expected:
+                        hard_errors.append(
+                            f"claims[{ci}].rules[{ri}].expected_verdict_now 非法: {raw_expected!r}（仅允许 safe/approaching/breached/unverified）"
+                        )
+                    elif ev["verdict"] != expected_v and ev["verdict"] != "insufficient_data":
+                        hard_errors.append(
+                            f"claims[{ci}].rules[{ri}] 语义对账失败：模型预期 expected_verdict_now={expected_v!r}，"
+                            f"但引擎实算为 {ev['verdict']!r}（{ev.get('detail')}）。请核查 op/threshold 是否把安全条件与违约条件写反！"
+                        )
+                elif r_kind in ("metric_rule", "filing_fact"):
+                    # Fallback heuristic only when caller/model omitted expected_verdict_now.
+                    _check_op_label_polarity(r_label, spec["op"], f"claims[{ci}].rules[{ri}]", hard_errors)
 
                 rule_evals.append(
                     {
