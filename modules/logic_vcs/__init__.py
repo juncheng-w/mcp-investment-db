@@ -54,6 +54,7 @@ from .rules import (
     deactivate_claim_rule,
     list_claim_rules,
     record_rule_observation,
+    update_claim_rule_spec,
     validate_rule_spec,
 )
 from .store import (
@@ -126,6 +127,7 @@ __all__ = [
     "record_commit",
     "record_commits_batch",
     "record_rule_observation",
+    "update_claim_rule_spec",
     "render_entity_markdown",
     "resolve_claim",
     "revert_to_commit",

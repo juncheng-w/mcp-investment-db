@@ -261,6 +261,9 @@ def _validate_metric_rule_spec(spec: dict[str, Any]) -> dict[str, Any]:
     return cleaned
 
 
+_SERIES_KEY_RE = re.compile(r"^[a-z][a-z0-9_]*\.[a-z0-9_]+$")
+
+
 def _validate_filing_fact_spec(spec: dict[str, Any]) -> dict[str, Any]:
     op = str(spec.get("op") or "").strip()
     if op not in ALLOWED_OPS:
@@ -279,6 +282,13 @@ def _validate_filing_fact_spec(spec: dict[str, Any]) -> dict[str, Any]:
         cleaned["unit"] = str(spec["unit"]).strip()
     if spec.get("fact_name") is not None and str(spec.get("fact_name")).strip():
         cleaned["fact_name"] = str(spec["fact_name"]).strip()
+    if spec.get("series_key") is not None and str(spec.get("series_key")).strip():
+        sk = str(spec["series_key"]).strip().lower()
+        if not _SERIES_KEY_RE.match(sk):
+            raise LogicVcsError(
+                f"filing_fact.series_key must match '<category>.<name>', got {spec.get('series_key')!r}"
+            )
+        cleaned["series_key"] = sk
     kws = _as_opt_str_list(spec.get("search_keywords"), "filing_fact.search_keywords")
     if kws:
         cleaned["search_keywords"] = kws
@@ -479,6 +489,47 @@ def record_rule_observation(
                     now_iso,
                     rid,
                 ),
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM claim_rules WHERE rule_id = ?", (rid,)).fetchone()
+            assert row is not None
+            return _row_to_rule(row)
+        finally:
+            conn.close()
+
+
+def update_claim_rule_spec(
+    config: AppConfig,
+    *,
+    rule_id: str,
+    rule_spec: dict[str, Any],
+    clock: ClockProtocol | None = None,
+    db_path: Path | None = None,
+) -> dict[str, Any]:
+    """Validate and update rule_spec_json on an existing claim_rules row (e.g. bind series_key)."""
+    clk = ensure_clock(clock)
+    rid = str(rule_id or "").strip()
+    if not rid:
+        raise LogicVcsError("rule_id is required")
+    resolved = resolve_vcs_db_path(config, db_path)
+    clk.assert_write_target_allowed(resolved, config.data_dir)
+    if not resolved.is_file():
+        raise LogicVcsError(f"Rule not found (DB missing): {rid}")
+    now_iso = format_utc_iso(clk.wall_now_utc())
+    with file_lock(vcs_lock_path(config, resolved)):
+        conn = get_vcs_connection(config, db_path=resolved, read_only=False)
+        try:
+            if not rules_table_exists(conn):
+                raise LogicVcsError(f"Rule not found (claim_rules table missing): {rid}")
+            existing = conn.execute(
+                "SELECT rule_id, rule_kind FROM claim_rules WHERE rule_id = ?", (rid,)
+            ).fetchone()
+            if existing is None:
+                raise LogicVcsError(f"Rule not found: {rid}")
+            validated = validate_rule_spec(str(existing["rule_kind"]), rule_spec)
+            conn.execute(
+                "UPDATE claim_rules SET rule_spec_json = ?, updated_at = ? WHERE rule_id = ?",
+                (json.dumps(validated, ensure_ascii=False, sort_keys=True), now_iso, rid),
             )
             conn.commit()
             row = conn.execute("SELECT * FROM claim_rules WHERE rule_id = ?", (rid,)).fetchone()

@@ -18,6 +18,7 @@ from typing import Any
 from urllib.parse import quote
 
 from modules.core_store import AppConfig
+from modules.macro_ingestor import query_latest_series_observation
 
 from .claims_validation import TERMINAL_CLAIM_STATUSES, claims_tables_exist
 from .clock import ClockProtocol, ensure_clock
@@ -325,7 +326,12 @@ def _eval_metric_rule(
         conn.close()
 
 
-def _eval_filing_fact(rule: dict[str, Any], *, as_of: str) -> dict[str, Any]:
+def _eval_filing_fact(
+    rule: dict[str, Any],
+    *,
+    as_of: str,
+    config: AppConfig | None = None,
+) -> dict[str, Any]:
     spec = rule["rule_spec"]
     out = _base_result(rule, as_of=as_of)
     op = spec["op"]
@@ -334,17 +340,44 @@ def _eval_filing_fact(rule: dict[str, Any], *, as_of: str) -> dict[str, Any]:
     unit = spec.get("unit")
     cadence_days = int(spec.get("cadence_days") or 105)
     kws = spec.get("search_keywords") or []
+    series_key = str(spec.get("series_key") or "").strip() or None
 
     obs_val = rule.get("last_observed_value")
     obs_period = rule.get("last_observed_period")
     obs_at = rule.get("last_observed_at")
     obs_source = rule.get("last_observed_source")
+    data_channel = "manual_observation"
+    vintage_date: str | None = None
+    staleness_anchor: str | None = obs_at
+    staleness_limit = cadence_days
+
+    if series_key:
+        out["series_key"] = series_key
+        macro_obs = (
+            query_latest_series_observation(config, series_key, as_of_date=as_of[:10])
+            if config is not None
+            else None
+        )
+        if macro_obs is not None:
+            obs_val = macro_obs["value"]
+            obs_period = macro_obs["obs_date"]
+            obs_source = f"{macro_obs['source_provider']}:{series_key}"
+            obs_at = macro_obs["vintage_date"]
+            vintage_date = macro_obs["vintage_date"]
+            staleness_anchor = macro_obs["vintage_date"]
+            staleness_limit = int(macro_obs.get("freshness_days") or cadence_days)
+            data_channel = "macro_series"
+        elif obs_val is not None and obs_at and str(obs_at)[:10] <= as_of[:10]:
+            data_channel = "manual_fallback"
+        else:
+            obs_val = None
+            data_channel = "macro_series"
 
     stale = False
-    if obs_at:
+    if staleness_anchor:
         try:
-            age = (date.fromisoformat(as_of[:10]) - date.fromisoformat(str(obs_at)[:10])).days
-            stale = age > cadence_days
+            age = (date.fromisoformat(as_of[:10]) - date.fromisoformat(str(staleness_anchor)[:10])).days
+            stale = age > staleness_limit
         except ValueError:
             stale = False
 
@@ -357,11 +390,21 @@ def _eval_filing_fact(rule: dict[str, Any], *, as_of: str) -> dict[str, Any]:
             "period_label": obs_period,
             "last_observed_source": obs_source,
             "last_observed_at": obs_at,
+            "vintage_date": vintage_date,
+            "data_channel": data_channel,
             "observation_stale": stale,
             "search_keywords": kws,
         }
     )
     if obs_val is None:
+        if series_key:
+            out.update(
+                {
+                    "verdict": "unverified",
+                    "detail": f"尚未同步宏观/市场序列 {series_key}（截至 {as_of}）",
+                }
+            )
+            return out
         kw_hint = f" (关键词: {', '.join(kws)})" if kws else ""
         out.update(
             {
@@ -380,7 +423,11 @@ def _eval_filing_fact(rule: dict[str, Any], *, as_of: str) -> dict[str, Any]:
     else:
         verdict = "safe"
 
-    stale_txt = " [观测待随报刷新]" if stale else ""
+    stale_txt = (
+        (" [序列待刷新]" if data_channel == "macro_series" else " [观测待随报刷新]")
+        if stale
+        else ""
+    )
     src_txt = f" ({obs_period or obs_source})" if (obs_period or obs_source) else ""
     out.update(
         {
@@ -461,7 +508,7 @@ def _evaluate_rules_batch(
                 config, rule, claim_scope=scope, claim_target_id=target_id, as_of=as_of
             )
         elif kind == "filing_fact":
-            ev = _eval_filing_fact(rule, as_of=as_of)
+            ev = _eval_filing_fact(rule, as_of=as_of, config=config)
         else:
             ev = _eval_event_watch(rule, impacts_by_claim.get(cid, []), as_of=as_of)
         by_claim[cid].append(ev)

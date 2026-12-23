@@ -1,0 +1,242 @@
+{
+  "schema_version": "1.0.0",
+  "series": [
+    {
+      "canonical_id": "macro.us_public_debt_to_gdp",
+      "title": "US Federal Debt Held by the Public (% of GDP)",
+      "category": "macro",
+      "unit": "ratio",
+      "frequency": "quarterly",
+      "freshness_days": 180,
+      "is_revised": true,
+      "release_lag_days": 75,
+      "providers": [
+        {"provider": "fred_api", "ref": {"series_id": "FYGFGDQ188S"}, "scale": 0.01},
+        {"provider": "fred_csv", "ref": {"series_id": "FYGFGDQ188S"}, "scale": 0.01}
+      ]
+    },
+    {
+      "canonical_id": "macro.us_debt_to_penny",
+      "title": "US Total Public Debt Outstanding (Debt to the Penny)",
+      "category": "macro",
+      "unit": "USD",
+      "frequency": "daily",
+      "freshness_days": 7,
+      "is_revised": false,
+      "release_lag_days": 1,
+      "providers": [
+        {
+          "provider": "treasury_fiscal",
+          "ref": {
+            "endpoint": "v2/accounting/od/debt_to_penny",
+            "date_field": "record_date",
+            "value_field": "tot_pub_debt_out_amt"
+          },
+          "scale": 1.0
+        }
+      ]
+    },
+    {
+      "canonical_id": "macro.us_core_pce_index",
+      "title": "US Core PCE Price Index (ex Food & Energy)",
+      "category": "macro",
+      "unit": "index",
+      "frequency": "monthly",
+      "freshness_days": 60,
+      "is_revised": true,
+      "release_lag_days": 30,
+      "providers": [
+        {"provider": "fred_api", "ref": {"series_id": "PCEPILFE"}, "scale": 1.0},
+        {"provider": "fred_csv", "ref": {"series_id": "PCEPILFE"}, "scale": 1.0}
+      ]
+    },
+    {
+      "canonical_id": "macro.us_core_pce_yoy",
+      "title": "US Core PCE YoY Inflation",
+      "category": "macro",
+      "unit": "ratio",
+      "frequency": "monthly",
+      "freshness_days": 60,
+      "derived": {
+        "kind": "yoy_pct",
+        "source": "macro.us_core_pce_index",
+        "lag_months": 12
+      }
+    },
+    {
+      "canonical_id": "macro.us_initial_claims_4w",
+      "title": "US Initial Jobless Claims (4-Week Moving Average)",
+      "category": "macro",
+      "unit": "万",
+      "frequency": "weekly",
+      "freshness_days": 21,
+      "is_revised": true,
+      "release_lag_days": 5,
+      "providers": [
+        {"provider": "fred_api", "ref": {"series_id": "IC4WSA"}, "scale": 0.0001},
+        {"provider": "fred_csv", "ref": {"series_id": "IC4WSA"}, "scale": 0.0001}
+      ]
+    },
+    {
+      "canonical_id": "macro.us_unemp_27w_plus",
+      "title": "US Unemployed 27 Weeks and Over",
+      "category": "macro",
+      "unit": "thousands",
+      "frequency": "monthly",
+      "freshness_days": 45,
+      "is_revised": true,
+      "release_lag_days": 7,
+      "providers": [
+        {"provider": "fred_api", "ref": {"series_id": "UEMP27OV"}, "scale": 1.0},
+        {"provider": "fred_csv", "ref": {"series_id": "UEMP27OV"}, "scale": 1.0}
+      ]
+    },
+    {
+      "canonical_id": "macro.us_unemp_total",
+      "title": "US Total Unemployment Level",
+      "category": "macro",
+      "unit": "thousands",
+      "frequency": "monthly",
+      "freshness_days": 45,
+      "is_revised": true,
+      "release_lag_days": 7,
+      "providers": [
+        {"provider": "fred_api", "ref": {"series_id": "UNEMPLOY"}, "scale": 1.0},
+        {"provider": "fred_csv", "ref": {"series_id": "UNEMPLOY"}, "scale": 1.0}
+      ]
+    },
+    {
+      "canonical_id": "macro.us_long_term_unemp_share",
+      "title": "US Long-Term Unemployment Share (27w+ / Total)",
+      "category": "macro",
+      "unit": "ratio",
+      "frequency": "monthly",
+      "freshness_days": 45,
+      "derived": {
+        "kind": "ratio",
+        "numerator": "macro.us_unemp_27w_plus",
+        "denominator": "macro.us_unemp_total"
+      }
+    },
+    {
+      "canonical_id": "energy.us_spr_stocks",
+      "title": "US Ending Stocks of Crude Oil in Strategic Petroleum Reserve (SPR)",
+      "category": "energy",
+      "unit": "M bbl",
+      "frequency": "weekly",
+      "freshness_days": 21,
+      "is_revised": false,
+      "release_lag_days": 5,
+      "providers": [
+        {
+          "provider": "eia_v2",
+          "ref": {
+            "route": "petroleum/sum/sndw",
+            "series": "WCSSTUS1",
+            "frequency": "weekly"
+          },
+          "scale": 0.001
+        }
+      ]
+    },
+    {
+      "canonical_id": "index.ndx",
+      "title": "Nasdaq 100 Index",
+      "category": "index",
+      "unit": "points",
+      "frequency": "daily",
+      "freshness_days": 7,
+      "is_revised": false,
+      "release_lag_days": 0,
+      "providers": [
+        {"provider": "yahoo_v8", "ref": {"symbol": "^NDX", "range": "10y"}, "scale": 1.0}
+      ]
+    },
+    {
+      "canonical_id": "index.vix",
+      "title": "CBOE Volatility Index (VIX)",
+      "category": "index",
+      "unit": "points",
+      "frequency": "daily",
+      "freshness_days": 7,
+      "is_revised": false,
+      "release_lag_days": 0,
+      "providers": [
+        {"provider": "yahoo_v8", "ref": {"symbol": "^VIX", "range": "10y"}, "scale": 1.0},
+        {"provider": "fred_api", "ref": {"series_id": "VIXCLS"}, "scale": 1.0},
+        {"provider": "fred_csv", "ref": {"series_id": "VIXCLS"}, "scale": 1.0}
+      ]
+    },
+    {
+      "canonical_id": "credit.us_hy_oas",
+      "title": "ICE BofA US High Yield Index Option-Adjusted Spread",
+      "category": "credit",
+      "unit": "ratio",
+      "frequency": "daily",
+      "freshness_days": 10,
+      "is_revised": false,
+      "release_lag_days": 1,
+      "providers": [
+        {"provider": "fred_api", "ref": {"series_id": "BAMLH0A0HYM2"}, "scale": 0.01},
+        {"provider": "fred_csv", "ref": {"series_id": "BAMLH0A0HYM2"}, "scale": 0.01}
+      ]
+    },
+    {
+      "canonical_id": "credit.us_ig_oas",
+      "title": "ICE BofA US Corporate IG Index Option-Adjusted Spread",
+      "category": "credit",
+      "unit": "ratio",
+      "frequency": "daily",
+      "freshness_days": 10,
+      "is_revised": false,
+      "release_lag_days": 1,
+      "providers": [
+        {"provider": "fred_api", "ref": {"series_id": "BAMLC0A0CM"}, "scale": 0.01},
+        {"provider": "fred_csv", "ref": {"series_id": "BAMLC0A0CM"}, "scale": 0.01}
+      ]
+    },
+    {
+      "canonical_id": "rates.ust_10y",
+      "title": "US 10-Year Treasury Constant Maturity Yield",
+      "category": "rates",
+      "unit": "ratio",
+      "frequency": "daily",
+      "freshness_days": 10,
+      "is_revised": false,
+      "release_lag_days": 1,
+      "providers": [
+        {"provider": "fred_api", "ref": {"series_id": "DGS10"}, "scale": 0.01},
+        {"provider": "fred_csv", "ref": {"series_id": "DGS10"}, "scale": 0.01}
+      ]
+    },
+    {
+      "canonical_id": "rates.ust_real_10y",
+      "title": "US 10-Year Treasury Inflation-Indexed Security Yield (TIPS)",
+      "category": "rates",
+      "unit": "ratio",
+      "frequency": "daily",
+      "freshness_days": 10,
+      "is_revised": false,
+      "release_lag_days": 1,
+      "providers": [
+        {"provider": "fred_api", "ref": {"series_id": "DFII10"}, "scale": 0.01},
+        {"provider": "fred_csv", "ref": {"series_id": "DFII10"}, "scale": 0.01}
+      ]
+    },
+    {
+      "canonical_id": "commodity.brent_spot",
+      "title": "Brent Crude Oil Price",
+      "category": "commodity",
+      "unit": "USD/bbl",
+      "frequency": "daily",
+      "freshness_days": 10,
+      "is_revised": false,
+      "release_lag_days": 1,
+      "providers": [
+        {"provider": "yahoo_v8", "ref": {"symbol": "BZ=F", "range": "5y"}, "scale": 1.0},
+        {"provider": "fred_api", "ref": {"series_id": "DCOILBRENTEU"}, "scale": 1.0},
+        {"provider": "fred_csv", "ref": {"series_id": "DCOILBRENTEU"}, "scale": 1.0}
+      ]
+    }
+  ]
+}

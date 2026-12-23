@@ -10,10 +10,17 @@ from .l2_isolation import check_l2_dual_track_isolation
 from .types import CheckResult, iter_module_py_files
 
 L0_CORE_MODULES: frozenset[str] = frozenset(
-    {"core_store", "sec_ingestor", "market_ingestor", "metrics_engine", "virtual_clock"}
+    {
+        "core_store",
+        "sec_ingestor",
+        "market_ingestor",
+        "metrics_engine",
+        "virtual_clock",
+        "macro_ingestor",
+    }
 )
 L0_NO_OWNER_NOTES_MODULES: frozenset[str] = frozenset(
-    {"sec_ingestor", "market_ingestor", "metrics_engine", "virtual_clock"}
+    {"sec_ingestor", "market_ingestor", "metrics_engine", "virtual_clock", "macro_ingestor"}
 )
 L1_BLIND_MODULES: frozenset[str] = frozenset({"qualitative_curator", "delta_monitor"})
 
