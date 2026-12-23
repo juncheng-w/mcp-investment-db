@@ -6,7 +6,7 @@
 
 ## 1. Current Focus（当前聚焦）
 
-- **Last Verified Baseline**：`v2.3.0+`（三态生命周期实体模型、`claim_rules` 确定性 PoT 三通道规则评估引擎、前端实体详情工作台与 Horizon 渐进染色/防叠字已上线；全仓库 11 个模块 `README.md` 已补齐顶部 Intent 与反面测试）
+- **Last Verified Baseline**：`v2.3.0+`（全库 `31/31` 实体已迁入三态生命周期与 `claim_rules`，`133` 条活跃预期，`71` 条上游引用边全对齐 **`drifted=0`**，`pending=0`；`logic_distiller` 支持低成本蒸馏 + `expected_verdict_now` 语义对账 + `drift-check`/`drift-align` 廉价漂移分诊）
 - **Active RFC**：`无`（按 Owner 指示，2.0 结构化与前端交互采用“边讨论边改”敏捷切片推进，不写重型 RFC；涉及锁区时仍须 Owner 拍板）
 - **Active Branch**：`main`
 
@@ -17,7 +17,7 @@
 | Slice | 任务目标 | 状态 | 允许触碰范围 | 反偷懒红线 | 关联 Commit |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `2A-Pilot` | 三态生命周期实体模型 + `claim_rules` 独立扩展表与 PoT 评估器 + MCP 高信噪比投影 + 前端实体详情工作台 + Horizon 渐进染色对齐（样板 `GOOGL` / `Theme:Hyperscaler_AI_CapEx` 已落库验真） | `DONE` | `modules/logic_vcs/`, `modules/mcp_server/`, `modules/web_console/` | 零触碰锁区；严格 PoT `filing_date <= as_of` 且按 `period_end_date DESC` 排序；守住 ADR-030 双轨隔离与单文件 `<500L` | *(本轮提交)* |
-| `2C-Drift` | 上游变更漂移边一键复核与对齐流（清理剩余 38 条 `drifted` 边）+ 继续分批清洗存量笔记 | `TODO` | `modules/logic_vcs/`, `modules/mcp_server/`, `modules/web_console/` | 支持看上游 Diff → 区分“无实质影响一键对齐 (`confirm_review`)”与“有影响顺手修订” | — |
+| `2C-Drift` | 上游变更漂移边廉价分诊与一键对齐闭环（`logic_distiller drift-check` / `drift-align`；全库 `drifted` 已由 `38` 清零至 `0`） | `DONE` | `modules/logic_distiller/` | 0 Token 过滤纯结构/时间戳/`confirm_review` 变更；仅实质变化边调 `triage`；绝不自动改 `IMPACTED` 正文 | *(本轮提交)* |
 
 > 状态枚举：`TODO` / `IN_PROGRESS` / `IN_REVIEW` / `DONE` / `BLOCKED`
 
@@ -38,10 +38,11 @@
   - **Batch 1–4 结构化迁入（23 份）**：完成 `macro:MARKET`、其余 8 个主题及 `MSFT/ORCL/KLAC/ANT/ETN/FIX/TPL/FNV/LIN/V/CME/MCO/COIN/GEN` 迁入三态生命周期与 `claim_rules`（冷备 `.backups/20261223_batch_migration/`）；
   - **新增 `modules/logic_distiller/`（`a308ecd` + 本轮 `expected_verdict_now` 语义对账）**：独立 L2 低成本逻辑蒸馏器（`owner_note` 锁 `private` 禁免费层、`external_article` 走 `public` 免费链禁写 `04_owner_notes/`），含非 `NULL` 菜单注入、PoT 内存试算、`expected_verdict_now` 确定性对账防 `op` 写反及 1 次修复；
   - **Batch 5 网安股蒸馏并落库（5 份，冷备 `.backups/20261223_cybersec_apply/`）**：`PANW / FTNT / CHKP / FFIV / RBRK` 经 `logic_distiller` 实测蒸馏（总花费 ~¥0.77，平均 ~¥0.10/篇）并通过零额外成本 `apply` 落库（补齐了 `FTNT` 被 40 字限制拦截的 DIO/FCF 利润率红线）；
-  - **`MU` 提案融并并完成 `31/31` 全量覆盖（冷备 `.backups/20261223_mu_final/`）**：先提交 `prop_MU_56a1e1d63d`（`c4e254c592`），再用升级 `expected_verdict_now` 门禁的 `logic_distiller` 一次直过蒸馏并落库（`2bf1c0407d`，`6 claims / 13 rules`，花费 `¥0.146`，0 遗漏数字）；全库 **`pending=0`**、`claims=133`、`drifted` 从 `38` 降至 **`5`**（仅剩 `Theme:Hyperscaler_AI_CapEx` 1 条与 `GOOGL` 4 条）。
+  - **`MU` 提案融并并完成 `31/31` 全量覆盖（冷备 `.backups/20261223_mu_final/`）**：先提交 `prop_MU_56a1e1d63d`（`c4e254c592`），再用升级 `expected_verdict_now` 门禁的 `logic_distiller` 一次直过蒸馏并落库（`2bf1c0407d`，`6 claims / 13 rules`，花费 `¥0.146`，0 遗漏数字）；
+  - **新增 `drift_review.py` 并全库漂移归零（冷备 `.backups/20261223_drift_align/`）**：0 Token 自动识别结构瘦身与 `confirm_review` 纯指针对齐，仅实质变化边调 `triage`（`private` 链）；实盘分批对齐 `Theme:Hyperscaler_AI_CapEx`、`GOOGL` 及级联 8 个下游标的，`aligned=71`、**`drifted=0`**、`pending=0`、`logic_vcs verify` 全绿。
 - **下一步入口**：
-  1. 一键对齐最后 5 条漂移边（`Theme:Hyperscaler_AI_CapEx` 与 `GOOGL`）；
-  2. 直接复用 `python3 -m modules.logic_distiller article --file ...` 批量蒸馏外部研报/新闻稿至 `runs/` 候选池，或推进 `2C-Drift` 漂移边复核交互。
+  1. 可按需在 `web_console` 实体页挂接 `drift-check` / `drift-align` 一键按钮；
+  2. 直接复用 `python3 -m modules.logic_distiller article --file ...` 批量蒸馏外部研报/新闻稿至 `runs/` 候选池，或推进下一步策略/回测特性。
 - **明确提醒**：
   - `claim_rules` 当前作为 `modules/logic_vcs` 独立扩展表运行（未动锁区 `contracts/`）；待字段经实战稳定后再集中收口进 `contracts/`。
   - 已完结的 `RFC-001`–`RFC-005` 详细状态与决策已统一收口至 [DECISIONS.md](../DECISIONS.md)（`ADR-025`–`ADR-030`）与 [BOARD_ARCHIVE.md](BOARD_ARCHIVE.md)。
