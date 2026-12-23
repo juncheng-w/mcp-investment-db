@@ -6,7 +6,7 @@
 
 ## 1. Current Focus（当前聚焦）
 
-- **Last Verified Baseline**：`v2.3.0+`（三态生命周期实体模型、`claim_rules` 确定性 PoT 三通道规则评估引擎、前端实体详情工作台与 Horizon 渐进染色/防叠字已上线验真）
+- **Last Verified Baseline**：`v2.3.0+`（三态生命周期实体模型、`claim_rules` 确定性 PoT 三通道规则评估引擎、前端实体详情工作台与 Horizon 渐进染色/防叠字已上线；全仓库 11 个模块 `README.md` 已补齐顶部 Intent 与反面测试）
 - **Active RFC**：`无`（按 Owner 指示，2.0 结构化与前端交互采用“边讨论边改”敏捷切片推进，不写重型 RFC；涉及锁区时仍须 Owner 拍板）
 - **Active Branch**：`main`
 
@@ -32,9 +32,12 @@
   - 落地前端实体详情工作台（`#entity/<scope>/<target_id>`，支持人类点击保存直写 `logic_vcs`）并打通 Dashboard/Horizon 入口；
   - 对齐 Horizon 时空图：接入 `rule_verdict` 三色灯、改为以 `NOW` 为界的两段式渐进染色（未来保持冷灰），并实现中英文精准像素测宽与宽条内置/短条外置防叠字；
   - 跑通 `Theme:Hyperscaler_AI_CapEx`（5 claims / 4 rules）与 `GOOGL`（6 claims / 9 rules）双样板并重启 `harness-mcp` 验真（`scripts/verify.py` 13 suites / 208 tests PASS）。
+  - **评估器与投影修复（`6536205`）**：`metric_rule` 新增 `min_period_end_date` 过滤（未出报返回 `unverified`，防上季已知值误判下季预测红灯）；`event_watch` 零关联事件改为 `unverified`（杜绝静默变绿）；`render_entity_markdown` 去除双 `#` 标题与重复头部元数据（`13 suites, 209 tests PASS`，已重启 `harness-mcp`）；
+  - **全仓库模块级 Intent 收口（`c831a1f`、`bb94988`、`8e79b00`）**：按方案 A 在 6 个 `verified` 模块及 5 个 `locked` 模块（经轻量 `RFC-006` 授权并已完结重新锁定）`README.md` 顶部统一补齐「设计意图与反面测试（Intent）」，并同步 `logic_vcs`/`web_console`/`mcp_server` 运行态说明；
+  - **GOOGL 样板规则与审计基线收口（冷备 `.backups/20261223_134700/`）**：停用旧假红灯 `rul_160f165878854c` 并重建带 `min_period_end_date: "2026-12-31"` 的 `rul_058a3be3b3544d`（`rules_breached: 1 → 0`）；补建 Cloud（RPO 确收/YoY/OPM）、Search/Services 及表外重大采购承诺（`$924.4B`）共 6 条 `filing_fact` 规则，并在 `rul_dffa57e847564f` 补录完整股债融资与治理明细。
 - **下一步入口**：
-  1. 对齐清理与新理念不符的治理文档（见对话盘点清单，待 Owner 拍板）；
-  2. 推进上游漂移边一键复核对齐流（剩余 38 条 `drifted` 边），并分批把剩余 29 份文档清洗迁入三态生命周期与 `claim_rules`。
+  1. 推进上游漂移边一键复核对齐流（剩余 38 条 `drifted` 边）；
+  2. 以修复后的 `GOOGL` 为标准模板，分批将剩余 29 份文档清洗迁入三态生命周期与 `claim_rules`。
 - **明确提醒**：
   - `claim_rules` 当前作为 `modules/logic_vcs` 独立扩展表运行（未动锁区 `contracts/`）；待字段经实战稳定后再集中收口进 `contracts/`。
   - 已完结的 `RFC-001`–`RFC-005` 详细状态与决策已统一收口至 [DECISIONS.md](../DECISIONS.md)（`ADR-025`–`ADR-030`）与 [BOARD_ARCHIVE.md](BOARD_ARCHIVE.md)。
