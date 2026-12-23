@@ -1,6 +1,6 @@
 # RFC-006：为 5 个 `locked` 底层模块 `README.md` 补充局部设计意图（Intent）
 
-- **状态**：`Approved`（2026-12-23 经 Owner 明确授权仅修改锁区模块 `README.md` 文档，零代码变更）
+- **状态**：`Completed`（2026-12-23 已完成 5 个锁区模块 `README.md` 顶部 Intent 补齐，commit `bb94988`，锁区已恢复全锁定）
 - **提出日期**：2026-12-23
 - **是否涉及 `locked` 锁区或 `contracts/`**：**是（仅限 5 个模块说明文档 `README.md`，零代码/契约变更）**
 - **允许解锁路径**：`modules/core_store/README.md`、`modules/sec_ingestor/README.md`、`modules/market_ingestor/README.md`、`modules/metrics_engine/README.md`、`modules/virtual_clock/README.md`
