@@ -14,6 +14,7 @@ from modules.qualitative_curator.pricing import calculate_usage_cost
 
 from .drift_review import align_drifted_entities, align_from_drift_report, check_drifted_edges
 from .event_bridge import apply_event_bridge_report, scan_event_bridge_candidates
+from .filing_extractor import apply_filing_facts_report, backfill_filing_facts
 from .runner import apply_distilled_batch, distill_document, distill_owner_notes_batch
 
 
@@ -106,6 +107,19 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     p_ae = sub.add_parser("apply-events", help="Apply a reviewed event_bridge report.json (0 LLM cost)")
     p_ae.add_argument("report_path", help="Path to runs/event_bridge_*/report.json")
+
+    p_bf = sub.add_parser(
+        "backfill-facts",
+        help="Extract filing_fact values from local 01_raw_vault/ SEC filings (dry-run by default)",
+    )
+    p_bf.add_argument("--tickers", nargs="*", help="Optional ticker subset")
+    p_bf.add_argument("--all", action="store_true", help="Include rules that already have fresh observations")
+    p_bf.add_argument("--include-forecasts", action="store_true", help="Also scan forecast rules")
+    p_bf.add_argument("--apply", action="store_true", help="Immediately apply gate_ok extractions")
+
+    p_af = sub.add_parser("apply-facts", help="Apply gate_ok items from filing_backfill report.json (0 LLM)")
+    p_af.add_argument("report_path", help="Path to runs/filing_backfill_*/report.json")
+    p_af.add_argument("--rule-ids", nargs="*", help="Optional subset of rule_ids to apply")
 
     args = parser.parse_args(argv)
     cfg = load_config(Path.cwd())
@@ -214,6 +228,42 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.cmd == "apply-events":
         applied = apply_event_bridge_report(cfg, Path(args.report_path))
+        print(json.dumps(applied, ensure_ascii=False, indent=2))
+        return 0 if not applied["errors"] else 1
+
+    if args.cmd == "backfill-facts":
+        rep = backfill_filing_facts(
+            cfg,
+            tickers=args.tickers or None,
+            include_existing=args.all,
+            include_forecasts=args.include_forecasts,
+        )
+        print(
+            f"=== backfill-facts === selected={rep['selected_rules']} skipped={rep['skipped_rules']} "
+            f"PASS={rep['passed_items']} MISS/REJECT={rep['rejected_or_missing_items']} "
+            f"cost={_fmt_cost(cfg, rep.get('usage') or {})} -> {rep['report_path']}"
+        )
+        for it in rep["items"]:
+            badge = "PASS" if it.get("gate_ok") else "SKIP"
+            if it.get("gate_ok"):
+                print(
+                    f"  [{badge}] {it['ticker']:5s} {it['rule_id']} | {it['label']} -> "
+                    f"{it['extracted_value']} {it.get('unit') or ''} ({it['period_label']}, {it['engine_verdict']}/{it['engine_light']}) "
+                    f"src={it['source_doc']}"
+                )
+            else:
+                print(
+                    f"  [{badge}] {it['ticker']:5s} {it['rule_id']} | {it['label']} -> {it.get('reject_reasons')}"
+                )
+        if args.apply and rep["passed_items"] > 0:
+            applied = apply_filing_facts_report(cfg, Path(rep["report_path"]))
+            print("Applied:", json.dumps(applied, ensure_ascii=False, indent=2))
+            return 0 if not applied["errors"] else 1
+        return 0
+
+    if args.cmd == "apply-facts":
+        subset = {r.strip() for r in args.rule_ids if r.strip()} if args.rule_ids else None
+        applied = apply_filing_facts_report(cfg, Path(args.report_path), rule_ids=subset)
         print(json.dumps(applied, ensure_ascii=False, indent=2))
         return 0 if not applied["errors"] else 1
 
