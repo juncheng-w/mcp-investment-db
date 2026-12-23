@@ -110,10 +110,25 @@ class TestClaimRulesAndEvaluator(unittest.TestCase):
             )
         with self.assertRaises(LogicVcsError):
             validate_rule_spec("event_watch", {"trigger_pattern": "   "})
+        with self.assertRaises(LogicVcsError):
+            validate_rule_spec(
+                "metric_rule",
+                {"table": "financial_periods", "metric": "fcf_ex_sbc", "op": "<", "threshold": 0, "min_period_end_date": "2026-1-1"},
+            )
+        with self.assertRaises(LogicVcsError):
+            validate_rule_spec(
+                "metric_rule",
+                {"table": "valuation_snapshots", "metric": "net_buyback_yield", "op": "<", "threshold": -0.02, "min_period_end_date": "2026-12-31"},
+            )
         ok = validate_rule_spec(
             "filing_fact", {"op": ">", "threshold": 180, "warn_threshold": 150, "search_keywords": ["lease"]}
         )
         self.assertEqual(ok["cadence_days"], 105)
+        ok_min_dt = validate_rule_spec(
+            "metric_rule",
+            {"table": "financial_periods", "metric": "fcf_ex_sbc", "op": "<", "threshold": 0, "min_period_end_date": "2026-12-31"},
+        )
+        self.assertEqual(ok_min_dt["min_period_end_date"], "2026-12-31")
 
     def test_metric_rule_pot_streak_comparative_quarter_and_null_safety(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -271,8 +286,26 @@ class TestClaimRulesAndEvaluator(unittest.TestCase):
             )
 
             ev0 = evaluate_entity_rules(cfg, scope="ticker", target_id="ACME", clock=t0)
-            self.assertEqual(ev0["summary_counts"]["unverified"], 1)
-            self.assertEqual(ev0["summary_counts"]["safe"], 1)
+            self.assertEqual(ev0["summary_counts"]["unverified"], 2)
+            self.assertEqual(ev0["summary_counts"]["safe"], 0)
+            evt0 = next(e for e in ev0["evaluations"] if e["rule_id"] == r_evt["rule_id"])
+            self.assertEqual(evt0["verdict"], "unverified")
+            self.assertIn("暂无关联事件流入", evt0["detail"])
+
+            # A neutral/supportive event moves event_watch from unverified -> safe
+            record_claim_impact(
+                cfg,
+                claim_id=clm["claim_id"],
+                event_source="manual",
+                event_ref="evt_sup_1",
+                event_published_at="2026-12-19T00:00:00Z",
+                impact_direction="reinforces",
+                summary="Partner renewed contract",
+                clock=t0,
+            )
+            ev_sup = evaluate_entity_rules(cfg, scope="ticker", target_id="ACME", clock=t0)
+            evt_sup = next(e for e in ev_sup["evaluations"] if e["rule_id"] == r_evt["rule_id"])
+            self.assertEqual(evt_sup["verdict"], "safe")
 
             record_rule_observation(
                 cfg,
@@ -315,6 +348,85 @@ class TestClaimRulesAndEvaluator(unittest.TestCase):
             deactivate_claim_rule(cfg, rule_id=r_evt["rule_id"], clock=t0)
             self.assertEqual(len(list_claim_rules(cfg, claim_id=clm["claim_id"], active_only=True)), 1)
             self.assertEqual(len(list_claim_rules(cfg, claim_id=clm["claim_id"], active_only=False)), 2)
+
+    def test_metric_rule_min_period_end_date_avoids_false_breach(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cfg = _make_cfg(Path(td))
+            _seed_metrics_db(cfg)
+            t_before = FixedClock("2026-12-22T00:00:00Z")
+            init_vcs_db(cfg, clock=t_before)
+            c1 = record_commit(
+                cfg,
+                scope="ticker",
+                target_id="ACME",
+                content="# ACME\nThesis.\n",
+                action_type="create",
+                commit_message="Initial",
+                source_channel="mcp_commit",
+                clock=t_before,
+            )
+            clm = create_claim(
+                cfg,
+                scope="ticker",
+                target_id="ACME",
+                created_commit_id=c1["commit_id"],
+                short_label="FY26Q4 FCF turnaround",
+                claim_text="Check whether FY26Q4 FCF ex-SBC remains negative.",
+                claim_type="fundamental_metric",
+                horizon_end_date="2027-02-28",
+                review_date="2027-02-15",
+                clock=t_before,
+            )
+            r_single = create_claim_rule(
+                cfg,
+                claim_id=clm["claim_id"],
+                rule_kind="metric_rule",
+                severity="warning",
+                label="FY26Q4 fcf_ex_sbc < 0",
+                rule_spec={
+                    "table": "financial_periods",
+                    "period_type": "quarterly",
+                    "metric": "fcf_ex_sbc",
+                    "op": "<",
+                    "threshold": 0,
+                    "min_period_end_date": "2026-12-31",
+                },
+                clock=t_before,
+            )
+            r_ttm = create_claim_rule(
+                cfg,
+                claim_id=clm["claim_id"],
+                rule_kind="metric_rule",
+                severity="warning",
+                label="TTM@FY26Q4 fcf_ex_sbc < 0",
+                rule_spec={
+                    "table": "financial_periods",
+                    "period_type": "quarterly",
+                    "aggregation": "ttm",
+                    "metric": "fcf_ex_sbc",
+                    "op": "<",
+                    "threshold": 0,
+                    "min_period_end_date": "2026-12-31",
+                },
+                clock=t_before,
+            )
+            ev_before = evaluate_claim_rules(cfg, clm["claim_id"], clock=t_before)
+            by_before = {e["rule_id"]: e for e in ev_before["evaluations"]}
+            self.assertEqual(by_before[r_single["rule_id"]]["verdict"], "unverified")
+            self.assertEqual(by_before[r_ttm["rule_id"]]["verdict"], "unverified")
+            self.assertIn("2026-12-31", by_before[r_single["rule_id"]]["detail"])
+
+            # Existing seeded FY2026Q4 is filed on 2027-02-05 with fcf_ex_sbc=-30.0.
+            t_after = FixedClock("2027-02-06T00:00:00Z")
+            ev_after = evaluate_claim_rules(cfg, clm["claim_id"], clock=t_after)
+            by_after = {e["rule_id"]: e for e in ev_after["evaluations"]}
+            self.assertEqual(by_after[r_single["rule_id"]]["verdict"], "breached")
+            self.assertEqual(by_after[r_single["rule_id"]]["period_label"], "FY2026Q4")
+            self.assertAlmostEqual(by_after[r_single["rule_id"]]["current_value"], -30.0)
+            # TTM sums Q4(-30) + Q3(-25) + Q2(-10) + Q1(+20) = -45.0 -> breached
+            self.assertEqual(by_after[r_ttm["rule_id"]]["verdict"], "breached")
+            self.assertEqual(by_after[r_ttm["rule_id"]]["period_label"], "TTM@2026Q4")
+            self.assertAlmostEqual(by_after[r_ttm["rule_id"]]["current_value"], -45.0)
 
 
 if __name__ == "__main__":

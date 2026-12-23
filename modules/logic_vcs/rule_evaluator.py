@@ -176,27 +176,66 @@ def _eval_metric_rule(
         aggregation = spec.get("aggregation") or "single"
         consecutive = int(spec.get("consecutive_periods") or 1)
         warn_at_periods = int(spec["warn_at_periods"]) if spec.get("warn_at_periods") is not None else None
+        min_period_end = str(spec.get("min_period_end_date") or "").strip() or None
+        if min_period_end:
+            out["min_period_end_date"] = min_period_end
         fetch_limit = max(4 if aggregation == "ttm" else consecutive, 1) + 4
-        rows = conn.execute(
-            f"SELECT fiscal_year, fiscal_period, period_end_date, filing_date, {metric} AS val "
-            f"FROM financial_periods "
-            f"WHERE ticker = ? AND period_type = ? AND filing_date IS NOT NULL AND filing_date <= ? "
-            f"ORDER BY period_end_date DESC LIMIT ?",
-            (ticker, period_type, as_of, fetch_limit),
-        ).fetchall()
+        if min_period_end and aggregation != "ttm":
+            rows = conn.execute(
+                f"SELECT fiscal_year, fiscal_period, period_end_date, filing_date, {metric} AS val "
+                f"FROM financial_periods "
+                f"WHERE ticker = ? AND period_type = ? AND filing_date IS NOT NULL AND filing_date <= ? "
+                f"AND period_end_date >= ? "
+                f"ORDER BY period_end_date DESC LIMIT ?",
+                (ticker, period_type, as_of, min_period_end, fetch_limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                f"SELECT fiscal_year, fiscal_period, period_end_date, filing_date, {metric} AS val "
+                f"FROM financial_periods "
+                f"WHERE ticker = ? AND period_type = ? AND filing_date IS NOT NULL AND filing_date <= ? "
+                f"ORDER BY period_end_date DESC LIMIT ?",
+                (ticker, period_type, as_of, fetch_limit),
+            ).fetchall()
 
         if not rows:
-            out.update(
-                {
-                    "verdict": "insufficient_data",
-                    "current_value": None,
-                    "required_streak": consecutive,
-                    "detail": f"{ticker} has no disclosed {period_type} periods as of {as_of}",
-                }
-            )
+            if min_period_end:
+                out.update(
+                    {
+                        "verdict": "unverified",
+                        "current_value": None,
+                        "required_streak": consecutive,
+                        "detail": (
+                            f"{ticker} 尚无 period_end_date >= {min_period_end} 的已披露 {period_type} 财报"
+                            f"（截至 {as_of}）"
+                        ),
+                    }
+                )
+            else:
+                out.update(
+                    {
+                        "verdict": "insufficient_data",
+                        "current_value": None,
+                        "required_streak": consecutive,
+                        "detail": f"{ticker} has no disclosed {period_type} periods as of {as_of}",
+                    }
+                )
             return out
 
         if aggregation == "ttm":
+            if min_period_end and str(rows[0]["period_end_date"]) < min_period_end:
+                out.update(
+                    {
+                        "verdict": "unverified",
+                        "current_value": None,
+                        "required_streak": 1,
+                        "detail": (
+                            f"{ticker} 尚无 period_end_date >= {min_period_end} 的已披露 {period_type} 财报"
+                            f"（截至 {as_of}）"
+                        ),
+                    }
+                )
+                return out
             if len(rows) < 4 or any(r["val"] is None for r in rows[:4]):
                 out.update(
                     {
@@ -367,9 +406,19 @@ def _eval_event_watch(
         verdict = "breached"
     elif challenges:
         verdict = "approaching"
+    elif not impacts:
+        verdict = "unverified"
     else:
         verdict = "safe"
     latest_neg = (invalidates or challenges or [])[-1]["summary"] if (invalidates or challenges) else None
+    detail = (
+        "事件监控: 暂无关联事件流入（待巡检/录入）"
+        if not impacts
+        else (
+            f"事件监控: {len(invalidates)} 条证伪 / {len(challenges)} 条挑战 / 共 {len(impacts)} 条关联事件"
+            + (f"（最新: {latest_neg[:40]}）" if latest_neg else "")
+        )
+    )
     out.update(
         {
             "verdict": verdict,
@@ -379,10 +428,7 @@ def _eval_event_watch(
             "challenge_count": len(challenges),
             "invalidate_count": len(invalidates),
             "latest_impact_summary": latest_neg,
-            "detail": (
-                f"事件监控: {len(invalidates)} 条证伪 / {len(challenges)} 条挑战 / 共 {len(impacts)} 条关联事件"
-                + (f"（最新: {latest_neg[:40]}）" if latest_neg else "")
-            ),
+            "detail": detail,
         }
     )
     return out

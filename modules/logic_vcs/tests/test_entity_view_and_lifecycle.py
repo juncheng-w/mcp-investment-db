@@ -251,19 +251,53 @@ class TestEntityViewAndLifecycle(unittest.TestCase):
 
             raw_note = (
                 "# Owner Notes: ACME\n\n"
+                "- **已确认原型（Archetype）**：`compounder`\n"
+                "- **核心定位备注**：Unique positioning note\n"
+                "- **挂载的行业/宏观主题（Themes）**：`Theme:T1`\n"
+                "- **最后确认更新时间**：`2026-12-20T00:00:00Z`\n\n"
                 "## 核心逻辑\nSlow durable business.\n\n"
                 "## 判断演变与推翻记录（Append-Only）\n- old log line\n"
             )
             self.assertNotIn("old log line", strip_redundant_history_section(raw_note))
             md = render_entity_markdown(ev_open, raw_note_content=raw_note)
             self.assertIn("# Entity View: ticker:ACME", md)
+            self.assertNotIn("# Owner Notes: ACME", md)
             self.assertIn("stance=`constructive`", md)
+            self.assertIn("updated=`2026-02-01`", md)
+            self.assertIn("Unique positioning note", md)
+            # head_commit in this test has no archetype/linked_themes, so keep them in body; updated_at is stripped.
+            self.assertIn("已确认原型（Archetype）", md)
+            self.assertIn("挂载的行业/宏观主题（Themes）", md)
+            self.assertNotIn("最后确认更新时间", md)
+
+            # When head_commit carries archetype & linked_themes, those duplicated bullets are stripped too.
+            full_view = {
+                **ev_open,
+                "head_commit": {
+                    **(ev_open["head_commit"] or {}),
+                    "archetype": "compounder",
+                    "linked_themes": ["Theme:T1"],
+                },
+            }
+            md_full = render_entity_markdown(full_view, raw_note_content=raw_note)
+            self.assertNotIn("# Owner Notes: ACME", md_full)
+            self.assertNotIn("已确认原型（Archetype）", md_full)
+            self.assertNotIn("挂载的行业/宏观主题（Themes）", md_full)
+            self.assertNotIn("最后确认更新时间", md_full)
+            self.assertIn("Unique positioning note", md_full)
             self.assertIn("## 哨兵红线 (Guardrails)", md)
             self.assertIn("## 限时预期与必查项 (Forecasts)", md)
             self.assertIn("## 演进态核心判断 (Standing)", md)
             self.assertIn("## 最近演进记录 (Logic VCS)", md)
             self.assertIn("上游漂移待复核", md)
             self.assertNotIn("old log line", md)
+
+            # Without head_commit metadata, header metadata bullets must be preserved.
+            empty_view = {"scope": "ticker", "target_id": "ACME", "head_commit": None, "claims_by_lifecycle": {}}
+            md_empty = render_entity_markdown(empty_view, raw_note_content=raw_note)
+            self.assertNotIn("# Owner Notes: ACME", md_empty)
+            self.assertIn("已确认原型（Archetype）", md_empty)
+            self.assertIn("最后确认更新时间", md_empty)
 
 
 if __name__ == "__main__":

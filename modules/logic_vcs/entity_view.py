@@ -27,6 +27,9 @@ _STANDING_CLAIM_TYPES: frozenset[str] = frozenset(
 _HISTORY_SECTION_RE = re.compile(
     r"(?m)^##\s*判断演变与推翻记录(?:（Append-Only）|\(Append-Only\))?\s*$"
 )
+_META_BULLET_ARCHETYPE_RE = re.compile(r"^-\s*\*\*已确认原型(?:（Archetype）|\(Archetype\))?\*\*\s*[：:]")
+_META_BULLET_THEMES_RE = re.compile(r"^-\s*\*\*挂载的行业/宏观主题(?:（Themes）|\(Themes\))?\*\*\s*[：:]")
+_META_BULLET_UPDATED_RE = re.compile(r"^-\s*\*\*最后确认更新时间\*\*\s*[：:]")
 
 _HEALTH_LABELS: dict[str, str] = {
     "fresh": "正常",
@@ -123,6 +126,52 @@ def strip_redundant_history_section(markdown: str) -> str:
     if match is None:
         return text
     return text[: match.start()].rstrip()
+
+
+def strip_redundant_note_header(
+    markdown: str,
+    *,
+    strip_archetype: bool = False,
+    strip_themes: bool = False,
+    strip_updated_at: bool = False,
+) -> str:
+    """Strip top H1 title and duplicated metadata bullets already rendered by Entity View."""
+    lines = (markdown or "").strip().splitlines()
+    if not lines:
+        return ""
+    idx = 0
+    # Drop single leading H1 title so projection does not emit stacked `#` headings.
+    if lines[0].lstrip().startswith("# ") and not lines[0].lstrip().startswith("##"):
+        idx = 1
+        while idx < len(lines) and not lines[idx].strip():
+            idx += 1
+
+    kept_header_bullets: list[str] = []
+    while idx < len(lines):
+        stripped = lines[idx].strip()
+        if not stripped:
+            idx += 1
+            break
+        if not stripped.startswith("- "):
+            break
+        is_dup = (
+            (strip_archetype and bool(_META_BULLET_ARCHETYPE_RE.match(stripped)))
+            or (strip_themes and bool(_META_BULLET_THEMES_RE.match(stripped)))
+            or (strip_updated_at and bool(_META_BULLET_UPDATED_RE.match(stripped)))
+        )
+        if not is_dup:
+            kept_header_bullets.append(lines[idx])
+        idx += 1
+
+    rest = lines[idx:]
+    while rest and not rest[0].strip():
+        rest.pop(0)
+    out_parts: list[str] = []
+    if kept_header_bullets:
+        out_parts.append("\n".join(kept_header_bullets))
+    if rest:
+        out_parts.append("\n".join(rest))
+    return "\n\n".join(out_parts).strip()
 
 
 def _parse_json_list(raw: Any) -> list[str]:
@@ -463,6 +512,8 @@ def render_entity_markdown(
         status_bits.append(f"next_review=`{head['next_review_date']}`")
     if head.get("archetype"):
         status_bits.append(f"archetype=`{head['archetype']}`")
+    if head.get("effective_date"):
+        status_bits.append(f"updated=`{head['effective_date']}`")
     if status_bits:
         parts.append("- **状态**：" + " · ".join(status_bits))
     if head.get("linked_themes"):
@@ -477,6 +528,13 @@ def render_entity_markdown(
         parts.append(f"- **上游漂移待复核**：{', '.join(ups) or '存在漂移'}")
 
     thesis_body = strip_redundant_history_section(raw_note_content or "")
+    if thesis_body:
+        thesis_body = strip_redundant_note_header(
+            thesis_body,
+            strip_archetype=bool(head.get("archetype")),
+            strip_themes=bool(head.get("linked_themes")),
+            strip_updated_at=bool(head.get("effective_date")),
+        )
     if thesis_body:
         parts.extend(["", thesis_body])
 

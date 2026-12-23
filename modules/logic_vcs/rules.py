@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import sqlite3
 import uuid
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -152,6 +154,24 @@ def _as_opt_str_list(raw: Any, field: str) -> list[str]:
     return [str(x).strip() for x in raw if str(x).strip()]
 
 
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _as_opt_iso_date(raw: Any, field: str) -> str | None:
+    if raw is None:
+        return None
+    val = str(raw).strip()
+    if not val:
+        return None
+    if not _ISO_DATE_RE.match(val):
+        raise LogicVcsError(f"{field} must be YYYY-MM-DD, got {raw!r}")
+    try:
+        date.fromisoformat(val)
+    except ValueError as exc:
+        raise LogicVcsError(f"{field} is not a valid calendar date: {raw!r}") from exc
+    return val
+
+
 def _as_pos_int(raw: Any, field: str, default: int) -> int:
     if raw is None:
         return default
@@ -220,7 +240,16 @@ def _validate_metric_rule_spec(spec: dict[str, Any]) -> dict[str, Any]:
                     f"metric_rule.warn_at_periods ({warn_p}) must be < consecutive_periods ({consecutive})"
                 )
             cleaned["warn_at_periods"] = warn_p
+        min_period_end = _as_opt_iso_date(
+            spec.get("min_period_end_date"), "metric_rule.min_period_end_date"
+        )
+        if min_period_end is not None:
+            cleaned["min_period_end_date"] = min_period_end
     else:
+        if spec.get("min_period_end_date") is not None and str(spec.get("min_period_end_date")).strip():
+            raise LogicVcsError(
+                "metric_rule.min_period_end_date is only supported for table='financial_periods'"
+            )
         cleaned["consecutive_periods"] = 1
 
     if spec.get("warn_threshold") is not None:
