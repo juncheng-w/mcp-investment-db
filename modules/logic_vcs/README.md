@@ -7,7 +7,7 @@
   - **严格 Point-in-Time**：财报先按 `filing_date <= as_of` 过滤再按 `period_end_date DESC` 排序；挂在未来窗口的 `metric_rule` 应配 `min_period_end_date`，未出报前返回 `unverified`。
   - **诚实三色灯**：规则评估只读亮灯、绝不擅改 `logic_claims` 正式状态；`event_watch` 零关联事件时返回 `unverified`，仅在有 ≥1 条事件且无挑战/证伪时判 `safe`。
   - **高信噪比投影**：`render_entity_markdown` 统一输出单 `#` 标题与状态栏，剥离已渲染的重复头部元数据与末尾 Append-Only 日志（同时保留非重复备注与缺失字段，绝不丢信息）。
-- **反面测试（写成这样就偏了）**：把 `filing_fact` 阈值/日期埋回散文不建规则、拿上季已知负值判下季预测红灯、把“0 条事件”标成绿灯 `safe`、在投影里重复堆双标题与两份元数据、在 L0/L1 导入本模块。
+- **反面测试（写成这样就偏了）**：把 `filing_fact` 阈值/日期埋回散文不建规则、拿上季已知负值判下季预测红灯、把“0 条事件”标成绿灯 `safe`、在投影里重复堆双标题与两份元数据、在 L0/L1 导入本模块、或在本底座反向导入 `mcp_server` / `web_console`。
 
 ## 职责与隔离边界
 - **所属层级**：`L2`（共享领域底座与意图管理层）。

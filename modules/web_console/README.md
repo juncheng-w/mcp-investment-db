@@ -6,7 +6,8 @@
   - **零构建链 / 零外网 CDN / 零直连 SQL**：所有数据读写一律委派 `logic_vcs` 等领域公开接口；图形组件（`horizon_chart.js`）纯数据驱动、零 `fetch()`。
   - **人类直写双轨分治**：人类在实体工作台亲手点保存视为隐式确认，经 CSRF 校验后直写 `logic_vcs` 不可变版本链并保留历史回滚；绝不把外部 AI 的两段式摩擦强加给人类手改，也绝不在前端重写业务规则。
   - **高信噪比视觉呈现**：以 `NOW` 为界渐进染色、精准测宽防叠字、红黄绿灯语义与 `rule_verdict` 严格一致。
-- **反面测试（写成这样就偏了）**：在 `*_api.py` 里直连 SQLite 或直接读 `04_owner_notes/` 文件、把原始 JSON 直接甩给人看、依赖线/文字压住日期刻度、跳过 CSRF 或鉴权、引入外部 CDN/重型前端打包链。
+  - **双轨边界（`ADR-030`）与克制拆包**：仅允许从 `mcp_server` 导入 `config` / `jobs` / `oauth` 进程底座，严禁导入业务子模块；单 `.py` / `.js` 文件硬上限 `< 500` 行（单测拦截）。
+- **反面测试（写成这样就偏了）**：在 `*_api.py` 里直连 SQLite 或直接读 `04_owner_notes/` 文件、导入 `mcp_server.owner_notes`/`tools`、把原始 JSON 直接甩给人看、依赖线/文字压住日期刻度、跳过 CSRF 或鉴权、引入外部 CDN/重型前端打包链、把单个 `.py`/`.js` 堆过 500 行。
 
 零构建链、零外网 CDN、零新增第三方依赖的 L2 模块化前端与 API 适配器，由 `harness-mcp` 单进程挂载。
 
@@ -16,7 +17,7 @@
 - `entity_api.py`：实体详情工作台 API（列表/单实体视图读取，以及人类点击保存直写笔记/预期/规则/冲击）。
 - `static_server.py`：安全静态资源分发（严格防 `..` / 编码穿越 / 软链逃逸 / 非白名单后缀，附 `nosniff` 与 SVG CSP）。
 - `static/`：
-  - `login.html` / `index.html`：应用壳（顶部切换 `Dashboard` | `Horizon`，路由支持 `#entity/<scope>/<target_id>`）。
+  - `login.html` / `index.html`：应用壳（顶部切换 `Dashboard` | `Entity` | `Horizon`，路由支持 `#entity/<scope>/<target_id>`）。
   - `styles/{tokens,layout,horizon_chart,entity_view}.css`：语义色板与组件样式单一事实源。
   - `js/{api_client,app}.js`：鉴权 fetch 封装与视图注册表。
   - `js/views/{dashboard_view,horizon_view,entity_view,entity_modals}.js`：控制台、时空图与实体详情工作台视图及弹窗。

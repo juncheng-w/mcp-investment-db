@@ -6,6 +6,8 @@ A **local-first, Python-standard-library-backed** US equity fundamental & cycle 
 
 Instead of one-off AI chat summaries, this system maintains a compounding, local-first research repository where **deterministic code** handles SEC EDGAR filings, XBRL accounting, market history, and valuation percentiles, while **blind-audited LLMs** extract citation-verified qualitative dossiers and monitor thesis-breaking deltas—exposed to external AI clients over **Streamable HTTP + OAuth 2.1** or local **`stdio`**.
 
+In V2.x daily workflows, you read news and discuss theses with your web-connected external AI, then capture concise slow-moving theses plus three-mode lifecycle claims (`standing` / `guardrail` / `forecast`) and structured `claim_rules` (`metric_rule` / `filing_fact` / `event_watch`)—reviewed visually in the **Entity Detail Workbench** and progressive **Bitemporal Horizon Chart** (`web_console`) or via compact Markdown projections in MCP.
+
 > **Disclaimer**: This project is an open-source research database and engineering tool for personal study and fundamental analysis workflows. It does **not** provide investment advice, buy/sell recommendations, or price targets.
 
 ---
