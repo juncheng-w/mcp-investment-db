@@ -12,7 +12,21 @@ from modules.core_store import load_config
 from modules.core_store.manifest import atomic_write_text
 from modules.qualitative_curator.pricing import calculate_usage_cost
 
+from .drift_review import align_drifted_entities, align_from_drift_report, check_drifted_edges
 from .runner import apply_distilled_batch, distill_document, distill_owner_notes_batch
+
+
+def _parse_target_spec(raw: str) -> tuple[str, str]:
+    s = raw.strip()
+    if s.startswith("macro:"):
+        return ("macro", s.split(":", 1)[1])
+    if s.startswith("theme:"):
+        return ("theme", s.split(":", 1)[1])
+    if s.startswith("Theme:"):
+        return ("theme", s)
+    if s.startswith("ticker:"):
+        return ("ticker", s.split(":", 1)[1].upper())
+    return ("ticker", s.upper())
 
 
 def _fmt_cost(cfg, usage: dict) -> str:
@@ -73,6 +87,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_art.add_argument("--source", default="")
     p_art.add_argument("--published-at", default="")
 
+    p_dc = sub.add_parser("drift-check", help="Check upstream drifted edges (0-token filter + optional cheap triage)")
+    p_dc.add_argument("--no-ai", action="store_true", help="Deterministic 0-LLM check only")
+
+    p_da = sub.add_parser("drift-align", help="Align safe NO_IMPACT drifted entities via confirm_review")
+    p_da.add_argument("--from-report", help="Align only safe_to_align targets from a drift_check report.json")
+    p_da.add_argument("--targets", nargs="*", help="Explicit targets (e.g. Theme:Hyperscaler_AI_CapEx GOOGL)")
+    p_da.add_argument("--reason", default="上游结构瘦身/无实质观点变更，确认对齐引用指针")
+
     args = parser.parse_args(argv)
     cfg = load_config(Path.cwd())
 
@@ -122,6 +144,35 @@ def main(argv: Sequence[str] | None = None) -> int:
         _print_item_summary(cfg, res)
         print(f"Saved external candidate (NOT written to 04_owner_notes): {out_path}")
         return 0 if res["gate"]["ok"] else 1
+
+    if args.cmd == "drift-check":
+        rep = check_drifted_edges(cfg, use_ai=not args.no_ai)
+        print(
+            f"=== drift-check === targets={rep['total_targets']} edges={rep['total_edges']} "
+            f"(NO_IMPACT={rep['no_impact_edges']}, IMPACTED={rep['impacted_edges']}, "
+            f"NEEDS_REVIEW={rep['needs_review_edges']}) cost={_fmt_cost(cfg, rep.get('usage') or {})} "
+            f"-> {rep['report_path']}"
+        )
+        for t in rep["targets"]:
+            tag = "ALIGN_OK" if t["safe_to_align"] else "REVIEW"
+            print(f"[{tag}] {t['scope']}:{t['target_id']} ({t['drifted_count']} edge(s))")
+            for e in t["edges"]:
+                print(
+                    f"   - {e['verdict']:12s} ({e['source']}) <- {e['upstream_scope']}:{e['upstream_target_id']}: {e['reason']}"
+                )
+        return 0
+
+    if args.cmd == "drift-align":
+        if args.from_report:
+            aligned = align_from_drift_report(cfg, Path(args.from_report))
+        elif args.targets:
+            parsed = [_parse_target_spec(x) for x in args.targets]
+            aligned = align_drifted_entities(cfg, parsed, reason_note=args.reason)
+        else:
+            parser.error("Provide --from-report or --targets")
+            return 2
+        print(json.dumps(aligned, ensure_ascii=False, indent=2))
+        return 0
 
     return 2
 

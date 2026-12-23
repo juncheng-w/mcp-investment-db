@@ -13,6 +13,7 @@
 - `prompt.py`：基于 `contracts/logic_vcs_vocab.json` 动态构造抽取与 1 次修复提示词。
 - `gate.py`：确定性契约校验 + `rule_evaluator` 内存只读试算 + 遗漏数字体检。
 - `runner.py`：单篇/批量蒸馏（默认 `--dry-run` 落 `runs/`）及零 LLM 成本 `apply_distilled_batch` 正式落库管道。
+- `drift_review.py`：上游漂移边低成本分诊（0 Token 过滤纯结构/时间戳变更 + `triage` 链路判 `NO_IMPACT`/`IMPACTED`）与一键 `confirm_review` 对齐指针。
 - `__main__.py`：CLI 入口。
 
 ## 常用 CLI 命令
@@ -25,4 +26,8 @@ python3 -m modules.logic_distiller apply runs/distill_<ts>/batch.json
 
 # 3. 蒸馏外部新闻稿/观点文章至 runs/ 候选池（默认 public 免费链，绝不改 04_owner_notes/）
 python3 -m modules.logic_distiller article --file path/to/article.txt --ticker GOOGL --title "..." --source "..."
+
+# 4. 上游漂移边廉价分诊（0 Token 过滤 + 仅对有实质变化边调 triage；--no-ai 为纯确定性）
+python3 -m modules.logic_distiller drift-check
+python3 -m modules.logic_distiller drift-align --from-report runs/drift_check_<ts>/report.json
 ```
