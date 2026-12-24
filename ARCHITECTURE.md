@@ -111,7 +111,8 @@
 
 ---
 
-## 5. 演进基线与 2.0 推进入口
+## 5. 演进基线与 V3.0 推进入口
 
 - **V1.0 基线（已归档）**：原 Stage 0–7 规划的 8 大模块已全部交付验收（生产基线 `v1.0.2`，见 [DECISIONS.md](DECISIONS.md) `ADR-024`）。
-- **V2.0 演进**：不再按“单模块瀑布阶段”推进，而是按 **[ROADMAP.md](ROADMAP.md) → [docs/rfcs/](docs/rfcs/)（宽设计） → [docs/BOARD.md](docs/BOARD.md)（垂直切片施工与清债）** 循环演进。
+- **V2.0 基线（已结档）**：完成时间维度底座（`logic_vcs` / `virtual_clock`）、双轨前端（`web_console`）、三态生命周期与 `claim_rules` 规则引擎、低成本蒸馏/漂移对齐/事件桥接/附注回填（`logic_distiller`）、零月费可插拔宏观底座（`macro_ingestor`）与共享管线中心（`pipelines`），于 `v2.4.0` 正式结档（见 [ADR-031](docs/adr/ADR-031-v2-closeout-and-v3-cycle-lab.md)）。
+- **V3.0 演进**：围绕 **[ROADMAP.md](ROADMAP.md)（2017–2026 AI 周期历史试验场 + 非标情报原子事实 + 产业链瓶颈传导 + 公司逻辑业务版图 + 周期级可视化） → [docs/BOARD.md](docs/BOARD.md)（垂直切片施工与清债）** 隔离演进，严禁污染生产实盘数据。

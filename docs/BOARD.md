@@ -1,24 +1,26 @@
-# 2.0 动态执行看板（BOARD.md）
+# 3.0 动态执行看板（BOARD.md）
 
-> **定位**：极薄“活状态机”（体积上限 `< 12 KB`）。只保留**当前活跃聚焦、未清技术债与待复核黄灯决策**；历史切片、已消债务与已确认决策统一归档于 [BOARD_ARCHIVE.md](BOARD_ARCHIVE.md)，已生效架构决策见 [DECISIONS.md](../DECISIONS.md)。
+> **定位**：极薄“活状态机”（体积上限 `< 12 KB`）。只保留**当前活跃聚焦、未清技术债与待复核黄灯决策**；V2.0 全部已完结切片与历史决策已归档至 [BOARD_ARCHIVE.md](BOARD_ARCHIVE.md)，已生效架构决策见 [DECISIONS.md](../DECISIONS.md)。
 
 ---
 
-## 1. Current Focus（当前聚焦）
+## 1. Current Focus（当前聚焦 — V3.0 启动）
 
-- **Last Verified Baseline**：`v2.3.0+`（全库 `31/31` 实体、`133` 条活跃预期、`71` 条上游边 `drifted=0`；`macro_ingestor` `16/16` 全 `[OK]`（含 Win11 推送 `eia_v2` SPR）且 `7` 条生产规则在线；`event_bridge` 已落库 `35` 条真实 `claim_event_impacts` 激活 `8` 条 `event_watch` 规则）
-- **Active RFC**：`无`（按 Owner 指示，2.0 结构化与前端交互采用“边讨论边改”敏捷切片推进，不写重型 RFC；涉及锁区时仍须 Owner 拍板）
+- **Last Verified Baseline**：`v2.4.0`（**V2.0 正式结档**，`ADR-031`；生产库 `31/31` 实体、`133` 条活跃预期、`71` 条上游边 `drifted=0`、`macro_ingestor` `16/16` 全绿、`event_bridge` 35 条影响记录、`pipelines` 6 条管线 + 每日 `06:30` 自动巡检与前端「管线中心」稳定运行）
+- **Current Phase**：**V3.0 — 周期级非标情报 + 公司逻辑业务版图 + 产业链瓶颈推演（以 2017–2026 AI 周期历史试验场驱动）**
+- **Active RFC**：`待立项`（先以轻量架构/契约对齐起步；触及锁区或引入第三方依赖时仍须先经 RFC 与 Owner 拍板）
 - **Active Branch**：`main`
 
 ---
 
-## 2. Active Slices（当前切片队列）
+## 2. Active Slices（V3.0 切片队列）
 
 | Slice | 任务目标 | 状态 | 允许触碰范围 | 反偷懒红线 | 关联 Commit |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `2A-Pilot` | 三态生命周期实体模型 + `claim_rules` 独立扩展表与 PoT 评估器 + MCP 高信噪比投影 + 前端实体详情工作台 + Horizon 渐进染色对齐（样板 `GOOGL` / `Theme:Hyperscaler_AI_CapEx` 已落库验真） | `DONE` | `modules/logic_vcs/`, `modules/mcp_server/`, `modules/web_console/` | 零触碰锁区；严格 PoT `filing_date <= as_of` 且按 `period_end_date DESC` 排序；守住 ADR-030 双轨隔离与单文件 `<500L` | *(本轮提交)* |
-| `2C-Drift` | 上游变更漂移边廉价分诊与一键对齐闭环（`logic_distiller drift-check` / `drift-align`；全库 `drifted` 已由 `38` 清零至 `0`） | `DONE` | `modules/logic_distiller/` | 0 Token 过滤纯结构/时间戳/`confirm_review` 变更；仅实质变化边调 `triage`；绝不自动改 `IMPACTED` 正文 | `3f1fb41` |
-| `Macro-S1/S2` | 零月费可插拔 `modules/macro_ingestor/`（5 适配器 + 双时态库 `macro_series.sqlite` + `doctor`/`sync` CLI）与 `filing_fact.series_key` 接通（冷备 `.backups/20261223_165752/`） | `DONE` | `modules/macro_ingestor/`, `modules/logic_vcs/`, `scripts/gates/isolation.py`, `ARCHITECTURE.md` | 零锁区零依赖；严格 `vintage_date <= as_of` 与密钥脱敏；向后兼容 `_eval_filing_fact` | `844222b` |
+| `3.0-S1` | 搭建隔离的 `2017–2026 AI Cycle Lab` 实验目录与步进脚本，并用现有 L0 管线补拉 5 家对照标的（`NVDA / AMD / TSM / AVGO / INTC`）至 2015–2026 财报与行情底稿（复用已有 7 家：`GOOGL / MSFT / MU / ORCL / KLAC / ETN / FIX`） | `TODO` | 仅独立实验目录 + 运行现有 `sec_ingestor`/`market_ingestor`/`metrics_engine` | 严禁污染 `04_owner_notes/` 与 `logic_vcs.sqlite`；严禁修改 6 个 `locked` 模块 | — |
+| `3.0-S2` | 设计并落地独立非标情报底座（L1 客观情报对象注册表，覆盖 `OpenAI / Anthropic / SK Hynix` 及大宗/技术标准 + 一句话双时态原子事实库 + 产业链物理/供给瓶颈传导图），灌入 2017–2026 分季度里程碑事实包与**匿名脱敏对照集** | `TODO` | 新独立模块（待命名，如 `modules/intel_hub/`）+ 实验目录 | 事实与观点硬切分；严守双时态防未来函数；同源事件聚类去重 + 信源评级 | — |
+| `3.0-S3` | 设计并落地公司「逻辑业务版图」（`business_units` + 分时点演化 + 财报分部硬事实轨与原子事实软轨分离），在 8 个历史检查点（`2017-Q4`..`2025-Q1`）跑通**原名 + 实体/年份匿名脱敏双轨盲测**，验证 `2023-04/06` 推出 AI 硬件（算力 + 内存）且躲开 `2018/2022` 反例 | `TODO` | 新独立模块 + 独立实验沙箱 | 强制匿名脱敏盲测过关（杜绝 LLM 背书作弊）；每步推理强制绑定沙箱内 PoT 事实/指标 ID；逻辑业务单元与会计分部解耦映射 | — |
+| `3.0-S4` | 升级周期级可视化复盘舱（共享时间轴三舱联动：周/月线 K 线或估值曲线 + 主/次因子主导色带 + 升级版 Horizon 甘特图与生命周期），支持 10 年历史回放并无缝复用至 2026 实盘 | `TODO` | `modules/web_console/` + 共享投影底座 | 严禁把 K 线/甘特图/因子硬叠在一层画布导致视觉过载；主次因子必须记录 PoT（事后不改写历史）；引入离线开源图表库前须先获 Owner 批准 | — |
 
 > 状态枚举：`TODO` / `IN_PROGRESS` / `IN_REVIEW` / `DONE` / `BLOCKED`
 
@@ -27,39 +29,23 @@
 ## 3. Session Handoff Notes（新对话接力备忘）
 
 - **刚刚完成了什么**：
-  - 在 `ROADMAP.md` 远期愿景补录“情报分析‘上帝系统’预言机（AI 驱动的全自动化军用级情报分析系统）”；
-  - 生产库冷备并启用 `logic_claims`、`claim_event_impacts` 与独立扩展表 `claim_rules`；
-  - 落地三态生命周期（`standing` 演进 / `guardrail` 哨兵 / `forecast` 赌注）、确定性 PoT 三通道规则评估器（`metric_rule` / `filing_fact` / `event_watch`）、MCP 投影与 2 个新工具（总数 `26 → 28`）；
-  - 落地前端实体详情工作台（`#entity/<scope>/<target_id>`，支持人类点击保存直写 `logic_vcs`）并打通 Dashboard/Horizon 入口；
-  - 对齐 Horizon 时空图：接入 `rule_verdict` 三色灯、改为以 `NOW` 为界的两段式渐进染色（未来保持冷灰），并实现中英文精准像素测宽与宽条内置/短条外置防叠字；
-  - 跑通 `Theme:Hyperscaler_AI_CapEx`（5 claims / 4 rules）与 `GOOGL`（6 claims / 9 rules）双样板并重启 `harness-mcp` 验真（`scripts/verify.py` 13 suites / 208 tests PASS）。
-  - **评估器与投影修复（`6536205`）**：`metric_rule` 新增 `min_period_end_date` 过滤（未出报返回 `unverified`，防上季已知值误判下季预测红灯）；`event_watch` 零关联事件改为 `unverified`（杜绝静默变绿）；`render_entity_markdown` 去除双 `#` 标题与重复头部元数据（`13 suites, 209 tests PASS`，已重启 `harness-mcp`）；
-  - **全仓库模块级 Intent 收口（`c831a1f`、`bb94988`、`8e79b00`）**：按方案 A 在 6 个 `verified` 模块及 5 个 `locked` 模块（经轻量 `RFC-006` 授权并已完结重新锁定）`README.md` 顶部统一补齐「设计意图与反面测试（Intent）」，并同步 `logic_vcs`/`web_console`/`mcp_server` 运行态说明；
-  - **GOOGL 样板规则与审计基线收口（冷备 `.backups/20261223_134700/`）**：停用旧假红灯 `rul_160f165878854c` 并重建带 `min_period_end_date: "2026-12-31"` 的 `rul_058a3be3b3544d`（`rules_breached: 1 → 0`）；补建 Cloud（RPO 确收/YoY/OPM）、Search/Services 及表外重大采购承诺（`$924.4B`）共 6 条 `filing_fact` 规则，并在 `rul_dffa57e847564f` 补录完整股债融资与治理明细。
-  - **Batch 1–4 结构化迁入（23 份）**：完成 `macro:MARKET`、其余 8 个主题及 `MSFT/ORCL/KLAC/ANT/ETN/FIX/TPL/FNV/LIN/V/CME/MCO/COIN/GEN` 迁入三态生命周期与 `claim_rules`（冷备 `.backups/20261223_batch_migration/`）；
-  - **新增 `modules/logic_distiller/`（`a308ecd` + 本轮 `expected_verdict_now` 语义对账）**：独立 L2 低成本逻辑蒸馏器（`owner_note` 锁 `private` 禁免费层、`external_article` 走 `public` 免费链禁写 `04_owner_notes/`），含非 `NULL` 菜单注入、PoT 内存试算、`expected_verdict_now` 确定性对账防 `op` 写反及 1 次修复；
-  - **Batch 5 网安股蒸馏并落库（5 份，冷备 `.backups/20261223_cybersec_apply/`）**：`PANW / FTNT / CHKP / FFIV / RBRK` 经 `logic_distiller` 实测蒸馏（总花费 ~¥0.77，平均 ~¥0.10/篇）并通过零额外成本 `apply` 落库（补齐了 `FTNT` 被 40 字限制拦截的 DIO/FCF 利润率红线）；
-  - **`MU` 提案融并并完成 `31/31` 全量覆盖（冷备 `.backups/20261223_mu_final/`）**：先提交 `prop_MU_56a1e1d63d`（`c4e254c592`），再用升级 `expected_verdict_now` 门禁的 `logic_distiller` 一次直过蒸馏并落库（`2bf1c0407d`，`6 claims / 13 rules`，花费 `¥0.146`，0 遗漏数字）；
-  - **新增 `drift_review.py` 并全库漂移归零（冷备 `.backups/20261223_drift_align/`）**：0 Token 自动识别结构瘦身与 `confirm_review` 纯指针对齐，仅实质变化边调 `triage`（`private` 链）；实盘分批对齐 `Theme:Hyperscaler_AI_CapEx`、`GOOGL` 及级联 8 个下游标的，`aligned=71`、**`drifted=0`**、`pending=0`、`logic_vcs verify` 全绿。
-  - **新增可插拔零月费 `modules/macro_ingestor/` 并接通 `claim_rules`（`844222b` / `a2d6fe5`，冷备 `.backups/20261223_165752/`）**：三层解耦（规范 ID ↔ `catalog.json` 降级链 ↔ `SeriesAdapter` 协议），内置 `fred_api`（ALFRED 精确 `vintage_date`）/`fred_csv`/`eia_v2`/`treasury_fiscal`/`yahoo_v8` 及 `import` 子命令与 [win11_push_eia_spr.ps1](../deploy/win11_push_eia_spr.ps1)；Owner Win11 首次推送 `263.108 M bbl` 已入库，全库 **`16/16` 序列 `[OK]`**、7 条生产规则全走 `macro_series` 且 `stale=False`。
-  - **打通 `event_inbox.jsonl → claim_event_impacts` L2 闭环（`5ee36b0`/`a2e394f`，冷备 `.backups/20261223_200933/`）**：新增 `event_bridge.py`（零改 L1、`private`、`impact_on_thesis`+`expected_light` 对账、`yahoo_rss` 上限 `challenges`），花费 `¥0.164` 落库 **35 条**激活 **8 条 `event_watch` 规则**；已新建 [PROMPT_ENGINEERING.md](PROMPT_ENGINEERING.md)（`dd28473`）。
-  - **新增 `filing_extractor.py` 回填本地 SEC 财报附注（`8dbac2e`，冷备 `.backups/20261223_212242/`）**：遵守 [PROMPT_ENGINEERING.md](PROMPT_ENGINEERING.md)，0-Token 关键词切片（全局按 `filing_date DESC` 排）+ `private` 链抽取 + 磁盘逐字引文/`_value_supported_by_quote` 数值绑定/单位/`expected_light_now` 对账 + `apply-facts` 防未来与防倒灌；实盘花费 `¥0.035` 精确回填 `4/9` 条缺失 `filing_fact`（`CHKP`/`FFIV`/`FTNT`/`MU` 全 `safe` 且 `stale=False`），其余 5 条诚实报 `not_found_in_snippets`。
-  - **新增共享 L2 `modules/pipelines/`、挂接每日定时巡检与前端「管线中心」面板**：打包 6 条管线（`daily_patrol` / `macro_sync` / `tracking_cycle` / `event_bridge` / `filing_backfill` / `drift_review`）；`deploy/harness-tracker.service` 切换至 `python3 -m modules.pipelines run daily_patrol`（`06:30` CST，串联 `macro_sync` 跳过外部推送源 `eia_v2` → `tracking_cycle --with-sec` → `event_bridge auto_apply=True`，单步故障隔离且保留 SMTP 日报）；`modules/web_console/` 新增第 4 个标签页「管线中心」（`/api/ui/pipelines*`，单并发 `JobManager` 派单 + 报告预览弹窗 + 0-LLM 勾选应用，`filing_backfill` 保持按需手动）。
+  - 经 Owner 拍板正式为 **V2.0 结档（`v2.4.0`）**：归档全部 V2.0 后半段交付切片至 [BOARD_ARCHIVE.md](BOARD_ARCHIVE.md)，建档 [ADR-031](adr/ADR-031-v2-closeout-and-v3-cycle-lab.md)，并同步更新 [ROADMAP.md](../ROADMAP.md)、[DECISIONS.md](../DECISIONS.md)、[ARCHITECTURE.md](../ARCHITECTURE.md) 与 [SPEC.md](../SPEC.md)。
+  - 确立 **V3.0 核心目标与验收公理**：先攻周期级分析，以 **2017–2026 AI 超级周期历史试验场** 倒逼三大新设施（独立非标情报与一句话原子事实 + 产业链瓶颈传导 + 公司逻辑业务版图 + 周期级可视化），并将 **实体/年份匿名脱敏盲测** 定为硬验收标准。
 - **下一步入口**：
-  1. 可升级一手事件源（Federal Register / DOJ / 主题 Google News RSS）补齐无 Ticker 主题与宏观事件；
-  2. 在「管线中心」按需手动复核/运行 `filing_backfill`（补齐 `include_existing` 或新标的财报后）与 `drift_review`。
+  1. 启动 **`3.0-S1`**：在隔离实验环境补齐 `NVDA / AMD / TSM / AVGO / INTC` 历史底稿并验证 `virtual_clock` 在 `2017-Q4` ~ `2025-Q1` 8 个检查点的 PoT 财务/行情切片完整性；
+  2. 同步敲定 `3.0-S2` 与 `3.0-S3` 的最小数据契约（`intel_topics` / `intel_facts` / `bottleneck_graph` / `business_units`）。
 - **明确提醒**：
-  - `claim_rules` 当前作为 `modules/logic_vcs` 独立扩展表运行（未动锁区 `contracts/`）；待字段经实战稳定后再集中收口进 `contracts/`。
-  - 已完结的 `RFC-001`–`RFC-005` 详细状态与决策已统一收口至 [DECISIONS.md](../DECISIONS.md)（`ADR-025`–`ADR-030`）与 [BOARD_ARCHIVE.md](BOARD_ARCHIVE.md)。
+  - V2.0 生产实盘（`harness-mcp`、`daily_patrol` 定时巡检、`04_owner_notes/`、`logic_vcs.sqlite`）保持独立稳定运行；V3.0 历史试验场所有读写必须严格隔离。
+  - `claim_rules`、`macro_series.sqlite` 与 V3.0 新设施表结构待实战稳定后，再集中通过契约 RFC 收口至 `contracts/`。
 
 ---
 
-## 4. Open Tech Debt（未清技术债台账）
+## 4. Open Tech Debt（V2.0 结转未清技术债台账）
 
 | Debt ID | 模块 / 路径 | 问题描述 | 风险等级 | 计划清理时机 |
 | :--- | :--- | :--- | :--- | :--- |
-| `TD-002` | `modules/briefing_engine/briefing.py` (1734L) | 单文件过大，混合数据组装、Prompt 构建、Map-Reduce 与渲染 | Medium | 触及简报 2.0 改造前先拆层（Epic 2B） |
-| `TD-005` | `tracking_tier` / `risk_traits` 契约散落 | `ALLOWED_TRACKING_TIERS` 定义在 `delta_monitor/policy.py`，`RISK_TRAIT_GUIDANCE` 定义在 `qualitative_curator/locale.py`，尚未收口到 `contracts/` 单一事实源 | Medium | 2.0 契约升级 RFC 时统一收口到 `contracts/`（Epic 2B） |
+| `TD-002` | `modules/briefing_engine/briefing.py` (1734L) | 单文件过大，混合数据组装、Prompt 构建、Map-Reduce 与渲染 | Medium | 触及简报 3.0 改造前先拆层 |
+| `TD-005` | `tracking_tier` / `risk_traits` 契约散落 | `ALLOWED_TRACKING_TIERS` 定义在 `delta_monitor/policy.py`，`RISK_TRAIT_GUIDANCE` 定义在 `qualitative_curator/locale.py`，尚未收口到 `contracts/` 单一事实源 | Medium | 契约集中收口 RFC 时统一迁入 `contracts/` |
 
 ---
 

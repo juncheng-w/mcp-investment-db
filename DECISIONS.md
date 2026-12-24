@@ -16,7 +16,7 @@
    - `L2` 驾驶舱写入按操作主体分轨（`ADR-030`）：Owner 亲手在前端（`web_console`）点击保存视为隐式确认直写 `logic_vcs` 版本链（自动备份 `_history/` 可回滚）；外部 AI 经 MCP 代理修改强制走 `propose → Owner 确认 → commit` + `_history/` 快照回滚。
 3. **底层全量算账 + 上层分型路由（`ADR-005` / `ADR-020` / `ADR-021`）**：底层并行存全量硬指标，上层按 6 大主原型 + 确定性 `risk_traits` 路由分析与红队框架。
 4. **信源分级与 $O(N)$ Theme 中继双链（`ADR-009` / `ADR-010` / `ADR-016`）**：证据按 Grade A/B/C 分级，跨公司关联经 `Theme:<Slug>` 枢纽路由；驾驶舱按“全市场宏观 / 行业 Theme 中观 / 单标的微观”三层解耦并自动继承。
-5. **2.0–3.0 演进主线（`ADR-024` + 2026-12-21 路线调整）**：1.0 MVP 已完工归档，废除“极简零依赖”教条（依赖仍需 Owner 审批并锁版本，且尊重宿主机物理内存上限）；**2.0 主线聚焦“时间维度底座（已完成）+ 完善数据结构与前端交互”**，**“创投分析逻辑引进”推迟至 3.0 专项实现**（见 [ROADMAP.md](ROADMAP.md)）。
+5. **2.0 结档与 3.0 演进主线（`ADR-024` / `ADR-031`）**：V1.0 MVP（`v1.0.2`）与 V2.0（`v2.4.0`，时间维度底座 + 结构化三态规则引擎 + 宏观/蒸馏/管线闭环 + 双轨前端）均已完工结档；**V3.0 正式转向“周期级非标情报 + 公司逻辑业务版图 + 产业链瓶颈推演 + 周期级可视化”**，以 **2017–2026 AI 周期历史试验场 + 匿名脱敏盲测** 驱动架构验证（见 [ROADMAP.md](ROADMAP.md) 与 [ADR-031](docs/adr/ADR-031-v2-closeout-and-v3-cycle-lab.md)）。
 6. **L2 共享底座 + 前端/MCP 双轨分治（`ADR-030`）**：外部 L3 AI 定位为可替人类完成前端同类读取与操作的助手；`web_console`（人类可视化与点击保存隐式确认）与 `mcp_server`（LLM 紧凑协议与两段式确认）共享同一套数据库与领域服务底座，交互逻辑严格分轨、禁止反向耦合。
 
 ---
@@ -31,6 +31,7 @@
 | `ADR-028` | 2026-12-21 | Accepted | 新增 L0 `modules/virtual_clock/` 仿真底座与 L2 `logic_claims`/`claim_event_impacts` 不确定性生命周期、3 个 MCP `clock_tools` 与 `build_bitemporal_horizon_view`（`contracts/` 已重锁） | [ADR-028](docs/adr/ADR-028-virtual-clock-and-uncertainty.md) |
 | `ADR-029` | 2026-12-21 | Accepted | 拆包 `web_ui.py` 为独立 L2 `modules/web_console/`（消债 `TD-004`，`>800L` 基线 `7→6`），落地零依赖原生 SVG「双态时空逻辑图」MVP 与只读 Horizon API（零锁区零依赖） | [ADR-029](docs/adr/ADR-029-modular-web-console-and-horizon-viz.md) |
 | `ADR-030` | 2026-12-21 | Accepted | 确立 2.0「L2 共享领域底座 + 人类前端（`web_console`）/ 外部 AI（`mcp_server`）双轨分治」架构与能力对等纪律，并新增 AST 双轨隔离门禁 | [ADR-030](docs/adr/ADR-030-dual-track-l2-surfaces.md) |
+| `ADR-031` | 2026-12-24 | Accepted | V2.0 正式结档（`v2.4.0`），启动 V3.0「2017–2026 AI 周期历史试验场」与 12+3 对照池、匿名脱敏盲测硬验收标准 | [ADR-031](docs/adr/ADR-031-v2-closeout-and-v3-cycle-lab.md) |
 
 ---
 

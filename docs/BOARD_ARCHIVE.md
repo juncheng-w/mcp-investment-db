@@ -1,10 +1,10 @@
 # 2.0 看板历史归档（BOARD_ARCHIVE.md）
 
-> 本文件保存已完结里程碑的历史切片记录、已清理技术债与已确认的施工中黄灯决策，供审计与回溯使用；日常接手只需阅读极薄活看板 [BOARD.md](BOARD.md)。
+> 本文件保存已完结里程碑（V2.0 全周期 `v2.0.x` – `v2.4.0`）的历史切片记录、已清理技术债与已确认的施工中黄灯决策，供审计与回溯使用；日常接手只需阅读极薄活看板 [BOARD.md](BOARD.md)。
 
 ---
 
-## 1. 已完结切片历史（`v2.0.x` – `v2.3.0`）
+## 1. 已完结切片历史（V2.0 全周期：`v2.0.x` – `v2.4.0` 正式结档）
 
 | Slice | 任务目标 | 状态 | 关联 Commit |
 | :--- | :--- | :--- | :--- |
@@ -20,7 +20,15 @@
 | `RFC-005-S1..S3` | 拆包 `owner_notes/`（6 文件）与 `tools/`（9 文件 + `ToolGroup` 注册表），加固 L1 相对导入门禁，清债 `TD-001`/`TD-003`（`v2.1.1` / `ADR-027`） | `DONE` | `328e92d`..`72ec2c9` |
 | `RFC-002-S1..S5` | 落地 `modules/virtual_clock/`、`logic_claims`/`claim_event_impacts`、`tick.py`、3 个 `clock_tools`、红队加固与门禁升级（`v2.2.0` / `ADR-028`） | `DONE` | `bb2ec04`..`253dcb8` |
 | `RFC-003-S1..S4` | 落地 `modules/web_console/`、只读 Horizon API、原生 SVG 时空逻辑图 MVP、红队加固与门禁升级，清债 `TD-004`（`v2.3.0` / `ADR-029`） | `DONE` | `0bc43dc`..`2310af1` |
-| `GOV-ADR-030` | 确立 L2 共享底座 + 双轨分治架构（`ADR-030`）、精简 `INTENT.md` 六大原则、新增 `dev_inspect.py` 与 L2 AST 门禁 | `DONE` | `7fa161d`..`a6016d9` |
+| `GOV-ADR-030` | 确立 L2 共享底座 + 双轨分治架构（`ADR-030`）、`INTENT.md` 7 原则、新增 `dev_inspect.py` 与 L2 AST 门禁 | `DONE` | `7fa161d`..`1eca188` |
+| `2A-Pilot & Rules` | 三态生命周期（`standing`/`guardrail`/`forecast`）、`claim_rules` PoT 评估器、实体详情工作台、Horizon 渐进染色与防叠字、规则评估修复（`GOOGL`/`Theme` 双样板） | `DONE` | `4a925e5`..`6536205` |
+| `RFC-006` | 全仓库 `verified` 与 `locked` 模块 `README.md` 统一补齐设计意图与反面测试（已完结并恢复锁区） | `DONE` | `c831a1f`..`8e79b00` |
+| `2A-Migration & Distiller` | 新增 `modules/logic_distiller/`（PoT 试算 + `expected_verdict_now` 对账 + 0 成本 `apply`），完成全库 `31/31` 实体（133 活跃预期）迁入三态生命周期 | `DONE` | `a308ecd`..`b8fa09f` |
+| `2C-Drift` | 新增 `drift_review.py` 漂移廉价分诊与一键对齐闭环，全库 `71` 条上游边 `drifted` 由 `38` 清零至 `0` | `DONE` | `3f1fb41` |
+| `Macro-S1/S2` | 新增零月费可插拔 L0 `modules/macro_ingestor/`（5 适配器 + 双时态 `macro_series.sqlite` + Win11 `eia_v2` 推送脚本），全库 `16/16` `[OK]` 并接通 7 条生产规则 | `DONE` | `844222b`..`a2d6fe5` |
+| `Event-Bridge & Prompt` | 新增 `event_bridge.py` 闭环落库 35 条真实 `claim_event_impacts` 激活 8 条规则，并沉淀 [PROMPT_ENGINEERING.md](PROMPT_ENGINEERING.md) 规范 | `DONE` | `5ee36b0`..`dd28473` |
+| `Filing-Backfill` | 新增 `filing_extractor.py` 对本地 SEC 原文做 0-Token 切片 + 逐字引文/数值绑定/防倒灌回填 | `DONE` | `8dbac2e` |
+| `Pipelines-Center` | 新增共享 L2 `modules/pipelines/`（6 条标准管线）、切换 `06:30` 每日定时巡检至 `daily_patrol` 并落地前端「管线中心」标签页（V2.0 收官基线 `v2.4.0` / `ADR-031`） | `DONE` | `d0ac95b` |
 
 ---
 

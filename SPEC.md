@@ -1,7 +1,7 @@
 # 项目需求说明书（SPEC.md）
 
 > **项目名称**：US Value & Cycle Research DB Harness（美股价值投资与周期研究数据库系统）  
-> **文档状态**：V1.0 最简 MVP 已完工（Baseline Confirmed by Owner；2.0 阶段演进基准见 [DECISIONS.md](DECISIONS.md) `ADR-024`）  
+> **文档状态**：V1.0（`v1.0.2`）与 V2.0（`v2.4.0`，见 `ADR-031`）均已完工结档；现转入 **V3.0 周期级非标情报、逻辑业务版图与 2017–2026 AI 历史试验场阶段**（详见 [ROADMAP.md](ROADMAP.md)）  
 > **遵守宪法**：本系统所有设计与开发严格遵守 [STANDARDS.md](STANDARDS.md)。
 
 ---
