@@ -449,6 +449,12 @@ def dispatch_ui_get_api(
         from .horizon_api import handle_get_logic_claim
 
         return handle_get_logic_claim(config, suffix, qs)
+    if path.startswith("/api/ui/pipelines"):
+        from .pipelines_api import dispatch_pipelines_get
+
+        pipe_res = dispatch_pipelines_get(path, qs, config, jobs)
+        if pipe_res is not None:
+            return pipe_res
     from .entity_api import dispatch_entity_get
 
     ent_res = dispatch_entity_get(path, qs, config)
@@ -473,6 +479,12 @@ def dispatch_ui_post_api(
         return handle_policy_sync(config)
     if path == "/api/ui/tracking/run":
         return handle_dispatch_tracking(config, jobs, body)
+    if path.startswith("/api/ui/pipelines"):
+        from .pipelines_api import dispatch_pipelines_post
+
+        pipe_res = dispatch_pipelines_post(path, body, config, jobs)
+        if pipe_res is not None:
+            return pipe_res
     from .entity_api import dispatch_entity_post
 
     ent_res = dispatch_entity_post(path, body, config)

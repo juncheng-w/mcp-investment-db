@@ -3,6 +3,7 @@ import { getBootConfig } from './api_client.js';
 import { dashboardView } from './views/dashboard_view.js';
 import { entityView } from './views/entity_view.js';
 import { horizonView } from './views/horizon_view.js';
+import { pipelinesView } from './views/pipelines_view.js';
 
 const viewRegistry = new Map();
 let activeViewId = null;
@@ -85,6 +86,7 @@ function initApp() {
   registerView(dashboardView);
   registerView(entityView);
   registerView(horizonView);
+  registerView(pipelinesView);
   const route = parseHashRoute();
   switchView(route.viewId, { updateHash: false, params: route.params, force: true });
 }

@@ -1,5 +1,5 @@
 [Unit]
-Description=US Equity Research Harness Daily Dynamic Tracker (Serial, Low-Memory)
+Description=Harness Daily Patrol (Macro Sync + SEC/Market/RSS Tracking + Event Bridge)
 After=network-online.target
 Wants=network-online.target
 
@@ -9,9 +9,11 @@ User=root
 WorkingDirectory=/opt/harness
 EnvironmentFile=/opt/harness/.env
 
-# 每日盘后串行巡检全部已建档标的：
-# 增量刷新 SEC 公告/Form 4 + 行情 + Yahoo 个股 RSS -> 0 Token 滤噪与 Diff -> flash-lite 批量撞针 -> 仅 core/击球区受挑战标的升级高阶复核
-ExecStart=/usr/bin/python3 -m modules.delta_monitor track --with-sec
+# 每日盘后串行总巡检：
+# 1) macro_sync（跳过需外部推送的 EIA SPR，同步免月费宏观/信用/指数）
+# 2) tracking_cycle（增量刷新 SEC 公告/Form 4 + 行情 + Yahoo 个股 RSS + 撞针复核）
+# 3) event_bridge（auto_apply=True，私有分诊并将匹配结果自动写入 claim_event_impacts）
+ExecStart=/usr/bin/python3 -m modules.pipelines run daily_patrol
 
 # === 低内存共享主机内存与调度护栏（比 MCP 更保守，严防干扰同机其他服务） ===
 MemoryLow=32M

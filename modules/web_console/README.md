@@ -15,12 +15,13 @@
 - `api.py`：控制台 REST API（Dashboard / Tracking Policy / Briefing / Jobs）及统一 GET/POST 分发器。
 - `horizon_api.py`：只读 Horizon API（**零直连 SQL、零读 `04_owner_notes/`**），全部委派 `modules.logic_vcs` 并严格支持 `as_of` Point-in-Time 过滤。
 - `entity_api.py`：实体详情工作台 API（列表/单实体视图读取，以及人类点击保存直写笔记/预期/规则/冲击）。
+- `pipelines_api.py`：管线中心 API（全量委派 `modules.pipelines` 与单并发 `JobManager`，零 shell-out、零直连 SQL）。
 - `static_server.py`：安全静态资源分发（严格防 `..` / 编码穿越 / 软链逃逸 / 非白名单后缀，附 `nosniff` 与 SVG CSP）。
 - `static/`：
-  - `login.html` / `index.html`：应用壳（顶部切换 `Dashboard` | `Entity` | `Horizon`，路由支持 `#entity/<scope>/<target_id>`）。
-  - `styles/{tokens,layout,horizon_chart,entity_view}.css`：语义色板与组件样式单一事实源。
+  - `login.html` / `index.html`：应用壳（顶部切换 `Dashboard` | `Entity` | `Horizon` | `管线中心`，路由支持 `#entity/<scope>/<target_id>` 与 `#pipelines`）。
+  - `styles/{tokens,layout,horizon_chart,entity_view,pipelines_view}.css`：语义色板与组件样式单一事实源。
   - `js/{api_client,app}.js`：鉴权 fetch 封装与视图注册表。
-  - `js/views/{dashboard_view,horizon_view,entity_view,entity_modals}.js`：控制台、时空图与实体详情工作台视图及弹窗。
+  - `js/views/{dashboard_view,horizon_view,entity_view,entity_modals,pipelines_view,pipelines_modal}.js`：控制台、时空图、实体工作台与管线中心视图及弹窗。
   - `js/charts/{horizon_chart,horizon_geometry}.js`：纯数据驱动原生 SVG 图表与几何防叠字布局。
 
 ## 路由表（复用 `mcp_server/oauth.py` 鉴权与 CSRF）
@@ -35,6 +36,8 @@
 | `/api/ui/logic-claim/<claim_id>?as_of=` | `GET` | 按需懒加载完整未来预期陈述、证伪条件、规则评估与冲击记录 |
 | `/api/ui/entities`、`/api/ui/entity/<scope>/<target_id>` | `GET` | 实体索引与三态生命周期实体工作台视图 |
 | `/api/ui/entity/{note,claim,rule,impact}` | `POST` | 人类直写笔记、预期、规则与事件冲击（需登录 + CSRF，全量落 `logic_vcs`） |
+| `/api/ui/pipelines`、`/api/ui/pipelines/report?id=` | `GET` | 管线中心状态总览与安全报告预览投影（需登录，`401` 拦截） |
+| `/api/ui/pipelines/{run,apply}` | `POST` | 提交管线单并发任务或 0-LLM 应用待审报告（需登录 + CSRF） |
 
 ## 隔离红线
 `modules/web_console/` 归属 `L2`，`scripts/verify.py` 强制禁止 L0 / L1 模块导入 `web_console`。
