@@ -1,4 +1,4 @@
-"""SQLite storage layer for modules/intel_hub (V3.1.2 WAL schema & PoT reads)."""
+"""SQLite storage layer for modules/intel_hub (V3.1.3 WAL schema & PoT reads)."""
 
 from __future__ import annotations
 
@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS atomic_facts (
     cluster_key TEXT NOT NULL,
     impact_scope TEXT NOT NULL DEFAULT 'ecosystem_wide' CHECK (impact_scope IN ({_sql_in(IMPACT_SCOPES)})),
     event_key TEXT NOT NULL DEFAULT '',
+    emerging_theme_tag TEXT NOT NULL DEFAULT '',
     url TEXT NOT NULL DEFAULT '',
     model_tag TEXT NOT NULL DEFAULT ''
 );
@@ -170,7 +171,7 @@ def _connect(db_path: Path) -> sqlite3.Connection:
 
 
 def init_intel_db(db_path: Path) -> Path:
-    """Create V3.1.2 intel_hub tables idempotently and guard against stale schemas."""
+    """Create V3.1.3 intel_hub tables idempotently and guard against stale schemas."""
     resolved = db_path.resolve()
     conn = _connect(resolved)
     try:
@@ -182,10 +183,11 @@ def init_intel_db(db_path: Path) -> Path:
             or "materiality_tier" not in cols
             or "impact_scope" not in cols
             or "event_key" not in cols
+            or "emerging_theme_tag" not in cols
             or "flags_json" not in snap_cols
         ):
             raise RuntimeError(
-                f"Stale intel_hub schema at {resolved}; pass --reset-lab-extractions (preserves raw items) or --reset-lab-db in lab mode."
+                f"Stale intel_hub schema at {resolved}; use a fresh --db-path or pass --reset-lab-extractions (lab mode)."
             )
         conn.commit()
     finally:
@@ -293,8 +295,9 @@ def apply_extraction_results(
                     one_line_fact, entity_layer, signal_dimension, direction_for_wind,
                     materiality_tier, event_outcome, wind_slug, wind_label,
                     affected_tracks_json, entities_json, novelty_tier,
-                    engagement_score, cluster_key, impact_scope, event_key, url, model_tag
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    engagement_score, cluster_key, impact_scope, event_key, emerging_theme_tag,
+                    url, model_tag
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     f.fact_id,
@@ -318,6 +321,7 @@ def apply_extraction_results(
                     f.cluster_key,
                     f.impact_scope,
                     f.event_key,
+                    f.emerging_theme_tag,
                     f.url,
                     f.model_tag,
                 ),

@@ -128,7 +128,7 @@ def _build_rates_signal(
             materiality_tier="industry_moving",
             event_outcome="negative_setback",
             novelty_tier="breakthrough",
-            affected_tracks=["cloud_enterprise_it", "fintech_payments", "crypto_blockchain"],
+            affected_tracks=["cloud_network_infra", "fintech_financial_infra", "digital_assets_ledgers"],
             event_key=f"{ym}_l0_real_rate_tightening",
             entities=["US Treasury", "Real Yields"],
         )
@@ -143,7 +143,7 @@ def _build_rates_signal(
             materiality_tier="company_material",
             event_outcome="positive_expansion",
             novelty_tier="material_update",
-            affected_tracks=["cloud_enterprise_it", "fintech_payments"],
+            affected_tracks=["cloud_network_infra", "fintech_financial_infra"],
             event_key=f"{ym}_l0_rate_easing",
             entities=["US Treasury", "Real Yields"],
         )
@@ -206,7 +206,7 @@ def _build_vol_signal(
             materiality_tier="industry_moving",
             event_outcome="negative_setback",
             novelty_tier="material_update",
-            affected_tracks=["cloud_enterprise_it", "fintech_payments", "consumer_internet"],
+            affected_tracks=["cloud_network_infra", "fintech_financial_infra", "consumer_internet_media"],
             event_key=f"{ym}_l0_inflation_vol_stress",
             entities=["Core PCE", "VIX", "NDX"],
         )
@@ -221,7 +221,7 @@ def _build_vol_signal(
             materiality_tier="company_material",
             event_outcome="positive_expansion",
             novelty_tier="material_update",
-            affected_tracks=["cloud_enterprise_it", "consumer_internet"],
+            affected_tracks=["cloud_network_infra", "consumer_internet_media"],
             event_key=f"{ym}_l0_goldilocks_liquidity",
             entities=["Core PCE", "VIX", "NDX"],
         )

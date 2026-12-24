@@ -1,4 +1,8 @@
-"""Controlled vocabularies and immutable dataclasses for modules/intel_hub (V3.1.2)."""
+"""Controlled vocabularies and immutable dataclasses for modules/intel_hub (V3.1.3).
+
+Era-neutral technology/industry primitives + open-ended `emerging_unclassified` escape hatch
+so historical backtests avoid hindsight taxonomy bias and future paradigms are never dropped.
+"""
 
 from __future__ import annotations
 
@@ -7,7 +11,9 @@ from typing import Any
 
 SOURCE_GRADES: tuple[str, ...] = ("A", "B", "C")
 
-ENTITY_LAYERS: tuple[str, ...] = ("track", "exogenous")
+ENTITY_LAYERS: tuple[str, ...] = ("track", "exogenous", "emerging")
+
+EMERGING_TRACK_SLUG = "emerging_unclassified"
 
 SIGNAL_DIMENSIONS: tuple[str, ...] = (
     "tech_spark",
@@ -40,22 +46,21 @@ RATING_TIERS: tuple[str, ...] = ("S", "A", "B", "C", "Risk-Alert", "Watch", "Unr
 
 TRIAGE_STATUSES: tuple[str, ...] = ("pending", "extracted", "discarded", "rejected")
 
-# Layer A: Investable industry tracks (ranked in Table 1)
+# Layer A: Era-neutral industry & technology primitives (ranked in Table 1; no hindsight sub-splits)
 INVESTABLE_TRACKS: dict[str, str] = {
-    "generative_ai_models": "Generative AI, LLMs & Foundation Models",
-    "ai_silicon_hardware": "AI Accelerators, GPUs & ML Compute Silicon",
-    "memory_semiconductors": "Memory, HBM, DRAM, NAND & Leading-Edge Foundry/Packaging",
-    "cloud_enterprise_it": "Cloud Hyperscalers, Data-Center Infra & Enterprise SaaS",
-    "data_center_power": "Data Center Power, Grid & Thermal Cooling",
-    "crypto_blockchain": "Crypto, Digital Assets & Blockchain",
-    "metaverse_vr": "Metaverse, AR & VR",
-    "autonomous_ev": "Autonomous Driving, Robotics & EVs",
-    "cybersecurity": "Cybersecurity & Enterprise Security",
-    "biotech_health": "Biotech, Pharma & Digital Health",
-    "fintech_payments": "Fintech, Digital Banking & Payments",
-    "consumer_internet": "Consumer Internet, Digital Ads & Social Platforms",
-    "defense_aerospace": "Defense, Space & Dual-Use Tech",
-    "climate_energy": "Clean Energy, Grid Transition & Industrial Decarbonization",
+    "software_ai_analytics": "Software, Machine Learning & Data Analytics Platforms",
+    "compute_logic_silicon": "Compute, Processors & Logic Semiconductors",
+    "memory_storage_foundry": "Memory, Storage, Semiconductor Equipment & Foundry",
+    "cloud_network_infra": "Cloud Infrastructure, Servers & Networking Equipment",
+    "energy_power_utilities": "Energy, Power Generation, Grid & Thermal Infrastructure",
+    "digital_assets_ledgers": "Digital Assets, Cryptography & Distributed Ledgers",
+    "consumer_hardware_spatial": "Consumer Devices, Wearables & Spatial Computing",
+    "robotics_mobility_auto": "Automotive, Mobility, Drones & Industrial Robotics",
+    "enterprise_cybersecurity": "Cybersecurity, Identity & Network Defense",
+    "biotech_life_sciences": "Biotech, Pharma, Diagnostics & Healthcare IT",
+    "fintech_financial_infra": "Fintech, Payments, Banking & Capital Markets Infra",
+    "consumer_internet_media": "Consumer Internet, Digital Advertising, Commerce & Media",
+    "aerospace_defense_industrial": "Aerospace, Defense, Space & Heavy Industrials",
 }
 
 # Layer B: Exogenous macro / policy / capital radars (ranked in Table 2 & propagated via whitelist)
@@ -63,7 +68,7 @@ EXOGENOUS_RADARS: dict[str, str] = {
     "export_controls_geopolitics": "Export Controls, Trade Sanctions & Tech Geopolitics",
     "monetary_banking_macro": "Monetary Policy, Banking Stress & Macro Liquidity",
     "antitrust_platform_regulation": "Big-Tech Antitrust, Ad-Tech & Platform Privacy Regulation",
-    "financial_crypto_enforcement": "Financial, Securities, Fintech & Crypto Enforcement",
+    "financial_markets_regulation": "Financial, Securities, Payments & Digital-Asset Regulation",
     "industrial_env_policy": "Industrial, Energy, Environmental & Safety Compliance",
     "venture_capital_cycle": "Venture Capital & Private-Market Funding Cycle",
 }
@@ -71,48 +76,48 @@ EXOGENOUS_RADARS: dict[str, str] = {
 # SSOT hard allowlist & spillover weights (direct=0.65, indirect=0.30, unlisted=blocked)
 EXOGENOUS_SPILLOVER_RULES: dict[str, dict[str, float]] = {
     "export_controls_geopolitics": {
-        "ai_silicon_hardware": 0.65,
-        "memory_semiconductors": 0.65,
-        "defense_aerospace": 0.65,
-        "cloud_enterprise_it": 0.30,
-        "autonomous_ev": 0.30,
-        "climate_energy": 0.30,
+        "compute_logic_silicon": 0.65,
+        "memory_storage_foundry": 0.65,
+        "aerospace_defense_industrial": 0.65,
+        "cloud_network_infra": 0.30,
+        "robotics_mobility_auto": 0.30,
+        "energy_power_utilities": 0.30,
     },
     "monetary_banking_macro": {
-        "fintech_payments": 0.65,
-        "cloud_enterprise_it": 0.65,
-        "crypto_blockchain": 0.65,
-        "biotech_health": 0.30,
-        "consumer_internet": 0.30,
-        "autonomous_ev": 0.30,
+        "fintech_financial_infra": 0.65,
+        "cloud_network_infra": 0.65,
+        "digital_assets_ledgers": 0.65,
+        "biotech_life_sciences": 0.30,
+        "consumer_internet_media": 0.30,
+        "robotics_mobility_auto": 0.30,
+        "software_ai_analytics": 0.30,
     },
     "antitrust_platform_regulation": {
-        "consumer_internet": 0.65,
-        "generative_ai_models": 0.65,
-        "cloud_enterprise_it": 0.30,
-        "fintech_payments": 0.30,
+        "consumer_internet_media": 0.65,
+        "software_ai_analytics": 0.65,
+        "cloud_network_infra": 0.30,
+        "fintech_financial_infra": 0.30,
     },
-    "financial_crypto_enforcement": {
-        "crypto_blockchain": 0.65,
-        "fintech_payments": 0.65,
+    "financial_markets_regulation": {
+        "digital_assets_ledgers": 0.65,
+        "fintech_financial_infra": 0.65,
     },
     "industrial_env_policy": {
-        "climate_energy": 0.65,
-        "data_center_power": 0.65,
-        "autonomous_ev": 0.65,
-        "biotech_health": 0.30,
-        "defense_aerospace": 0.30,
-        "memory_semiconductors": 0.30,
+        "energy_power_utilities": 0.65,
+        "robotics_mobility_auto": 0.65,
+        "aerospace_defense_industrial": 0.30,
+        "biotech_life_sciences": 0.30,
+        "memory_storage_foundry": 0.30,
     },
     "venture_capital_cycle": {
-        "generative_ai_models": 0.30,
-        "cloud_enterprise_it": 0.30,
-        "fintech_payments": 0.30,
-        "biotech_health": 0.30,
-        "autonomous_ev": 0.30,
-        "cybersecurity": 0.30,
-        "ai_silicon_hardware": 0.30,
-        "crypto_blockchain": 0.30,
+        "software_ai_analytics": 0.30,
+        "cloud_network_infra": 0.30,
+        "fintech_financial_infra": 0.30,
+        "biotech_life_sciences": 0.30,
+        "robotics_mobility_auto": 0.30,
+        "enterprise_cybersecurity": 0.30,
+        "compute_logic_silicon": 0.30,
+        "digital_assets_ledgers": 0.30,
     },
 }
 
@@ -163,6 +168,7 @@ class AtomicFact:
     model_tag: str
     impact_scope: str = "ecosystem_wide"
     event_key: str = ""
+    emerging_theme_tag: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

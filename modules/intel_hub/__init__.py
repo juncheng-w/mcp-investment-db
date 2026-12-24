@@ -3,6 +3,7 @@
 from .extractor import apply_extraction_report, extract_window, prefilter_raw_item
 from .macro_bridge import load_macro_regime_facts
 from .models import (
+    EMERGING_TRACK_SLUG,
     ENTITY_LAYERS,
     EVENT_OUTCOMES,
     EXOGENOUS_RADARS,
@@ -30,6 +31,7 @@ from .schema import (
 )
 
 __all__ = [
+    "EMERGING_TRACK_SLUG",
     "ENTITY_LAYERS",
     "EVENT_OUTCOMES",
     "EXOGENOUS_RADARS",

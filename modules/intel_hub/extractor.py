@@ -1,16 +1,8 @@
-"""Two-phase atomic-fact extractor strictly following docs/PROMPT_ENGINEERING.md (V3.1.2).
+"""Two-phase atomic-fact extractor strictly following docs/PROMPT_ENGINEERING.md (V3.1.3).
 
-- Phase 0: 0-Token deterministic pre-filter (drops promo/podcast/homelab/consumer fluff).
-- Phase 1: Batch LLM extraction over L1 public sources (`privacy_scope="public"`) with 1x repair retry.
-- Phase 2: Deterministic validation gate:
-    * `item_id` whitelist (rejects hallucinations)
-    * strict two-layer taxonomy whitelist (`INVESTABLE_TRACKS` vs 6 `EXOGENOUS_RADARS`)
-    * hard `EXOGENOUS_SPILLOVER_RULES` allowlist on `affected_tracks` (max 2)
-    * hard drop of `materiality_tier == "micro_noise"` (`gate_micro_noise`)
-    * `impact_scope` & canonical `event_key` validation/normalization
-    * buy-side fundamental polarity & outcome triple-field cross-check
-    * system-sourced `published_at` / `url` / `source_grade` / `engagement_score`
-- Two-stage decoupling: default `dry_run=True` writes report.json + summary.md; `apply` commits with 0 LLM.
+Zero test-set leakage: prompt and prefilter regex contain ONLY abstract buy-side principles,
+generic financial/regulatory keywords, and synthetic placeholders (no real test-window entities).
+Supports 3 layers: era-neutral `INVESTABLE_TRACKS`, `EXOGENOUS_RADARS`, and open-ended `emerging`.
 """
 
 from __future__ import annotations
@@ -28,6 +20,7 @@ from modules.core_store.manifest import atomic_write_text
 from modules.qualitative_curator.llm_client import LlmClient, summarize_llm_responses
 
 from .models import (
+    EMERGING_TRACK_SLUG,
     ENTITY_LAYERS,
     EVENT_OUTCOMES,
     EXOGENOUS_RADARS,
@@ -59,13 +52,13 @@ _PROMO_OR_GEEK_FLUFF: tuple[str, ...] = (
     "mini pc",
     "desktop nas",
     "all-flash desktop",
-    "freenas",
-    "synology",
+    "nas review",
+    "home server review",
     "earbuds",
     "laptop review",
     "motherboard",
     "game review",
-    "nintendo switch",
+    "console review",
     "in memoriam",
     "has died",
     "obituary",
@@ -74,7 +67,12 @@ _PROMO_OR_GEEK_FLUFF: tuple[str, ...] = (
 )
 _ROUNDUP_PREFIX_RE = re.compile(r"^\s*daily crunch:\s*", re.IGNORECASE)
 _HIGH_SIGNAL_KEEP_RE = re.compile(
-    r"\b(gpt|openai|anthropic|llm|chatgpt|nvidia|micron|hbm|tsmc|chip|semiconductor|export|ban|sec|ftc|doj|svb|bank|collapse|layoff|raises|funding|bitcoin|crypto|futures|\$\d+[mb])\b",
+    r"\b(raises|raised|funding|series [a-f]|ipo|acquir\w*|merger|buyout|earnings|revenue|guidance|"
+    r"ban|banned|sanction\w*|export|tariff\w*|antitrust|lawsuit|regulation|regulatory|probe|"
+    r"investigation|enforcement|sec|ftc|doj|fed|central bank|interest rate|bank|collapse|"
+    r"insolvenc\w*|default|bailout|rescue|layoff\w*|restructur\w*|launch\w*|release\w*|"
+    r"chip\w*|semiconductor\w*|cloud|software|hardware|device\w*|network|energy|grid|battery|"
+    r"biotech|clinical|approval|fda|\$\d+(?:\.\d+)?[mbk])\b",
     re.IGNORECASE,
 )
 
@@ -92,39 +90,40 @@ def _build_system_prompt() -> str:
     scopes_str = "|".join(IMPACT_SCOPES)
     outs_str = "|".join(EVENT_OUTCOMES)
     novs_str = "|".join(NOVELTY_TIERS)
-    return f"""You are a neutral buy-side investment-intelligence analyst extracting atomic factual signals from public tech, enterprise, venture, hardware, and regulatory sources.
+    return f"""You are a neutral buy-side investment-intelligence analyst extracting atomic factual signals from public technology, enterprise, venture, hardware, and regulatory sources.
 
 Rules:
 1. Extract ONLY concrete, verifiable facts (who + what concrete action, release, funding, policy, supply shift, or adoption metric). No hindsight bias, no buy/sell advice.
 2. Separate signal materiality strictly:
-   - `industry_moving`: >=$50M funding/M&A/fund, hyperscaler strategic or CapEx pivot, paradigm model/chip/standard launch (e.g. GPT-4, ChatGPT API, NVIDIA data-center GPU/Cloud), major regulatory rule/ban/export control, systemic banking failure (e.g. SVB), or broad market-defining shift.
-   - `company_material`: meaningful single-company product, enterprise deployment, $20M-$49M funding, or supply-chain shift affecting public competitors.
-   - `micro_noise`: <$20M seed rounds, hobby libraries (e.g. boardgame.io), minor OS utilities (e.g. OpenSSH in Windows), desktop NAS/mini-PC/consumer gadgets, PR flaps, obituaries, conference dates, routine meeting/correction notices, geek/community outrage with negligible enterprise revenue impact (e.g. Docker free-tier sunset, Internet Archive copyright ruling), regional protest internet blackouts (e.g. Iran blocking WhatsApp), or minor foreign SME tax tweaks (e.g. UK SME R&D credit) -> set is_hard_signal=false (or materiality_tier="micro_noise").
-3. Separate TWO classification layers strictly:
-   - `entity_layer="track"`: directly about an INVESTABLE_TRACKS industry slug. Leave `affected_tracks=[]`.
+   - `industry_moving`: >=$50M funding/M&A/fund, major incumbent strategic or CapEx pivot, flagship platform/hardware/standard launch, major national or multinational regulatory rule/ban/export control, systemic financial failure, or broad market-defining shift.
+   - `company_material`: meaningful single-company product, enterprise adoption, $20M-$49M funding, or supply-chain shift affecting peers.
+   - `micro_noise`: <$20M seed rounds, hobby libraries, minor OS utility tweaks, consumer gadget/desktop-hardware reviews, PR flaps, obituaries, conference dates, routine administrative notices, community backlash with negligible enterprise revenue impact, localized protest censorship outages, or minor foreign small-business tax tweaks -> set is_hard_signal=false (or materiality_tier="micro_noise").
+3. Separate THREE classification layers strictly:
+   - `entity_layer="track"`: directly about one of the era-neutral INVESTABLE_TRACKS slugs. Leave `affected_tracks=[]` and `emerging_theme_tag=""`.
    - `entity_layer="exogenous"`: macro/policy/capital radar using one of the 6 EXOGENOUS_RADARS slugs:
-     * `export_controls_geopolitics`: US BIS/trade sanctions/chip export controls/tariffs.
-     * `monetary_banking_macro`: Fed/central-bank rates, liquidity, bank runs/failures/rescues.
-     * `antitrust_platform_regulation`: big-tech antitrust, digital ads, privacy & minors social-media laws ONLY.
-     * `financial_crypto_enforcement`: SEC/CFTC/CFPB/SEBI securities, fintech, BNPL & crypto enforcement/rules.
-     * `industrial_env_policy`: EPA/DOE/grid/chemical/environmental/industrial safety compliance.
-     * `venture_capital_cycle`: broad VC fund raises, macro private-market valuations & funding cycles.
-     Populate `affected_tracks` with 0..2 DIRECTLY revenue- or supply-chain-exposed INVESTABLE_TRACKS slugs ONLY (e.g. consumer subscription click-to-cancel does NOT affect B2B `cloud_enterprise_it`; minors social-media laws do NOT affect `cybersecurity`).
+     * `export_controls_geopolitics`: trade sanctions, export controls, tariffs & geopolitical supply restrictions.
+     * `monetary_banking_macro`: central-bank rates, liquidity, inflation & banking stress/rescues.
+     * `antitrust_platform_regulation`: antitrust, digital advertising, privacy & platform-governance rules.
+     * `financial_markets_regulation`: securities, payments, lending & digital-asset regulatory enforcement.
+     * `industrial_env_policy`: energy, grid, environmental, chemical & industrial-safety compliance.
+     * `venture_capital_cycle`: broad private-market fundraising, institutional fund launches & valuation cycles.
+     Populate `affected_tracks` with 0..2 DIRECTLY revenue- or supply-chain-exposed INVESTABLE_TRACKS slugs ONLY (do not spill consumer-subscription rules into B2B cloud/software, or platform-privacy bills into cybersecurity). Leave `emerging_theme_tag=""`.
+   - `entity_layer="emerging"`: escape hatch ONLY when a material signal represents a genuinely novel or cross-sector paradigm that clearly does NOT fit any INVESTABLE_TRACKS or EXOGENOUS_RADARS bucket. Set `wind_slug="{EMERGING_TRACK_SLUG}"`, `affected_tracks=[]`, and provide a concise lowercase `emerging_theme_tag` (e.g. `quantum_computing`, `synthetic_biology`, `novel_sensor_hw`).
 4. Buy-Side Fundamental Polarity (judge net impact on `wind_slug` REVENUE, DEMAND, PRICING POWER, or MARGINS — NOT headline mood!):
    - `event_outcome="positive_expansion"` <-> `direction_for_wind="tailwind"` (never `signal_dimension="headwind_fade"`).
    - `event_outcome="negative_setback"` <-> `direction_for_wind="headwind"` (use `"headwind_fade"`, `"supply_policy"`, or `"vc_capital"`).
-   - `event_outcome="neutral_factual"` <-> `direction_for_wind="neutral"` (informational/stabilizing/speculative backdrop).
-   - Mandatory buy-side counter-examples:
-     * Major enterprise cyberattack/breach (e.g. IHG, MGM) -> `tailwind` (`organic_pmf` or `supply_policy`) for `cybersecurity` (demand catalyst), NEVER headwind.
-     * Government/Fed/FDIC rescue or depositor backstop (e.g. SVB March 12 backstop) -> `neutral_factual`/`neutral` (risk stabilization), NEVER stacked as a second collapse headwind.
-     * Pure secondary-market price spikes or government asset auctions (e.g. BTC price doubling, US marshals auctioning seized BTC) -> `neutral_factual`/`neutral`, NEVER `organic_pmf`.
-     * Distressed heavy losses + founder/insider bailout cash (e.g. Asana loss + CEO cash injection) -> `negative_setback`/`headwind` or `neutral`, NEVER positive `vc_capital`.
-     * Big-tech efficiency/margin-repair layoffs (e.g. Meta "Year of Efficiency") -> `neutral_factual`/`neutral` (`incumbent_pivot`) unless accompanied by explicit demand/revenue collapse.
-     * Minors social-media restrictions / ad-targeting bans (e.g. Utah law, CA AB 2273) -> `headwind` on `consumer_internet`, NEVER tailwind and NEVER affecting `cybersecurity`.
+   - `event_outcome="neutral_factual"` <-> `direction_for_wind="neutral"` (informational, risk-stabilizing, or speculative market backdrop).
+   - Abstract first-principles counter-examples:
+     * Major enterprise cyberattack or vulnerability incident -> `tailwind` (`organic_pmf` or `supply_policy`) for `enterprise_cybersecurity` (raises defense spending demand), NOT headwind.
+     * Government or central-bank rescue, bailout, or deposit backstop following a failure -> `neutral_factual`/`neutral` (risk stabilization), NOT stacked as a second collapse headwind.
+     * Pure secondary-market asset price swings, rallies, or government auctions of seized assets -> `neutral_factual`/`neutral`, NOT `organic_pmf`.
+     * Heavy operating losses paired with founder/insider emergency cash injections, down-rounds, or downsized IPOs -> `negative_setback`/`headwind` or `neutral`, NOT positive `vc_capital`.
+     * Profitable large-cap workforce reductions framed as cost/margin discipline (without explicit demand collapse) -> `neutral_factual`/`neutral` (`incumbent_pivot`).
+     * Mandatory platform age-gating, data-sharing bans, or ad-targeting restrictions -> `headwind` on `consumer_internet_media`, NOT tailwind and NOT affecting `enterprise_cybersecurity`.
 5. `impact_scope`:
-   - `ecosystem_wide`: global or US-federal structural shift, flagship/hyperscaler release, systemic bank run, >=$500M event.
-   - `localized_or_isolated`: single non-US country temporary order (e.g. Italy ChatGPT ban), single US state bill, single mid-size company incident.
-6. `event_key`: canonical lowercase slug `YYYY-MM_<subject>_<action>` (e.g. `2023-03_italy_chatgpt_ban`, `2023-03_svb_collapse`, `2023-03_coinbase_sec_wells`) so multiple outlets covering the same event converge into one cluster.
+   - `ecosystem_wide`: global or major national structural shift, flagship/incumbent platform launch, systemic financial shock, >=$500M transaction.
+   - `localized_or_isolated`: single non-core jurisdiction temporary order (e.g. Country Z blocking Vendor X), single sub-national/state bill, or single mid-size company incident.
+6. `event_key`: canonical lowercase slug `YYYY-MM_<subject>_<action>` (e.g. `202X-MM_countryz_service_ban`, `202X-MM_bankb_failure`, `202X-MM_vendorx_regulator_notice`) so multiple outlets covering the same event converge into one cluster.
 7. Return STRICT JSON ONLY matching:
 {{
   "results": [
@@ -134,7 +133,8 @@ Rules:
       "discard_reason": "",
       "one_line_fact": "<=160 chars neutral factual sentence",
       "entity_layer": "{layers_str}",
-      "wind_slug": "<exact slug from INVESTABLE_TRACKS if layer=track else EXOGENOUS_RADARS>",
+      "wind_slug": "<exact slug from INVESTABLE_TRACKS if track, EXOGENOUS_RADARS if exogenous, or {EMERGING_TRACK_SLUG} if emerging>",
+      "emerging_theme_tag": "<lowercase slug only when entity_layer=emerging, else empty string>",
       "affected_tracks": ["<0..2 directly exposed slugs from INVESTABLE_TRACKS>"],
       "signal_dimension": "{dims_str}",
       "event_outcome": "{outs_str}",
@@ -292,12 +292,22 @@ def validate_and_normalize_extraction(
             continue
 
         wind_slug = _normalize_slug(str(entry.get("wind_slug") or ""))
-        allowed_map = INVESTABLE_TRACKS if layer == "track" else EXOGENOUS_RADARS
-        if wind_slug not in allowed_map:
-            status_updates.append((item_id, "rejected", "rejected_invalid_wind_slug"))
-            stats["rejected_invalid_wind_slug"] += 1
-            rejected_entries.append({"item_id": item_id, "reason": "rejected_invalid_wind_slug", "raw": entry})
-            continue
+        emerging_theme_tag = ""
+        if layer == "emerging":
+            raw_tag = _normalize_slug(str(entry.get("emerging_theme_tag") or ""))
+            if not raw_tag or len(raw_tag) < 3:
+                raw_tag = _normalize_slug(wind_slug) if wind_slug and wind_slug != EMERGING_TRACK_SLUG else "unclassified_theme"
+            emerging_theme_tag = raw_tag[:48]
+            wind_slug = EMERGING_TRACK_SLUG
+            wind_label = f"Emerging: {emerging_theme_tag}"
+        else:
+            allowed_map = INVESTABLE_TRACKS if layer == "track" else EXOGENOUS_RADARS
+            if wind_slug not in allowed_map:
+                status_updates.append((item_id, "rejected", "rejected_invalid_wind_slug"))
+                stats["rejected_invalid_wind_slug"] += 1
+                rejected_entries.append({"item_id": item_id, "reason": "rejected_invalid_wind_slug", "raw": entry})
+                continue
+            wind_label = allowed_map[wind_slug]
 
         one_line = " ".join(str(entry.get("one_line_fact") or "").split()).strip()
         if len(one_line) < 12:
@@ -340,7 +350,7 @@ def validate_and_normalize_extraction(
                 materiality_tier=materiality,
                 event_outcome=outcome,
                 wind_slug=wind_slug,
-                wind_label=allowed_map[wind_slug],
+                wind_label=wind_label,
                 affected_tracks_json=json.dumps(affected_tracks, ensure_ascii=False),
                 entities_json=json.dumps(entities, ensure_ascii=False),
                 novelty_tier=novelty,
@@ -348,6 +358,7 @@ def validate_and_normalize_extraction(
                 cluster_key=_compute_cluster_key(event_key, wind_slug, dim),
                 impact_scope=impact_scope,
                 event_key=event_key,
+                emerging_theme_tag=emerging_theme_tag,
                 url=str(src.get("url") or ""),
                 model_tag=model_tag,
             )
@@ -379,6 +390,8 @@ def _build_user_prompt(batch: list[dict[str, Any]], start_date: str, end_date: s
         f"Window: {start_date} to {end_date}\n\n"
         f"INVESTABLE_TRACKS (use when entity_layer='track', or inside affected_tracks):\n{tracks_txt}\n\n"
         f"EXOGENOUS_RADARS (use when entity_layer='exogenous'):\n{exog_txt}\n\n"
+        f"EMERGING ESCAPE HATCH (use when entity_layer='emerging' for novel themes outside all tracks above):\n"
+        f"- wind_slug=`{EMERGING_TRACK_SLUG}`, plus concise lowercase `emerging_theme_tag`.\n\n"
         f"Items to classify (return exactly one entry per item_id):\n"
         f"{json.dumps(payload, ensure_ascii=False, indent=2)}"
     )
@@ -388,7 +401,7 @@ def _render_extract_summary_md(report: dict[str, Any]) -> str:
     st = report["stats"]
     usage = report.get("llm_usage") or {}
     lines = [
-        f"# Intel Hub Extraction Report V3.1.2 ({report['window_start']} .. {report['window_end']})",
+        f"# Intel Hub Extraction Report V3.1.3 ({report['window_start']} .. {report['window_end']})",
         "",
         f"- **DB Path**: `{report['db_path']}` | **Dry Run**: `{report['dry_run']}`",
         f"- **Pending**: `{st['pending_loaded']}` | **Prefilter Dropped**: `{st['prefilter_dropped']}` | **Micro-Noise Dropped**: `{st['discarded_micro_noise']}`",
@@ -510,7 +523,7 @@ def extract_window(
     report_path = out_dir / "report.json"
 
     report: dict[str, Any] = {
-        "schema_version": "2.1.0",
+        "schema_version": "2.2.0",
         "db_path": str(db_path.resolve()),
         "window_start": start_date[:10],
         "window_end": end_date[:10],
@@ -558,6 +571,7 @@ def apply_extraction_report(db_path: Path, report_path: Path) -> dict[str, Any]:
             cluster_key=str(f["cluster_key"]),
             impact_scope=str(f.get("impact_scope") or "ecosystem_wide"),
             event_key=str(f.get("event_key") or ""),
+            emerging_theme_tag=str(f.get("emerging_theme_tag") or ""),
             url=str(f.get("url") or ""),
             model_tag=str(f.get("model_tag") or ""),
         )

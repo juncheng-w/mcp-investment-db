@@ -1,9 +1,10 @@
-"""Zero-LLM deterministic orthogonal rater for investable tracks & exogenous radars (V3.1.2).
+"""Zero-LLM deterministic orthogonal rater for tracks, exogenous radars & emerging signals (V3.1.3).
 
 Key guarantees:
-  - Separates Table 1 (Investable Industry Tracks) from Table 2 (6 Exogenous Macro/Policy/Capital Radars).
+  - Separates Table 1 (13 Era-Neutral Industry Tracks) from Table 2 (6 Exogenous Radars) and
+    Table 3 (Unmapped Emerging Signals escape hatch for human Owner promotion review).
   - Hard `EXOGENOUS_SPILLOVER_RULES` allowlist (direct=0.65, indirect=0.30, unlisted=blocked).
-  - Event-level deduplication BEFORE scoring: canonical `event_key` + 7-day cross-source semantic merge.
+  - Event-level deduplication BEFORE scoring: canonical `event_key` + non-transitive 7-day merge.
   - Multi-source corroboration uses capped confidence bonus (+10% for 2 src, +20% max for 3+ src).
   - Scope-weighted impact (`ecosystem_wide` vs `localized_or_isolated`) and symmetric TW/HW saturation.
   - Tiered gating (`S/A/B` require `unique_dir_events >= 3` & `DirSrc >= 2`; `C/Watch` require `>= 2`).
@@ -411,6 +412,44 @@ def _sort_key(card: WindRatingCard) -> tuple[int, float, float, int]:
     return (is_rated, card.net_index, card.tailwind_score, card.source_diversity)
 
 
+def _summarize_emerging_candidates(
+    emerging_groups: dict[str, list[dict[str, Any]]]
+) -> list[dict[str, Any]]:
+    candidates: list[dict[str, Any]] = []
+    for tag, items in emerging_groups.items():
+        provs = sorted({str(it.get("source_provider") or "") for it in items if it.get("source_provider")})
+        tw = sum(1 for it in items if _effective_direction(it) == "tailwind")
+        hw = sum(1 for it in items if _effective_direction(it) == "headwind")
+        neu = len(items) - tw - hw
+        status = "Candidate" if len(provs) >= 2 else "Early"
+        ordered = sorted(items, key=_fact_strength, reverse=True)
+        candidates.append(
+            {
+                "theme_tag": tag,
+                "status": status,
+                "fact_count": len(items),
+                "source_diversity": len(provs),
+                "tailwind_count": tw,
+                "headwind_count": hw,
+                "neutral_count": neu,
+                "sample_facts": [
+                    {
+                        "published_at": str(f["published_at"])[:10],
+                        "source_grade": str(f["source_grade"]),
+                        "source_provider": str(f["source_provider"]),
+                        "direction_for_wind": _effective_direction(f),
+                        "materiality_tier": str(f.get("materiality_tier") or "company_material"),
+                        "one_line_fact": str(f["one_line_fact"]),
+                        "url": str(f.get("url") or ""),
+                    }
+                    for f in ordered[:4]
+                ],
+            }
+        )
+    candidates.sort(key=lambda c: (c["source_diversity"], c["fact_count"], c["tailwind_count"]), reverse=True)
+    return candidates
+
+
 def rate_window(
     db_path: Path,
     start_date: str,
@@ -419,7 +458,7 @@ def rate_window(
     save: bool = False,
     macro_db_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Compute separate orthogonal rating tables for investable tracks and 6 exogenous radars."""
+    """Compute orthogonal rating tables for era-neutral tracks, exogenous radars & emerging signals."""
     s_day, e_day = start_date[:10], end_date[:10]
     facts = load_atomic_facts_for_window(db_path, s_day, e_day)
     macro_facts = load_macro_regime_facts(macro_db_path, s_day, e_day)
@@ -427,12 +466,16 @@ def rate_window(
 
     track_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     exog_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    emerging_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     propagated_edges = 0
 
     for f in all_facts:
         layer = str(f.get("entity_layer") or "track")
         slug = str(f.get("wind_slug") or "")
-        if layer == "exogenous" and slug in EXOGENOUS_RADARS:
+        if layer == "emerging":
+            tag = str(f.get("emerging_theme_tag") or "").strip() or "unclassified_theme"
+            emerging_groups[tag].append(f)
+        elif layer == "exogenous" and slug in EXOGENOUS_RADARS:
             exog_groups[slug].append(f)
             allowed_weights = EXOGENOUS_SPILLOVER_RULES.get(slug, {})
             try:
@@ -457,6 +500,7 @@ def rate_window(
         _score_entity_group(s_day, e_day, "exogenous", slug, EXOGENOUS_RADARS[slug], g_facts)
         for slug, g_facts in exog_groups.items()
     ]
+    emerging_candidates = _summarize_emerging_candidates(emerging_groups)
     track_cards.sort(key=_sort_key, reverse=True)
     exog_cards.sort(key=_sort_key, reverse=True)
 
@@ -469,9 +513,11 @@ def rate_window(
         "propagated_exogenous_links": propagated_edges,
         "tracks_rated": len(track_cards),
         "exogenous_rated": len(exog_cards),
+        "emerging_count": len(emerging_candidates),
         "saved_snapshots": saved,
         "track_cards": [c.to_dict() for c in track_cards],
         "exogenous_cards": [c.to_dict() for c in exog_cards],
+        "emerging_candidates": emerging_candidates,
     }
 
 
@@ -540,31 +586,54 @@ def _render_evidence(cards: list[dict[str, Any]], heading: str, *, limit: int = 
     return lines
 
 
-def render_rating_board_markdown(rating_result: dict[str, Any]) -> str:
-    """Render two separated, accounting-consistent rating tables with evidence breakdown."""
+def _render_emerging_section(candidates: list[dict[str, Any]]) -> list[str]:
     lines = [
-        f"# Intel Hub Rating Board V3.1.2 ({rating_result['window_start']} .. {rating_result['window_end']})",
+        "## 3. Unmapped Emerging Signals (Candidate New Themes — Owner Review)",
         "",
-        "> **Reference Only**: Transparent two-layer orthogonal rating (`Tailwind` vs `Headwind Alert`; `TW/HW` count unique deduplicated directional event clusters). Does **not** declare a mainline or give investment advice.",
+        "| Tag | Status | Facts | DirSrc | TW/HW/Neu | Representative Fact |",
+        "| :--- | :---: | :---: | :---: | :---: | :--- |",
+    ]
+    if not candidates:
+        lines.append("| *(none)* | — | 0 | 0 | 0/0/0 | *(all extracted facts mapped to era-neutral primitives)* |")
+        lines.append("")
+        return lines
+    for c in candidates:
+        rep = c["sample_facts"][0] if c.get("sample_facts") else None
+        rep_txt = f"`{rep['published_at']}` `{rep['source_provider']}`: {rep['one_line_fact']}" if rep else "—"
+        lines.append(
+            f"| `{c['theme_tag']}` | **{c['status']}** | {c['fact_count']} | {c['source_diversity']} "
+            f"| {c['tailwind_count']}/{c['headwind_count']}/{c['neutral_count']} | {rep_txt} |"
+        )
+    lines.append("")
+    return lines
+
+
+def render_rating_board_markdown(rating_result: dict[str, Any]) -> str:
+    """Render separated era-neutral tracks, exogenous radars, emerging themes & evidence."""
+    lines = [
+        f"# Intel Hub Rating Board V3.1.3 ({rating_result['window_start']} .. {rating_result['window_end']})",
         "",
-        f"- **Facts Considered (PoT)**: `{rating_result['facts_considered']}` (incl. `{rating_result.get('macro_facts_injected', 0)}` L0 macro facts) | **Exogenous→Track Links**: `{rating_result['propagated_exogenous_links']}`",
+        "> **Reference Only**: Era-neutral orthogonal rating (`Tailwind` vs `Headwind Alert`; `TW/HW` count unique deduplicated directional event clusters) with open-ended `emerging_unclassified` escape hatch. Does **not** declare a mainline or give investment advice.",
+        "",
+        f"- **Facts Considered (PoT)**: `{rating_result['facts_considered']}` (incl. `{rating_result.get('macro_facts_injected', 0)}` L0 macro facts) | **Exogenous→Track Links**: `{rating_result['propagated_exogenous_links']}` | **Emerging Tags**: `{rating_result.get('emerging_count', 0)}`",
         "",
     ]
-    lines.extend(_render_cards_table(rating_result["track_cards"], "## 1. Investable Industry Tracks"))
+    lines.extend(_render_cards_table(rating_result["track_cards"], "## 1. Investable Industry Primitives (Era-Neutral)"))
     lines.extend(
         _render_cards_table(
             rating_result["exogenous_cards"],
             "## 2. Exogenous Drivers Radar (Macro / Policy / Capital)",
         )
     )
+    lines.extend(_render_emerging_section(rating_result.get("emerging_candidates") or []))
     lines.extend(
         _render_evidence(
             rating_result["track_cards"],
-            "## 3. Track Evidence Breakdown (Unique Directional Events Only)",
+            "## 4. Track Evidence Breakdown (Unique Directional Events Only)",
             limit=14,
         )
     )
     lines.extend(
-        _render_evidence(rating_result["exogenous_cards"], "## 4. Exogenous Radar Evidence", limit=6)
+        _render_evidence(rating_result["exogenous_cards"], "## 5. Exogenous Radar Evidence", limit=6)
     )
     return "\n".join(lines).rstrip() + "\n"

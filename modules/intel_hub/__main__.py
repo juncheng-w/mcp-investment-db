@@ -1,4 +1,4 @@
-"""CLI entrypoint for modules/intel_hub (V3.1.2 pluggable real-world intel hub & rater)."""
+"""CLI entrypoint for modules/intel_hub (V3.1.3 pluggable real-world intel hub & rater)."""
 
 from __future__ import annotations
 
@@ -142,6 +142,7 @@ def main(argv: list[str] | None = None) -> int:
                     "facts_considered": res["facts_considered"],
                     "macro_facts_injected": res["macro_facts_injected"],
                     "propagated_exogenous_links": res["propagated_exogenous_links"],
+                    "emerging_count": res.get("emerging_count", 0),
                     "saved_snapshots": res["saved_snapshots"],
                     "out_md": args.out_md,
                     "top5_tracks": [
@@ -151,6 +152,10 @@ def main(argv: list[str] | None = None) -> int:
                     "exogenous": [
                         {"tier": c["rating_tier"], "flags": c["flags"], "net": c["net_index"], "tw": c["tailwind_score"], "hw": c["headwind_alert"], "slug": c["wind_slug"], "src": c["source_diversity"]}
                         for c in res["exogenous_cards"]
+                    ],
+                    "emerging": [
+                        {"tag": e["theme_tag"], "status": e["status"], "facts": e["fact_count"], "src": e["source_diversity"]}
+                        for e in res.get("emerging_candidates", [])
                     ],
                 },
                 ensure_ascii=False,
