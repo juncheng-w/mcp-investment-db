@@ -13,7 +13,7 @@ from modules.core_store.logging_utils import utc_now_iso
 from ..models import RawIntelItem
 from .base import IntelFetchError, http_get_json, make_item_id, split_date_windows, strip_html_text
 
-HN_SEARCH_URL = "https://hn.algolia.com/api/v1/search_by_date"
+HN_SEARCH_URL = "https://hn.algolia.com/api/v1/search"
 
 
 def _date_to_unix_utc(date_str: str, *, end_of_day: bool = False) -> int:
@@ -26,7 +26,7 @@ def _date_to_unix_utc(date_str: str, *, end_of_day: bool = False) -> int:
 
 
 class HnAlgoliaAdapter:
-    """Fetches peak-engagement stories evenly across [start_date, end_date] using weekly slices."""
+    """Fetches peak-engagement stories via Algolia `search` (ranked by points, never date-truncated)."""
 
     name = "hn_algolia"
     source_grade = "B"
@@ -34,7 +34,7 @@ class HnAlgoliaAdapter:
     def __init__(
         self,
         *,
-        min_points: int = 250,
+        min_points: int = 300,
         max_pages: int = 2,
         slices: int = 4,
         http_get_fn: Any = http_get_json,

@@ -148,6 +148,7 @@ def fetch_wp_posts_window(
     max_items: int = 40,
     slices: int = 4,
     max_body_chars: int = 2200,
+    extra_params: dict[str, str] | None = None,
     http_get_fn: Any = http_get_json,
 ) -> list[RawIntelItem]:
     """Fetch WordPress REST posts evenly across [start_date, end_date] avoiding newest-first bias."""
@@ -162,14 +163,15 @@ def fetch_wp_posts_window(
     for idx, (s_d, e_d) in enumerate(sub_windows):
         if idx > 0:
             time.sleep(0.35)
-        params = urllib.parse.urlencode(
-            {
-                "after": f"{s_d}T00:00:00",
-                "before": f"{e_d}T23:59:59",
-                "per_page": str(min(per_slice, 50)),
-                "_fields": "id,date_gmt,date,link,title,excerpt,content",
-            }
-        )
+        query_dict = {
+            "after": f"{s_d}T00:00:00",
+            "before": f"{e_d}T23:59:59",
+            "per_page": str(min(per_slice, 50)),
+            "_fields": "id,date_gmt,date,link,title,excerpt,content",
+        }
+        if extra_params:
+            query_dict.update(extra_params)
+        params = urllib.parse.urlencode(query_dict)
         data = http_get_fn(f"{base_url}?{params}")
         if not isinstance(data, list):
             raise IntelFetchError(f"Unexpected WP response payload from {provider}: {type(data).__name__}")

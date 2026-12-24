@@ -1,4 +1,4 @@
-"""SQLite storage layer for modules/intel_hub (WAL mode, idempotent upserts, PoT window reads)."""
+"""SQLite storage layer for modules/intel_hub (V3.1.1 WAL schema & PoT reads)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,9 @@ from modules.core_store import AppConfig
 from modules.core_store.logging_utils import utc_now_iso
 
 from .models import (
+    ENTITY_LAYERS,
+    EVENT_OUTCOMES,
+    MATERIALITY_TIERS,
     NOVELTY_TIERS,
     RATING_TIERS,
     SIGNAL_DIMENSIONS,
@@ -57,10 +60,14 @@ CREATE TABLE IF NOT EXISTS atomic_facts (
     published_at TEXT NOT NULL,
     observed_at TEXT NOT NULL,
     one_line_fact TEXT NOT NULL,
+    entity_layer TEXT NOT NULL CHECK (entity_layer IN ({_sql_in(ENTITY_LAYERS)})),
     signal_dimension TEXT NOT NULL CHECK (signal_dimension IN ({_sql_in(SIGNAL_DIMENSIONS)})),
     direction_for_wind TEXT NOT NULL CHECK (direction_for_wind IN ({_sql_in(WIND_DIRECTIONS)})),
+    materiality_tier TEXT NOT NULL CHECK (materiality_tier IN ({_sql_in(MATERIALITY_TIERS)})),
+    event_outcome TEXT NOT NULL CHECK (event_outcome IN ({_sql_in(EVENT_OUTCOMES)})),
     wind_slug TEXT NOT NULL,
     wind_label TEXT NOT NULL,
+    affected_tracks_json TEXT NOT NULL DEFAULT '[]',
     entities_json TEXT NOT NULL DEFAULT '[]',
     novelty_tier TEXT NOT NULL CHECK (novelty_tier IN ({_sql_in(NOVELTY_TIERS)})),
     engagement_score REAL,
@@ -71,21 +78,27 @@ CREATE TABLE IF NOT EXISTS atomic_facts (
 
 CREATE INDEX IF NOT EXISTS idx_atomic_facts_pub ON atomic_facts(published_at);
 CREATE INDEX IF NOT EXISTS idx_atomic_facts_wind ON atomic_facts(wind_slug);
+CREATE INDEX IF NOT EXISTS idx_atomic_facts_layer ON atomic_facts(entity_layer);
 
 CREATE TABLE IF NOT EXISTS wind_snapshots (
     window_start TEXT NOT NULL,
     window_end TEXT NOT NULL,
+    entity_layer TEXT NOT NULL CHECK (entity_layer IN ({_sql_in(ENTITY_LAYERS)})),
     wind_slug TEXT NOT NULL,
     wind_label TEXT NOT NULL,
     rating_tier TEXT NOT NULL CHECK (rating_tier IN ({_sql_in(RATING_TIERS)})),
-    composite_score REAL NOT NULL,
+    tailwind_score REAL NOT NULL,
+    headwind_alert REAL NOT NULL,
+    net_index REAL NOT NULL,
     dim_scores_json TEXT NOT NULL,
     source_diversity INTEGER NOT NULL,
     fact_count INTEGER NOT NULL,
+    tailwind_count INTEGER NOT NULL,
     headwind_count INTEGER NOT NULL,
+    neutral_count INTEGER NOT NULL,
     top_facts_json TEXT NOT NULL,
     generated_at TEXT NOT NULL,
-    PRIMARY KEY (window_start, window_end, wind_slug)
+    PRIMARY KEY (window_start, window_end, entity_layer, wind_slug)
 );
 """
 
@@ -104,6 +117,17 @@ def resolve_intel_db_path(
     raise ValueError(f"Unsupported mode={mode!r}; expected 'lab' or 'live'")
 
 
+def reset_lab_db(db_path: Path) -> None:
+    """Remove an isolated lab intel DB (and WAL sidecars); refuses non-lab paths."""
+    resolved = db_path.resolve()
+    if _LAB_SUBDIR not in resolved.parts:
+        raise ValueError(f"Refusing to reset intel DB outside {_LAB_SUBDIR}: {resolved}")
+    for suffix in ("", "-wal", "-shm"):
+        p = Path(str(resolved) + suffix)
+        if p.is_file():
+            p.unlink()
+
+
 def _connect(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path), timeout=20.0)
@@ -114,11 +138,16 @@ def _connect(db_path: Path) -> sqlite3.Connection:
 
 
 def init_intel_db(db_path: Path) -> Path:
-    """Create intel_hub tables idempotently and return resolved path."""
+    """Create V3.1.1 intel_hub tables idempotently and guard against stale V3.1.0 schemas."""
     resolved = db_path.resolve()
     conn = _connect(resolved)
     try:
         conn.executescript(INTEL_SCHEMA_DDL)
+        cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(atomic_facts)").fetchall()}
+        if "entity_layer" not in cols or "materiality_tier" not in cols:
+            raise RuntimeError(
+                f"Stale intel_hub schema at {resolved}; pass --reset-lab-db in lab mode to rebuild cleanly."
+            )
         conn.commit()
     finally:
         conn.close()
@@ -222,9 +251,11 @@ def apply_extraction_results(
                 """
                 INSERT OR IGNORE INTO atomic_facts (
                     fact_id, item_id, source_provider, source_grade, published_at, observed_at,
-                    one_line_fact, signal_dimension, direction_for_wind, wind_slug, wind_label,
-                    entities_json, novelty_tier, engagement_score, cluster_key, url, model_tag
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    one_line_fact, entity_layer, signal_dimension, direction_for_wind,
+                    materiality_tier, event_outcome, wind_slug, wind_label,
+                    affected_tracks_json, entities_json, novelty_tier,
+                    engagement_score, cluster_key, url, model_tag
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     f.fact_id,
@@ -234,10 +265,14 @@ def apply_extraction_results(
                     f.published_at,
                     f.observed_at,
                     f.one_line_fact,
+                    f.entity_layer,
                     f.signal_dimension,
                     f.direction_for_wind,
+                    f.materiality_tier,
+                    f.event_outcome,
                     f.wind_slug,
                     f.wind_label,
+                    f.affected_tracks_json,
                     f.entities_json,
                     f.novelty_tier,
                     f.engagement_score,
@@ -278,7 +313,7 @@ def load_atomic_facts_for_window(
 
 
 def save_wind_snapshots(db_path: Path, cards: Sequence[WindRatingCard]) -> int:
-    """Persist computed transparent wind rating snapshots for a window."""
+    """Persist computed orthogonal track & exogenous rating snapshots for a window."""
     if not cards:
         return 0
     init_intel_db(db_path)
@@ -294,22 +329,29 @@ def save_wind_snapshots(db_path: Path, cards: Sequence[WindRatingCard]) -> int:
             conn.execute(
                 """
                 INSERT INTO wind_snapshots (
-                    window_start, window_end, wind_slug, wind_label, rating_tier,
-                    composite_score, dim_scores_json, source_diversity, fact_count,
-                    headwind_count, top_facts_json, generated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    window_start, window_end, entity_layer, wind_slug, wind_label,
+                    rating_tier, tailwind_score, headwind_alert, net_index,
+                    dim_scores_json, source_diversity, fact_count,
+                    tailwind_count, headwind_count, neutral_count,
+                    top_facts_json, generated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     card.window_start,
                     card.window_end,
+                    card.entity_layer,
                     card.wind_slug,
                     card.wind_label,
                     card.rating_tier,
-                    card.composite_score,
+                    card.tailwind_score,
+                    card.headwind_alert,
+                    card.net_index,
                     json.dumps(card.dim_scores, ensure_ascii=False),
                     card.source_diversity,
                     card.fact_count,
+                    card.tailwind_count,
                     card.headwind_count,
+                    card.neutral_count,
                     json.dumps(card.top_facts, ensure_ascii=False),
                     now_iso,
                 ),
@@ -326,13 +368,7 @@ def save_wind_snapshots(db_path: Path, cards: Sequence[WindRatingCard]) -> int:
 def get_hub_status(db_path: Path) -> dict[str, Any]:
     """Return compact counts by source, triage status, and rating snapshots."""
     if not db_path.is_file():
-        return {
-            "initialized": False,
-            "db_path": str(db_path),
-            "raw_total": 0,
-            "facts_total": 0,
-            "snapshots_total": 0,
-        }
+        return {"initialized": False, "db_path": str(db_path), "raw_total": 0, "facts_total": 0, "snapshots_total": 0}
     conn = _connect(db_path)
     try:
         raw_total = int(conn.execute("SELECT COUNT(*) FROM raw_intel_items").fetchone()[0])
@@ -340,22 +376,12 @@ def get_hub_status(db_path: Path) -> dict[str, Any]:
         snap_total = int(conn.execute("SELECT COUNT(*) FROM wind_snapshots").fetchone()[0])
         by_source = {
             str(r[0]): int(r[1])
-            for r in conn.execute(
-                "SELECT source_provider, COUNT(*) FROM raw_intel_items GROUP BY source_provider ORDER BY source_provider"
-            ).fetchall()
+            for r in conn.execute("SELECT source_provider, COUNT(*) FROM raw_intel_items GROUP BY source_provider ORDER BY source_provider").fetchall()
         }
         by_status = {
             str(r[0]): int(r[1])
-            for r in conn.execute(
-                "SELECT triage_status, COUNT(*) FROM raw_intel_items GROUP BY triage_status ORDER BY triage_status"
-            ).fetchall()
+            for r in conn.execute("SELECT triage_status, COUNT(*) FROM raw_intel_items GROUP BY triage_status ORDER BY triage_status").fetchall()
         }
-        windows = [
-            f"{r[0]}..{r[1]}"
-            for r in conn.execute(
-                "SELECT DISTINCT window_start, window_end FROM wind_snapshots ORDER BY window_start"
-            ).fetchall()
-        ]
         return {
             "initialized": True,
             "db_path": str(db_path),
@@ -364,7 +390,6 @@ def get_hub_status(db_path: Path) -> dict[str, Any]:
             "snapshots_total": snap_total,
             "raw_by_source": by_source,
             "raw_by_status": by_status,
-            "rated_windows": windows,
         }
     finally:
         conn.close()

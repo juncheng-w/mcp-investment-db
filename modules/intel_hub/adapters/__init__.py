@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
-from .base import IntelAdapter, IntelFetchError, fetch_wp_posts_window, make_item_id, split_date_windows, strip_html_text
+from .base import (
+    IntelAdapter,
+    IntelFetchError,
+    fetch_wp_posts_window,
+    make_item_id,
+    split_date_windows,
+    strip_html_text,
+)
 from .federal_register import FederalRegisterAdapter
 from .hn_algolia import HnAlgoliaAdapter
 from .manual_drop import build_manual_item
 from .semi_hw_wp import SemiEngineeringAdapter, ServeTheHomeAdapter
+from .siliconangle_wp import SiliconAngleAdapter
 from .techcrunch_wp import TechCrunchAdapter
 
 
@@ -15,6 +23,7 @@ def build_default_adapters() -> dict[str, IntelAdapter]:
     adapters: list[IntelAdapter] = [
         HnAlgoliaAdapter(),
         TechCrunchAdapter(),
+        SiliconAngleAdapter(),
         SemiEngineeringAdapter(),
         ServeTheHomeAdapter(),
         FederalRegisterAdapter(),
@@ -29,6 +38,7 @@ __all__ = [
     "IntelFetchError",
     "SemiEngineeringAdapter",
     "ServeTheHomeAdapter",
+    "SiliconAngleAdapter",
     "TechCrunchAdapter",
     "build_default_adapters",
     "build_manual_item",

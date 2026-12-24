@@ -1,4 +1,4 @@
-"""CLI entrypoint for modules/intel_hub (pluggable real-world intel hub & 5-dim wind rater)."""
+"""CLI entrypoint for modules/intel_hub (V3.1.1 pluggable real-world intel hub & rater)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from modules.core_store.manifest import atomic_write_text
 from .adapters import build_default_adapters, build_manual_item
 from .extractor import apply_extraction_report, extract_window
 from .rater import rate_window, render_rating_board_markdown
-from .schema import get_hub_status, resolve_intel_db_path, upsert_raw_items
+from .schema import get_hub_status, reset_lab_db, resolve_intel_db_path, upsert_raw_items
 
 
 def _add_common_args(p: argparse.ArgumentParser) -> None:
@@ -24,7 +24,7 @@ def _add_common_args(p: argparse.ArgumentParser) -> None:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python3 -m modules.intel_hub",
-        description="L1 blind pluggable intelligence hub (historical & live) + transparent wind rater",
+        description="L1 blind pluggable intelligence hub (historical & live) + orthogonal two-layer rater",
     )
     parser.add_argument("--project-root", default=None)
     parser.add_argument("--env-file", default=None)
@@ -36,22 +36,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_fetch.add_argument("--end", required=True, help="YYYY-MM-DD")
     p_fetch.add_argument("--sources", nargs="*", default=None, help="Optional subset of adapter names")
     p_fetch.add_argument("--max-per-source", type=int, default=35)
+    p_fetch.add_argument("--reset-lab-db", action="store_true", help="Reset isolated lab DB before fetching (lab mode only)")
 
     p_ext = sub.add_parser("extract", help="Prefilter + extract atomic facts (defaults to --dry-run)")
     _add_common_args(p_ext)
     p_ext.add_argument("--start", required=True)
     p_ext.add_argument("--end", required=True)
-    p_ext.add_argument("--batch-size", type=int, default=10)
-    p_ext.add_argument("--tier", default="triage")
+    p_ext.add_argument("--batch-size", type=int, default=8)
+    p_ext.add_argument("--tier", default="extractor")
     p_ext.add_argument("--sources", nargs="*", default=None)
-    p_ext.add_argument("--dry-run", action="store_true", default=True, help="Default safe dry-run mode")
+    p_ext.add_argument("--dry-run", action="store_true", default=True)
     p_ext.add_argument("--apply", action="store_true", help="Write directly to SQLite after extraction")
 
     p_app = sub.add_parser("apply", help="Commit a dry-run extraction report.json with 0 LLM calls")
     _add_common_args(p_app)
     p_app.add_argument("--report", required=True)
 
-    p_rate = sub.add_parser("rate", help="Compute transparent 5-dim candidate wind rating board")
+    p_rate = sub.add_parser("rate", help="Compute two-layer orthogonal rating board")
     _add_common_args(p_rate)
     p_rate.add_argument("--start", required=True)
     p_rate.add_argument("--end", required=True)
@@ -77,6 +78,10 @@ def main(argv: list[str] | None = None) -> int:
     db_path = resolve_intel_db_path(cfg, mode=args.mode, db_path=Path(args.db_path) if args.db_path else None)
 
     if args.command == "fetch":
+        if args.reset_lab_db:
+            if args.mode != "lab":
+                raise ValueError("--reset-lab-db is only allowed when --mode lab")
+            reset_lab_db(db_path)
         adapters = build_default_adapters()
         selected = args.sources or list(adapters.keys())
         per_source: dict[str, dict[str, int | str]] = {}
@@ -98,28 +103,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "extract":
         report = extract_window(
-            cfg,
-            db_path,
-            args.start,
-            args.end,
-            batch_size=args.batch_size,
-            tier=args.tier,
-            dry_run=(not args.apply),
-            sources=args.sources,
+            cfg, db_path, args.start, args.end, batch_size=args.batch_size, tier=args.tier, dry_run=(not args.apply), sources=args.sources
         )
-        print(
-            json.dumps(
-                {
-                    "db_path": report["db_path"],
-                    "dry_run": report["dry_run"],
-                    "report_path": report["report_path"],
-                    "stats": report["stats"],
-                    "llm_usage": report["llm_usage"],
-                },
-                ensure_ascii=False,
-                indent=2,
-            )
-        )
+        print(json.dumps({"db_path": report["db_path"], "dry_run": report["dry_run"], "report_path": report["report_path"], "stats": report["stats"], "llm_usage": report["llm_usage"]}, ensure_ascii=False, indent=2))
         return 0
 
     if args.command == "apply":
@@ -137,19 +123,16 @@ def main(argv: list[str] | None = None) -> int:
                 {
                     "window": f"{res['window_start']}..{res['window_end']}",
                     "facts_considered": res["facts_considered"],
-                    "winds_rated": res["winds_rated"],
+                    "propagated_exogenous_links": res["propagated_exogenous_links"],
                     "saved_snapshots": res["saved_snapshots"],
                     "out_md": args.out_md,
-                    "top5": [
-                        {
-                            "tier": c["rating_tier"],
-                            "score": c["composite_score"],
-                            "wind": c["wind_slug"],
-                            "sources": c["source_diversity"],
-                            "facts": c["fact_count"],
-                            "headwinds": c["headwind_count"],
-                        }
-                        for c in res["cards"][:5]
+                    "top5_tracks": [
+                        {"tier": c["rating_tier"], "net": c["net_index"], "tw": c["tailwind_score"], "hw": c["headwind_alert"], "slug": c["wind_slug"], "src": c["source_diversity"]}
+                        for c in res["track_cards"][:5]
+                    ],
+                    "exogenous": [
+                        {"tier": c["rating_tier"], "net": c["net_index"], "tw": c["tailwind_score"], "hw": c["headwind_alert"], "slug": c["wind_slug"], "src": c["source_diversity"]}
+                        for c in res["exogenous_cards"]
                     ],
                 },
                 ensure_ascii=False,
@@ -160,13 +143,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "ingest-manual":
         body = Path(args.body_file).read_text(encoding="utf-8")
-        item = build_manual_item(
-            args.title,
-            body,
-            args.published_at,
-            url=args.url,
-            source_grade=args.grade,
-        )
+        item = build_manual_item(args.title, body, args.published_at, url=args.url, source_grade=args.grade)
         up = upsert_raw_items(db_path, [item])
         print(json.dumps({"item_id": item.item_id, "db_path": str(db_path), **up}, ensure_ascii=False, indent=2))
         return 0
