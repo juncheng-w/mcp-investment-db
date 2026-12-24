@@ -1,12 +1,14 @@
-"""Two-phase atomic-fact extractor strictly following docs/PROMPT_ENGINEERING.md (V3.1.1).
+"""Two-phase atomic-fact extractor strictly following docs/PROMPT_ENGINEERING.md (V3.1.2).
 
-- Phase 0: 0-Token deterministic pre-filter (drops promo/homelab/consumer/obituary fluff).
+- Phase 0: 0-Token deterministic pre-filter (drops promo/podcast/homelab/consumer fluff).
 - Phase 1: Batch LLM extraction over L1 public sources (`privacy_scope="public"`) with 1x repair retry.
 - Phase 2: Deterministic validation gate:
     * `item_id` whitelist (rejects hallucinations)
-    * strict two-layer taxonomy whitelist (`INVESTABLE_TRACKS` vs `EXOGENOUS_RADARS`)
+    * strict two-layer taxonomy whitelist (`INVESTABLE_TRACKS` vs 6 `EXOGENOUS_RADARS`)
+    * hard `EXOGENOUS_SPILLOVER_RULES` allowlist on `affected_tracks` (max 2)
     * hard drop of `materiality_tier == "micro_noise"` (`gate_micro_noise`)
-    * triple-field polarity & outcome cross-check (`event_outcome` <-> `direction_for_wind` <-> `signal_dimension`)
+    * `impact_scope` & canonical `event_key` validation/normalization
+    * buy-side fundamental polarity & outcome triple-field cross-check
     * system-sourced `published_at` / `url` / `source_grade` / `engagement_score`
 - Two-stage decoupling: default `dry_run=True` writes report.json + summary.md; `apply` commits with 0 LLM.
 """
@@ -29,6 +31,8 @@ from .models import (
     ENTITY_LAYERS,
     EVENT_OUTCOMES,
     EXOGENOUS_RADARS,
+    EXOGENOUS_SPILLOVER_RULES,
+    IMPACT_SCOPES,
     INVESTABLE_TRACKS,
     MATERIALITY_TIERS,
     NOVELTY_TIERS,
@@ -74,6 +78,8 @@ _HIGH_SIGNAL_KEEP_RE = re.compile(
     re.IGNORECASE,
 )
 
+_BLOCKED_URL_SEGMENTS: tuple[str, ...] = ("/podcast/", "/podcasts/", "/video/", "/events/")
+
 _SLUG_CLEAN_RE = re.compile(r"[^a-z0-9]+")
 _NON_WORD_RE = re.compile(r"[^a-z0-9 ]+")
 
@@ -83,25 +89,43 @@ def _build_system_prompt() -> str:
     dims_str = "|".join(SIGNAL_DIMENSIONS)
     dirs_str = "|".join(WIND_DIRECTIONS)
     mats_str = "|".join(MATERIALITY_TIERS)
+    scopes_str = "|".join(IMPACT_SCOPES)
     outs_str = "|".join(EVENT_OUTCOMES)
     novs_str = "|".join(NOVELTY_TIERS)
-    return f"""You are a neutral institutional investment-intelligence analyst extracting atomic factual signals from public tech, enterprise, venture, hardware, and regulatory sources.
+    return f"""You are a neutral buy-side investment-intelligence analyst extracting atomic factual signals from public tech, enterprise, venture, hardware, and regulatory sources.
 
 Rules:
-1. Extract ONLY concrete, verifiable facts (who + what concrete action, release, funding, policy, supply shift, market/price milestone, or adoption metric). No hindsight bias, no buy/sell advice.
+1. Extract ONLY concrete, verifiable facts (who + what concrete action, release, funding, policy, supply shift, or adoption metric). No hindsight bias, no buy/sell advice.
 2. Separate signal materiality strictly:
-   - `industry_moving`: >=$50M funding/M&A/fund, hyperscaler strategic or CapEx pivot, paradigm model/chip/standard launch (e.g. GPT-4, ChatGPT API, NVIDIA data-center GPU/Cloud), major market/futures milestone (e.g. BTC $19k, CME futures, XRP surge), major regulatory rule/ban/export control, systemic banking failure (e.g. SVB), or broad layoffs.
+   - `industry_moving`: >=$50M funding/M&A/fund, hyperscaler strategic or CapEx pivot, paradigm model/chip/standard launch (e.g. GPT-4, ChatGPT API, NVIDIA data-center GPU/Cloud), major regulatory rule/ban/export control, systemic banking failure (e.g. SVB), or broad market-defining shift.
    - `company_material`: meaningful single-company product, enterprise deployment, $20M-$49M funding, or supply-chain shift affecting public competitors.
-   - `micro_noise`: <$20M seed rounds, hobby libraries (e.g. boardgame.io), minor OS utilities (e.g. OpenSSH in Windows), desktop NAS/mini-PC/consumer gadgets, PR flaps, obituaries, conference dates, routine meeting/correction notices -> set is_hard_signal=false (or materiality_tier="micro_noise").
+   - `micro_noise`: <$20M seed rounds, hobby libraries (e.g. boardgame.io), minor OS utilities (e.g. OpenSSH in Windows), desktop NAS/mini-PC/consumer gadgets, PR flaps, obituaries, conference dates, routine meeting/correction notices, geek/community outrage with negligible enterprise revenue impact (e.g. Docker free-tier sunset, Internet Archive copyright ruling), regional protest internet blackouts (e.g. Iran blocking WhatsApp), or minor foreign SME tax tweaks (e.g. UK SME R&D credit) -> set is_hard_signal=false (or materiality_tier="micro_noise").
 3. Separate TWO classification layers strictly:
    - `entity_layer="track"`: directly about an INVESTABLE_TRACKS industry slug. Leave `affected_tracks=[]`.
-   - `entity_layer="exogenous"`: macro, monetary/banking stress, export controls, antitrust/privacy regulation, or broad VC fund cycle using an EXOGENOUS_RADARS slug. Populate `affected_tracks` with 1..3 impacted INVESTABLE_TRACKS slugs (e.g. BIS export rule -> ["ai_silicon_hardware", "memory_semiconductors"]; Korea crypto crackdown -> ["crypto_blockchain"]; SoftBank $20B fund -> ["cloud_enterprise_it", "consumer_internet"]).
-4. Triple-field semantic consistency (describing net effect ON `wind_slug`):
+   - `entity_layer="exogenous"`: macro/policy/capital radar using one of the 6 EXOGENOUS_RADARS slugs:
+     * `export_controls_geopolitics`: US BIS/trade sanctions/chip export controls/tariffs.
+     * `monetary_banking_macro`: Fed/central-bank rates, liquidity, bank runs/failures/rescues.
+     * `antitrust_platform_regulation`: big-tech antitrust, digital ads, privacy & minors social-media laws ONLY.
+     * `financial_crypto_enforcement`: SEC/CFTC/CFPB/SEBI securities, fintech, BNPL & crypto enforcement/rules.
+     * `industrial_env_policy`: EPA/DOE/grid/chemical/environmental/industrial safety compliance.
+     * `venture_capital_cycle`: broad VC fund raises, macro private-market valuations & funding cycles.
+     Populate `affected_tracks` with 0..2 DIRECTLY revenue- or supply-chain-exposed INVESTABLE_TRACKS slugs ONLY (e.g. consumer subscription click-to-cancel does NOT affect B2B `cloud_enterprise_it`; minors social-media laws do NOT affect `cybersecurity`).
+4. Buy-Side Fundamental Polarity (judge net impact on `wind_slug` REVENUE, DEMAND, PRICING POWER, or MARGINS — NOT headline mood!):
    - `event_outcome="positive_expansion"` <-> `direction_for_wind="tailwind"` (never `signal_dimension="headwind_fade"`).
-   - `event_outcome="negative_setback"` <-> `direction_for_wind="headwind"` (downsized IPO, down-round, funding contraction, forced fee reversal due to backlash, layoffs, hacks, bans, crashes, crackdowns). Use `signal_dimension="headwind_fade"`, `"supply_policy"`, or `"vc_capital"`.
-   - `event_outcome="neutral_factual"` <-> `direction_for_wind="neutral"` (purely informational filing/announcement with no clear positive or negative impact).
-   - NEVER misclassify downsized IPOs, forced rollbacks, or PR crises as positive VC or PMF!
-5. Return STRICT JSON ONLY matching:
+   - `event_outcome="negative_setback"` <-> `direction_for_wind="headwind"` (use `"headwind_fade"`, `"supply_policy"`, or `"vc_capital"`).
+   - `event_outcome="neutral_factual"` <-> `direction_for_wind="neutral"` (informational/stabilizing/speculative backdrop).
+   - Mandatory buy-side counter-examples:
+     * Major enterprise cyberattack/breach (e.g. IHG, MGM) -> `tailwind` (`organic_pmf` or `supply_policy`) for `cybersecurity` (demand catalyst), NEVER headwind.
+     * Government/Fed/FDIC rescue or depositor backstop (e.g. SVB March 12 backstop) -> `neutral_factual`/`neutral` (risk stabilization), NEVER stacked as a second collapse headwind.
+     * Pure secondary-market price spikes or government asset auctions (e.g. BTC price doubling, US marshals auctioning seized BTC) -> `neutral_factual`/`neutral`, NEVER `organic_pmf`.
+     * Distressed heavy losses + founder/insider bailout cash (e.g. Asana loss + CEO cash injection) -> `negative_setback`/`headwind` or `neutral`, NEVER positive `vc_capital`.
+     * Big-tech efficiency/margin-repair layoffs (e.g. Meta "Year of Efficiency") -> `neutral_factual`/`neutral` (`incumbent_pivot`) unless accompanied by explicit demand/revenue collapse.
+     * Minors social-media restrictions / ad-targeting bans (e.g. Utah law, CA AB 2273) -> `headwind` on `consumer_internet`, NEVER tailwind and NEVER affecting `cybersecurity`.
+5. `impact_scope`:
+   - `ecosystem_wide`: global or US-federal structural shift, flagship/hyperscaler release, systemic bank run, >=$500M event.
+   - `localized_or_isolated`: single non-US country temporary order (e.g. Italy ChatGPT ban), single US state bill, single mid-size company incident.
+6. `event_key`: canonical lowercase slug `YYYY-MM_<subject>_<action>` (e.g. `2023-03_italy_chatgpt_ban`, `2023-03_svb_collapse`, `2023-03_coinbase_sec_wells`) so multiple outlets covering the same event converge into one cluster.
+7. Return STRICT JSON ONLY matching:
 {{
   "results": [
     {{
@@ -111,12 +135,14 @@ Rules:
       "one_line_fact": "<=160 chars neutral factual sentence",
       "entity_layer": "{layers_str}",
       "wind_slug": "<exact slug from INVESTABLE_TRACKS if layer=track else EXOGENOUS_RADARS>",
-      "affected_tracks": ["<0..3 slugs from INVESTABLE_TRACKS>"],
+      "affected_tracks": ["<0..2 directly exposed slugs from INVESTABLE_TRACKS>"],
       "signal_dimension": "{dims_str}",
       "event_outcome": "{outs_str}",
       "direction_for_wind": "{dirs_str}",
       "materiality_tier": "{mats_str}",
+      "impact_scope": "{scopes_str}",
       "novelty_tier": "{novs_str}",
+      "event_key": "<YYYY-MM_subject_action>",
       "entities": ["Entity1", "Entity2"]
     }}
   ]
@@ -124,10 +150,13 @@ Rules:
 
 
 def prefilter_raw_item(item: dict[str, Any]) -> tuple[bool, str]:
-    """0-Token deterministic filter dropping promos, homelab/consumer fluff, and tiny blurbs."""
+    """0-Token deterministic filter dropping promos, podcast/video URLs, homelab fluff, and tiny blurbs."""
     title = str(item.get("title") or "").strip()
     body = str(item.get("body_text") or "").strip()
+    url = str(item.get("url") or "").strip().lower()
     provider = str(item.get("source_provider") or "").strip()
+    if any(seg in url for seg in _BLOCKED_URL_SEGMENTS):
+        return False, "prefilter_media_format"
     if not title or len(title) < 3:
         return False, "prefilter_empty_title"
     lower_t = title.lower()
@@ -147,13 +176,21 @@ def _normalize_slug(raw_slug: str) -> str:
     return _SLUG_CLEAN_RE.sub("_", str(raw_slug or "").strip().lower()).strip("_")[:64]
 
 
-def _compute_cluster_key(wind_slug: str, signal_dim: str, entities: list[str], one_line: str) -> str:
+def _normalize_event_key(raw_key: str, published_at: str, entities: list[str], one_line: str) -> str:
+    norm = _normalize_slug(raw_key)
+    if len(norm) >= 6:
+        return norm[:64]
+    ym = published_at[:7] if len(published_at) >= 7 else "0000-00"
     if entities:
-        stem = _SLUG_CLEAN_RE.sub("_", entities[0].strip().lower()).strip("_")[:24]
+        stem = _normalize_slug("_".join(entities[:2]))[:32]
     else:
         words = _NON_WORD_RE.sub(" ", one_line.lower()).split()[:4]
-        stem = "_".join(words)[:24]
-    return hashlib.sha256(f"{wind_slug}|{signal_dim}|{stem}".encode("utf-8")).hexdigest()[:12]
+        stem = "_".join(words)[:32]
+    return f"{ym}_{stem}".strip("_")
+
+
+def _compute_cluster_key(event_key: str, wind_slug: str, signal_dim: str) -> str:
+    return hashlib.sha256(f"{event_key}|{wind_slug}|{signal_dim}".encode("utf-8")).hexdigest()[:12]
 
 
 def _make_fact_id(item_id: str, one_line_fact: str) -> str:
@@ -214,6 +251,7 @@ def validate_and_normalize_extraction(
         outcome = str(entry.get("event_outcome") or "").strip().lower()
         direction = str(entry.get("direction_for_wind") or "").strip().lower()
         materiality = str(entry.get("materiality_tier") or "").strip().lower()
+        impact_scope = str(entry.get("impact_scope") or "").strip().lower()
         novelty = str(entry.get("novelty_tier") or "").strip().lower()
 
         if (
@@ -222,6 +260,7 @@ def validate_and_normalize_extraction(
             or outcome not in EVENT_OUTCOMES
             or direction not in WIND_DIRECTIONS
             or materiality not in MATERIALITY_TIERS
+            or impact_scope not in IMPACT_SCOPES
             or novelty not in NOVELTY_TIERS
         ):
             status_updates.append((item_id, "rejected", "rejected_invalid_enum"))
@@ -270,13 +309,20 @@ def validate_and_normalize_extraction(
             one_line = one_line[:197].rstrip() + "..."
 
         raw_affected = entry.get("affected_tracks") if isinstance(entry.get("affected_tracks"), list) else []
-        affected_tracks = (
-            [s for s in dict.fromkeys(_normalize_slug(str(x)) for x in raw_affected) if s in INVESTABLE_TRACKS][:3]
-            if layer == "exogenous"
-            else []
-        )
+        if layer == "exogenous":
+            allowed_tracks = EXOGENOUS_SPILLOVER_RULES.get(wind_slug, {})
+            affected_tracks = [
+                s
+                for s in dict.fromkeys(_normalize_slug(str(x)) for x in raw_affected)
+                if s in INVESTABLE_TRACKS and s in allowed_tracks
+            ][:2]
+        else:
+            affected_tracks = []
         raw_entities = entry.get("entities") if isinstance(entry.get("entities"), list) else []
         entities = [str(e).strip()[:50] for e in raw_entities if str(e).strip()][:6]
+        event_key = _normalize_event_key(
+            str(entry.get("event_key") or ""), str(src["published_at"]), entities, one_line
+        )
 
         # System metadata ALWAYS overrides any LLM output
         facts.append(
@@ -299,7 +345,9 @@ def validate_and_normalize_extraction(
                 entities_json=json.dumps(entities, ensure_ascii=False),
                 novelty_tier=novelty,
                 engagement_score=float(src["engagement_score"]) if src.get("engagement_score") is not None else None,
-                cluster_key=_compute_cluster_key(wind_slug, dim, entities, one_line),
+                cluster_key=_compute_cluster_key(event_key, wind_slug, dim),
+                impact_scope=impact_scope,
+                event_key=event_key,
                 url=str(src.get("url") or ""),
                 model_tag=model_tag,
             )
@@ -340,7 +388,7 @@ def _render_extract_summary_md(report: dict[str, Any]) -> str:
     st = report["stats"]
     usage = report.get("llm_usage") or {}
     lines = [
-        f"# Intel Hub Extraction Report V3.1.1 ({report['window_start']} .. {report['window_end']})",
+        f"# Intel Hub Extraction Report V3.1.2 ({report['window_start']} .. {report['window_end']})",
         "",
         f"- **DB Path**: `{report['db_path']}` | **Dry Run**: `{report['dry_run']}`",
         f"- **Pending**: `{st['pending_loaded']}` | **Prefilter Dropped**: `{st['prefilter_dropped']}` | **Micro-Noise Dropped**: `{st['discarded_micro_noise']}`",
@@ -462,7 +510,7 @@ def extract_window(
     report_path = out_dir / "report.json"
 
     report: dict[str, Any] = {
-        "schema_version": "2.0.0",
+        "schema_version": "2.1.0",
         "db_path": str(db_path.resolve()),
         "window_start": start_date[:10],
         "window_end": end_date[:10],
@@ -508,6 +556,8 @@ def apply_extraction_report(db_path: Path, report_path: Path) -> dict[str, Any]:
             novelty_tier=str(f["novelty_tier"]),
             engagement_score=float(f["engagement_score"]) if f.get("engagement_score") is not None else None,
             cluster_key=str(f["cluster_key"]),
+            impact_scope=str(f.get("impact_scope") or "ecosystem_wide"),
+            event_key=str(f.get("event_key") or ""),
             url=str(f.get("url") or ""),
             model_tag=str(f.get("model_tag") or ""),
         )

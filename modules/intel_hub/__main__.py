@@ -1,4 +1,4 @@
-"""CLI entrypoint for modules/intel_hub (V3.1.1 pluggable real-world intel hub & rater)."""
+"""CLI entrypoint for modules/intel_hub (V3.1.2 pluggable real-world intel hub & rater)."""
 
 from __future__ import annotations
 
@@ -13,7 +13,13 @@ from modules.core_store.manifest import atomic_write_text
 from .adapters import build_default_adapters, build_manual_item
 from .extractor import apply_extraction_report, extract_window
 from .rater import rate_window, render_rating_board_markdown
-from .schema import get_hub_status, reset_lab_db, resolve_intel_db_path, upsert_raw_items
+from .schema import (
+    get_hub_status,
+    reset_lab_db,
+    reset_lab_extractions,
+    resolve_intel_db_path,
+    upsert_raw_items,
+)
 
 
 def _add_common_args(p: argparse.ArgumentParser) -> None:
@@ -47,6 +53,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_ext.add_argument("--sources", nargs="*", default=None)
     p_ext.add_argument("--dry-run", action="store_true", default=True)
     p_ext.add_argument("--apply", action="store_true", help="Write directly to SQLite after extraction")
+    p_ext.add_argument(
+        "--reset-lab-extractions",
+        action="store_true",
+        help="Preserve raw_intel_items and reset triage/facts/snapshots before extracting (lab mode only)",
+    )
 
     p_app = sub.add_parser("apply", help="Commit a dry-run extraction report.json with 0 LLM calls")
     _add_common_args(p_app)
@@ -58,6 +69,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rate.add_argument("--end", required=True)
     p_rate.add_argument("--save", action="store_true")
     p_rate.add_argument("--out-md", default=None)
+    p_rate.add_argument("--no-macro-bridge", action="store_true", help="Disable read-only L0 macro_series.sqlite injection")
 
     p_man = sub.add_parser("ingest-manual", help="Ingest a manual or external-AI-supplied article")
     _add_common_args(p_man)
@@ -102,6 +114,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if errors < len(selected) else 1
 
     if args.command == "extract":
+        if args.reset_lab_extractions:
+            if args.mode != "lab":
+                raise ValueError("--reset-lab-extractions is only allowed when --mode lab")
+            reset_lab_extractions(db_path)
         report = extract_window(
             cfg, db_path, args.start, args.end, batch_size=args.batch_size, tier=args.tier, dry_run=(not args.apply), sources=args.sources
         )
@@ -114,7 +130,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "rate":
-        res = rate_window(db_path, args.start, args.end, save=args.save)
+        macro_db_path = None if args.no_macro_bridge else (cfg.metrics_db_dir / "macro_series.sqlite")
+        res = rate_window(db_path, args.start, args.end, save=args.save, macro_db_path=macro_db_path)
         md = render_rating_board_markdown(res)
         if args.out_md:
             atomic_write_text(Path(args.out_md), md)
@@ -123,15 +140,16 @@ def main(argv: list[str] | None = None) -> int:
                 {
                     "window": f"{res['window_start']}..{res['window_end']}",
                     "facts_considered": res["facts_considered"],
+                    "macro_facts_injected": res["macro_facts_injected"],
                     "propagated_exogenous_links": res["propagated_exogenous_links"],
                     "saved_snapshots": res["saved_snapshots"],
                     "out_md": args.out_md,
                     "top5_tracks": [
-                        {"tier": c["rating_tier"], "net": c["net_index"], "tw": c["tailwind_score"], "hw": c["headwind_alert"], "slug": c["wind_slug"], "src": c["source_diversity"]}
+                        {"tier": c["rating_tier"], "flags": c["flags"], "net": c["net_index"], "tw": c["tailwind_score"], "hw": c["headwind_alert"], "slug": c["wind_slug"], "src": c["source_diversity"]}
                         for c in res["track_cards"][:5]
                     ],
                     "exogenous": [
-                        {"tier": c["rating_tier"], "net": c["net_index"], "tw": c["tailwind_score"], "hw": c["headwind_alert"], "slug": c["wind_slug"], "src": c["source_diversity"]}
+                        {"tier": c["rating_tier"], "flags": c["flags"], "net": c["net_index"], "tw": c["tailwind_score"], "hw": c["headwind_alert"], "slug": c["wind_slug"], "src": c["source_diversity"]}
                         for c in res["exogenous_cards"]
                     ],
                 },

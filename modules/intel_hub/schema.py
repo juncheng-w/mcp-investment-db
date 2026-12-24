@@ -1,4 +1,4 @@
-"""SQLite storage layer for modules/intel_hub (V3.1.1 WAL schema & PoT reads)."""
+"""SQLite storage layer for modules/intel_hub (V3.1.2 WAL schema & PoT reads)."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from modules.core_store.logging_utils import utc_now_iso
 from .models import (
     ENTITY_LAYERS,
     EVENT_OUTCOMES,
+    IMPACT_SCOPES,
     MATERIALITY_TIERS,
     NOVELTY_TIERS,
     RATING_TIERS,
@@ -72,6 +73,8 @@ CREATE TABLE IF NOT EXISTS atomic_facts (
     novelty_tier TEXT NOT NULL CHECK (novelty_tier IN ({_sql_in(NOVELTY_TIERS)})),
     engagement_score REAL,
     cluster_key TEXT NOT NULL,
+    impact_scope TEXT NOT NULL DEFAULT 'ecosystem_wide' CHECK (impact_scope IN ({_sql_in(IMPACT_SCOPES)})),
+    event_key TEXT NOT NULL DEFAULT '',
     url TEXT NOT NULL DEFAULT '',
     model_tag TEXT NOT NULL DEFAULT ''
 );
@@ -97,6 +100,7 @@ CREATE TABLE IF NOT EXISTS wind_snapshots (
     headwind_count INTEGER NOT NULL,
     neutral_count INTEGER NOT NULL,
     top_facts_json TEXT NOT NULL,
+    flags_json TEXT NOT NULL DEFAULT '[]',
     generated_at TEXT NOT NULL,
     PRIMARY KEY (window_start, window_end, entity_layer, wind_slug)
 );
@@ -128,6 +132,34 @@ def reset_lab_db(db_path: Path) -> None:
             p.unlink()
 
 
+def reset_lab_extractions(db_path: Path) -> dict[str, int]:
+    """Preserve raw_intel_items while resetting triage status and rebuilding derived tables (lab only)."""
+    resolved = db_path.resolve()
+    if _LAB_SUBDIR not in resolved.parts:
+        raise ValueError(f"Refusing to reset intel extractions outside {_LAB_SUBDIR}: {resolved}")
+    if not resolved.is_file():
+        init_intel_db(resolved)
+        return {"reset_raw_items": 0}
+    conn = _connect(resolved)
+    try:
+        conn.execute("BEGIN")
+        cur = conn.execute(
+            "UPDATE raw_intel_items SET triage_status = 'pending', discard_reason = NULL"
+        )
+        reset_count = cur.rowcount if cur.rowcount > 0 else 0
+        conn.execute("DROP TABLE IF EXISTS atomic_facts")
+        conn.execute("DROP TABLE IF EXISTS wind_snapshots")
+        conn.commit()
+        conn.executescript(INTEL_SCHEMA_DDL)
+        conn.commit()
+        return {"reset_raw_items": reset_count}
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
 def _connect(db_path: Path) -> sqlite3.Connection:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path), timeout=20.0)
@@ -138,15 +170,22 @@ def _connect(db_path: Path) -> sqlite3.Connection:
 
 
 def init_intel_db(db_path: Path) -> Path:
-    """Create V3.1.1 intel_hub tables idempotently and guard against stale V3.1.0 schemas."""
+    """Create V3.1.2 intel_hub tables idempotently and guard against stale schemas."""
     resolved = db_path.resolve()
     conn = _connect(resolved)
     try:
         conn.executescript(INTEL_SCHEMA_DDL)
         cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(atomic_facts)").fetchall()}
-        if "entity_layer" not in cols or "materiality_tier" not in cols:
+        snap_cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(wind_snapshots)").fetchall()}
+        if (
+            "entity_layer" not in cols
+            or "materiality_tier" not in cols
+            or "impact_scope" not in cols
+            or "event_key" not in cols
+            or "flags_json" not in snap_cols
+        ):
             raise RuntimeError(
-                f"Stale intel_hub schema at {resolved}; pass --reset-lab-db in lab mode to rebuild cleanly."
+                f"Stale intel_hub schema at {resolved}; pass --reset-lab-extractions (preserves raw items) or --reset-lab-db in lab mode."
             )
         conn.commit()
     finally:
@@ -254,8 +293,8 @@ def apply_extraction_results(
                     one_line_fact, entity_layer, signal_dimension, direction_for_wind,
                     materiality_tier, event_outcome, wind_slug, wind_label,
                     affected_tracks_json, entities_json, novelty_tier,
-                    engagement_score, cluster_key, url, model_tag
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    engagement_score, cluster_key, impact_scope, event_key, url, model_tag
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     f.fact_id,
@@ -277,6 +316,8 @@ def apply_extraction_results(
                     f.novelty_tier,
                     f.engagement_score,
                     f.cluster_key,
+                    f.impact_scope,
+                    f.event_key,
                     f.url,
                     f.model_tag,
                 ),
@@ -333,8 +374,8 @@ def save_wind_snapshots(db_path: Path, cards: Sequence[WindRatingCard]) -> int:
                     rating_tier, tailwind_score, headwind_alert, net_index,
                     dim_scores_json, source_diversity, fact_count,
                     tailwind_count, headwind_count, neutral_count,
-                    top_facts_json, generated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    top_facts_json, flags_json, generated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     card.window_start,
@@ -353,6 +394,7 @@ def save_wind_snapshots(db_path: Path, cards: Sequence[WindRatingCard]) -> int:
                     card.headwind_count,
                     card.neutral_count,
                     json.dumps(card.top_facts, ensure_ascii=False),
+                    json.dumps(card.flags, ensure_ascii=False),
                     now_iso,
                 ),
             )

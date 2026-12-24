@@ -1,8 +1,8 @@
-"""Controlled vocabularies and immutable dataclasses for modules/intel_hub (V3.1.1)."""
+"""Controlled vocabularies and immutable dataclasses for modules/intel_hub (V3.1.2)."""
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 SOURCE_GRADES: tuple[str, ...] = ("A", "B", "C")
@@ -30,6 +30,8 @@ WIND_DIRECTIONS: tuple[str, ...] = ("tailwind", "headwind", "neutral")
 
 MATERIALITY_TIERS: tuple[str, ...] = ("industry_moving", "company_material", "micro_noise")
 
+IMPACT_SCOPES: tuple[str, ...] = ("ecosystem_wide", "localized_or_isolated")
+
 EVENT_OUTCOMES: tuple[str, ...] = ("positive_expansion", "negative_setback", "neutral_factual")
 
 NOVELTY_TIERS: tuple[str, ...] = ("breakthrough", "material_update", "routine")
@@ -56,12 +58,62 @@ INVESTABLE_TRACKS: dict[str, str] = {
     "climate_energy": "Clean Energy, Grid Transition & Industrial Decarbonization",
 }
 
-# Layer B: Exogenous macro / policy / capital radars (ranked in Table 2 & propagated via affected_tracks)
+# Layer B: Exogenous macro / policy / capital radars (ranked in Table 2 & propagated via whitelist)
 EXOGENOUS_RADARS: dict[str, str] = {
     "export_controls_geopolitics": "Export Controls, Trade Sanctions & Tech Geopolitics",
     "monetary_banking_macro": "Monetary Policy, Banking Stress & Macro Liquidity",
-    "antitrust_platform_regulation": "Antitrust, Privacy & Platform Regulation",
+    "antitrust_platform_regulation": "Big-Tech Antitrust, Ad-Tech & Platform Privacy Regulation",
+    "financial_crypto_enforcement": "Financial, Securities, Fintech & Crypto Enforcement",
+    "industrial_env_policy": "Industrial, Energy, Environmental & Safety Compliance",
     "venture_capital_cycle": "Venture Capital & Private-Market Funding Cycle",
+}
+
+# SSOT hard allowlist & spillover weights (direct=0.65, indirect=0.30, unlisted=blocked)
+EXOGENOUS_SPILLOVER_RULES: dict[str, dict[str, float]] = {
+    "export_controls_geopolitics": {
+        "ai_silicon_hardware": 0.65,
+        "memory_semiconductors": 0.65,
+        "defense_aerospace": 0.65,
+        "cloud_enterprise_it": 0.30,
+        "autonomous_ev": 0.30,
+        "climate_energy": 0.30,
+    },
+    "monetary_banking_macro": {
+        "fintech_payments": 0.65,
+        "cloud_enterprise_it": 0.65,
+        "crypto_blockchain": 0.65,
+        "biotech_health": 0.30,
+        "consumer_internet": 0.30,
+        "autonomous_ev": 0.30,
+    },
+    "antitrust_platform_regulation": {
+        "consumer_internet": 0.65,
+        "generative_ai_models": 0.65,
+        "cloud_enterprise_it": 0.30,
+        "fintech_payments": 0.30,
+    },
+    "financial_crypto_enforcement": {
+        "crypto_blockchain": 0.65,
+        "fintech_payments": 0.65,
+    },
+    "industrial_env_policy": {
+        "climate_energy": 0.65,
+        "data_center_power": 0.65,
+        "autonomous_ev": 0.65,
+        "biotech_health": 0.30,
+        "defense_aerospace": 0.30,
+        "memory_semiconductors": 0.30,
+    },
+    "venture_capital_cycle": {
+        "generative_ai_models": 0.30,
+        "cloud_enterprise_it": 0.30,
+        "fintech_payments": 0.30,
+        "biotech_health": 0.30,
+        "autonomous_ev": 0.30,
+        "cybersecurity": 0.30,
+        "ai_silicon_hardware": 0.30,
+        "crypto_blockchain": 0.30,
+    },
 }
 
 
@@ -109,6 +161,8 @@ class AtomicFact:
     cluster_key: str
     url: str
     model_tag: str
+    impact_scope: str = "ecosystem_wide"
+    event_key: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -136,6 +190,8 @@ class WindRatingCard:
     neutral_count: int
     top_facts: list[dict[str, Any]]
     background_facts: list[dict[str, Any]]
+    flags: list[str] = field(default_factory=list)
+    unique_directional_events: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
