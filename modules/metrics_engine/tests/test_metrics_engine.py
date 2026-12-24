@@ -1308,6 +1308,129 @@ class MetricsEngineTestCase(unittest.TestCase):
         self.assertIsNotNone(snap_cme["ev_ebit"])
         self.assertIsNone(snap_cme["ev_ebitda"])  # 不得回退旧 FY2025 制造 ev_ebitda > ev_ebit
 
+    def test_first_filing_date_preserves_original_release_and_latest_restated_value(self) -> None:
+        """RFC-007: 比较期副本不得将 filing_date 推迟 1 年，同时数值仍取最新重述口径。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            cf_path = Path(tmp) / "companyfacts.json"
+            cf_path.write_text(
+                json.dumps(
+                    {
+                        "facts": {
+                            "us-gaap": {
+                                "Revenues": {
+                                    "units": {
+                                        "USD": [
+                                            # 2023-04-30 季报：原报 2023-05-26，比较期副本 2024-05-29（含轻微重述）
+                                            {"start": "2023-01-30", "end": "2023-04-30", "val": 7_192_000_000, "form": "10-Q", "fp": "Q1", "filed": "2023-05-26"},
+                                            {"start": "2023-01-30", "end": "2023-04-30", "val": 7_200_000_000, "form": "10-Q", "fp": "Q1", "filed": "2024-05-29"},
+                                            # 异常脏日期（filed < period_end_date），必须忽略
+                                            {"start": "2023-01-30", "end": "2023-04-30", "val": 7_192_000_000, "form": "10-Q", "fp": "Q1", "filed": "2023-04-01"},
+                                            # 年报原报 2024-02-21，次年比较期 2025-02-26；以及 10-K 中 fp='FY' 错标 3 个月记录
+                                            {"start": "2023-01-30", "end": "2024-01-28", "val": 60_922_000_000, "form": "10-K", "fp": "FY", "filed": "2024-02-21"},
+                                            {"start": "2023-01-30", "end": "2024-01-28", "val": 60_922_000_000, "form": "10-K", "fp": "FY", "filed": "2025-02-26"},
+                                            {"start": "2023-10-30", "end": "2024-01-28", "val": 22_103_000_000, "form": "10-K", "fp": "FY", "filed": "2024-02-20"},
+                                            # 非 Q4（Q3 2023-10-29）的 10-K fp='FY' 3 个月错标记录，必须被跳过以免遮蔽真实 10-Q 首报日 2023-11-21
+                                            {"start": "2023-07-31", "end": "2023-10-29", "val": 18_120_000_000, "form": "10-K", "fp": "FY", "filed": "2023-11-10"},
+                                            {"start": "2023-07-31", "end": "2023-10-29", "val": 18_120_000_000, "form": "10-Q", "fp": "Q3", "filed": "2023-11-21"},
+                                            {"start": "2023-01-30", "end": "2023-10-29", "val": 38_819_000_000, "form": "10-Q", "fp": "Q3", "filed": "2023-11-21"},
+                                        ]
+                                    }
+                                }
+                            }
+                        }
+                    }
+                ),
+                encoding="utf-8",
+            )
+            ann, qtr = parse_company_facts(cf_path, min_year=2023)
+            ann_map = {r["period_end_date"]: r for r in ann}
+            qtr_map = {r["period_end_date"]: r for r in qtr}
+
+            # 季度：filing_date 恢复原报日 2023-05-26，但 val 保留最新重述值 7.20B
+            self.assertEqual(qtr_map["2023-04-30"]["filing_date"], "2023-05-26")
+            self.assertEqual(qtr_map["2023-04-30"]["revenue"], 7_200_000_000.0)
+
+            # 年度：filing_date 恢复原报日 2024-02-21（不被 2025-02-26 覆盖）
+            self.assertEqual(ann_map["2024-01-28"]["filing_date"], "2024-02-21")
+            # Q3：验证非 Q4 10-K fp='FY' 3 个月错标记录 2023-11-10 已被跳过，返回真实 10-Q 首报日 2023-11-21
+            self.assertEqual(qtr_map["2023-10-29"]["filing_date"], "2023-11-21")
+            # Q4：优先对齐年报首报日 2024-02-21，忽略 10-K fp='FY' 的 3 个月错标记录 2024-02-20
+            self.assertEqual(qtr_map["2024-01-28"]["fiscal_period"], "Q4")
+            self.assertEqual(qtr_map["2024-01-28"]["filing_date"], "2024-02-21")
+
+    def test_segmented_cogs_prefers_closest_revenue_when_original_10q_missing(self) -> None:
+        """RFC-007 回归：缺失原报 10-Q 时，不得因新文件披露日更近而把 0.5% 相近的 Q3 成本错配给 Q2。"""
+        from modules.metrics_engine.xbrl_parser import _extract_segmented_cost_of_revenue_from_filings
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp)
+            q_dir = vault / "sec" / "10-Q"
+            q_dir.mkdir(parents=True)
+            # 模拟 ORCL 磁盘仅含 2025-12-11 (Q2 FY25 比较期 rev=14059, COGS=4085) 与 2026-03-11 (Q3 FY25 rev=14130, COGS=4195)
+            (q_dir / "2025-12-11_10-Q.txt").write_text(
+                "\n".join(
+                    [
+                        "FilingDate: 2025-12-11",
+                        "Total revenues",
+                        "14,059",
+                        "Operating expenses:",
+                        "Cloud services and license support",
+                        "2,746",
+                        "Services",
+                        "172",
+                        "Hardware",
+                        "1,167",
+                        "Sales and marketing",
+                        "2,000",
+                        "Total operating expenses",
+                        "6,085",
+                        "Operating income",
+                        "7,974",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            (q_dir / "2026-03-11_10-Q.txt").write_text(
+                "\n".join(
+                    [
+                        "FilingDate: 2026-03-11",
+                        "Total revenues",
+                        "14,130",
+                        "Operating expenses:",
+                        "Cloud services and license support",
+                        "2,882",
+                        "Services",
+                        "197",
+                        "Hardware",
+                        "1,116",
+                        "Sales and marketing",
+                        "2,000",
+                        "Total operating expenses",
+                        "6,195",
+                        "Operating income",
+                        "7,935",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            q_rows = [
+                {
+                    "period_type": "quarterly",
+                    "fiscal_year": 2025,
+                    "fiscal_period": "Q2",
+                    "period_end_date": "2024-11-30",
+                    "filing_date": "2024-12-10",  # 原报日磁盘不存在
+                    "revenue": 14_059_000_000.0,
+                    "cost_of_revenue": None,
+                    "gross_profit": None,
+                }
+            ]
+            filled = _extract_segmented_cost_of_revenue_from_filings(vault, [], q_rows)
+            self.assertEqual(filled, 1)
+            self.assertEqual(q_rows[0]["cost_of_revenue"], 4_085_000_000.0)
+            self.assertEqual(q_rows[0]["gross_profit"], 9_974_000_000.0)
+
+
 
 if __name__ == "__main__":
     unittest.main()

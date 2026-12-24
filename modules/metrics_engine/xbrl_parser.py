@@ -309,6 +309,54 @@ def _dedupe_best_by_period(
     return selected
 
 
+def _collect_first_filed_dates(
+    facts_root: dict[str, Any], anchor_fields: tuple[str, ...]
+) -> tuple[dict[str, str], dict[str, str]]:
+    """收集每个财年/单季截止日最早的合法披露日（避免比较期副本覆盖原报日期导致滞后 1–2 年）。
+
+    返回 (first_filed_fy, first_filed_q)，仅保留 form 合法且 filed >= period_end_date 的记录；
+    同时复用 _dedupe_best_by_period 的年报/fp='FY' 防错标规则。
+    """
+    first_fy: dict[str, str] = {}
+    first_q: dict[str, str] = {}
+
+    for field_name in anchor_fields:
+        tags = FLOW_TAGS.get(field_name, ())
+        for tag in tags:
+            items = _get_tag_items(facts_root, tag, field_name)
+            for item in items:
+                form = str(item.get("form") or "")
+                if form not in _VALID_FORMS:
+                    continue
+                if item.get("val") is None:
+                    continue
+                end_s = item.get("end")
+                start_s = item.get("start")
+                end_d = _parse_date(end_s)
+                start_d = _parse_date(start_s)
+                if end_d is None or start_d is None:
+                    continue
+                filed_s = str(item.get("filed") or "").strip()[:10]
+                if _parse_date(filed_s) is None or filed_s < end_s:
+                    continue
+                bucket = _classify_duration((end_d - start_d).days)
+                if bucket == "fy":
+                    if form not in _ANNUAL_FORMS:
+                        continue
+                    prev = first_fy.get(end_s)
+                    if prev is None or filed_s < prev:
+                        first_fy[end_s] = filed_s
+                elif bucket == "q":
+                    fp = str(item.get("fp") or "")
+                    if form in _ANNUAL_FORMS and fp.upper() == "FY":
+                        continue
+                    prev = first_q.get(end_s)
+                    if prev is None or filed_s < prev:
+                        first_q[end_s] = filed_s
+
+    return first_fy, first_q
+
+
 def _lookup_instant_near(
     instant_map: dict[tuple[str, str], dict[str, Any]], end_date_str: str, max_diff_days: int = 7
 ) -> float | None:
@@ -598,6 +646,8 @@ def _extract_segmented_cost_of_revenue_from_filings(
     ticker_vault: Path,
     annual_rows: list[dict[str, Any]],
     quarterly_rows: list[dict[str, Any]],
+    *,
+    latest_filed_by_key: dict[tuple[str, str], str] | None = None,
 ) -> int:
     """
     针对软件/云企业（如 Oracle）未在 SEC standard XBRL 报出单行 CostOfRevenue / GrossProfit、
@@ -760,22 +810,33 @@ def _extract_segmented_cost_of_revenue_from_filings(
     if not filing_tables:
         return 0
 
-    def _match_row_to_tables(row: dict[str, Any], *, want_10k: bool) -> float | None:
+    def _match_row_to_tables(
+        row: dict[str, Any], *, want_10k: bool
+    ) -> float | None:
         xbrl_rev = float(row["revenue"])
         fdate = str(row.get("filing_date") or "")
-        # 优先匹配披露日相同的文件与第 0 列
-        candidates = sorted(
-            [tb for tb in filing_tables if tb["is_10k"] == want_10k],
-            key=lambda tb: (1 if fdate and tb["filing_date"] == fdate else 0, tb["filing_date"]),
-            reverse=True,
-        )
-        for tb in candidates:
+        match_dates = {fdate} if fdate else set()
+        if latest_filed_by_key is not None:
+            alt = latest_filed_by_key.get(
+                (str(row.get("period_type") or ""), str(row.get("period_end_date") or ""))
+            )
+            if alt:
+                match_dates.add(alt)
+        # 优先匹配原报/最新比较期披露日；若未命中精确披露日，按营收相对误差最小优先（防 0.5% 相近季报串表）
+        best: tuple[int, float, str, float] | None = None
+        for tb in filing_tables:
+            if tb["is_10k"] != want_10k:
+                continue
+            exact_fdate = 1 if (match_dates and tb["filing_date"] in match_dates) else 0
             for col in tb["cols"]:
                 for scale in (1_000_000.0, 1_000.0):
                     cand_rev = col["rev_raw"] * scale
-                    if abs(cand_rev - xbrl_rev) / max(xbrl_rev, 1.0) <= 0.015:
-                        return col["cogs_raw"] * scale
-        return None
+                    rel_err = abs(cand_rev - xbrl_rev) / max(xbrl_rev, 1.0)
+                    if rel_err <= 0.015:
+                        score = (exact_fdate, -rel_err, tb["filing_date"], col["cogs_raw"] * scale)
+                        if best is None or score[:3] > best[:3]:
+                            best = score
+        return best[3] if best is not None else None
 
     filled = 0
     for row in annual_rows:
@@ -999,6 +1060,12 @@ def parse_company_facts(
         for field, tags in INSTANT_TAGS.items()
     }
 
+    # 收集每个周期的最早合法披露日，供 Point-in-Time 防未来函数过滤使用；
+    # 数值（val）仍由 _dedupe_best_by_period 取最新 filed，以保留会计重述修正。
+    first_filed_fy, first_filed_q = _collect_first_filed_dates(
+        facts_root, ("revenue", "operating_income", "net_income")
+    )
+
     # 收集所有以核心利润表科目（revenue 或 operating_income 或 net_income）锚定的年度与季度截止日
     # 提前多纳入 min_year - 1 以便跨年财年（如 ORCL 5月）推导 min_year Q3 现金流，最终落盘再按 min_year 过滤
     fy_dates_meta: dict[str, dict[str, Any]] = {}
@@ -1112,6 +1179,12 @@ def parse_company_facts(
             return end_d.year - 1
         return end_d.year
 
+    def _valid_meta_filed(meta_obj: dict[str, Any], period_end_s: str) -> str | None:
+        raw = str(meta_obj.get("filed") or "").strip()[:10]
+        if _parse_date(raw) is None or raw < period_end_s:
+            return None
+        return raw
+
     annual_rows: list[dict[str, Any]] = []
     for end_s in sorted(fy_dates_meta.keys()):
         meta = fy_dates_meta[end_s]
@@ -1151,7 +1224,7 @@ def parse_company_facts(
                 "fiscal_year": fy_year,
                 "fiscal_period": "FY",
                 "period_end_date": end_s,
-                "filing_date": meta.get("filed") or None,
+                "filing_date": first_filed_fy.get(end_s) or _valid_meta_filed(meta, end_s),
                 "source": "sec_edgar",
                 "revenue": rev,
                 "cost_of_revenue": cor,
@@ -1245,6 +1318,11 @@ def parse_company_facts(
         bs = assemble_balance_sheet(end_s)
         fy_y, fp_q = infer_fiscal_year_and_quarter(end_s)
         meta = q_dates_meta.get(end_s) or fy_dates_meta.get(end_s) or {}
+        q_filing_date = (
+            (first_filed_fy.get(end_s) or first_filed_q.get(end_s))
+            if fp_q == "Q4"
+            else (first_filed_q.get(end_s) or first_filed_fy.get(end_s))
+        ) or _valid_meta_filed(meta, end_s)
 
         # 若为 Q4 且缺乏单季股数，直接沿用该财年年报股数（加权平均股数近似）
         q_shares = quarterly_flows["diluted_shares"].get(end_s)
@@ -1259,7 +1337,7 @@ def parse_company_facts(
                 "fiscal_year": fy_y,
                 "fiscal_period": fp_q,
                 "period_end_date": end_s,
-                "filing_date": meta.get("filed") or None,
+                "filing_date": q_filing_date,
                 "source": "sec_edgar",
                 "revenue": rev,
                 "cost_of_revenue": cor,
@@ -1280,8 +1358,19 @@ def parse_company_facts(
         )
 
     if ticker_vault is not None:
+        latest_filed_by_key: dict[tuple[str, str], str] = {}
+        for end_s, rec in fy_dates_meta.items():
+            if rec.get("filed"):
+                latest_filed_by_key[("annual", end_s)] = str(rec["filed"])
+        for end_s in all_q_dates:
+            rec = q_dates_meta.get(end_s) or fy_dates_meta.get(end_s) or {}
+            if rec.get("filed"):
+                latest_filed_by_key[("quarterly", end_s)] = str(rec["filed"])
         _extract_segmented_cost_of_revenue_from_filings(
-            ticker_vault, annual_rows, quarterly_rows
+            ticker_vault,
+            annual_rows,
+            quarterly_rows,
+            latest_filed_by_key=latest_filed_by_key,
         )
 
     return annual_rows, quarterly_rows
