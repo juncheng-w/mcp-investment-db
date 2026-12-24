@@ -1,0 +1,182 @@
+"""CLI entrypoint for modules/intel_hub (pluggable real-world intel hub & 5-dim wind rater)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from modules.core_store import load_config
+from modules.core_store.manifest import atomic_write_text
+
+from .adapters import build_default_adapters, build_manual_item
+from .extractor import apply_extraction_report, extract_window
+from .rater import rate_window, render_rating_board_markdown
+from .schema import get_hub_status, resolve_intel_db_path, upsert_raw_items
+
+
+def _add_common_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--mode", choices=("lab", "live"), default="lab")
+    p.add_argument("--db-path", default=None, help="Optional explicit SQLite path override")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="python3 -m modules.intel_hub",
+        description="L1 blind pluggable intelligence hub (historical & live) + transparent wind rater",
+    )
+    parser.add_argument("--project-root", default=None)
+    parser.add_argument("--env-file", default=None)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_fetch = sub.add_parser("fetch", help="Fetch real raw items over [start, end] from selected adapters")
+    _add_common_args(p_fetch)
+    p_fetch.add_argument("--start", required=True, help="YYYY-MM-DD")
+    p_fetch.add_argument("--end", required=True, help="YYYY-MM-DD")
+    p_fetch.add_argument("--sources", nargs="*", default=None, help="Optional subset of adapter names")
+    p_fetch.add_argument("--max-per-source", type=int, default=35)
+
+    p_ext = sub.add_parser("extract", help="Prefilter + extract atomic facts (defaults to --dry-run)")
+    _add_common_args(p_ext)
+    p_ext.add_argument("--start", required=True)
+    p_ext.add_argument("--end", required=True)
+    p_ext.add_argument("--batch-size", type=int, default=10)
+    p_ext.add_argument("--tier", default="triage")
+    p_ext.add_argument("--sources", nargs="*", default=None)
+    p_ext.add_argument("--dry-run", action="store_true", default=True, help="Default safe dry-run mode")
+    p_ext.add_argument("--apply", action="store_true", help="Write directly to SQLite after extraction")
+
+    p_app = sub.add_parser("apply", help="Commit a dry-run extraction report.json with 0 LLM calls")
+    _add_common_args(p_app)
+    p_app.add_argument("--report", required=True)
+
+    p_rate = sub.add_parser("rate", help="Compute transparent 5-dim candidate wind rating board")
+    _add_common_args(p_rate)
+    p_rate.add_argument("--start", required=True)
+    p_rate.add_argument("--end", required=True)
+    p_rate.add_argument("--save", action="store_true")
+    p_rate.add_argument("--out-md", default=None)
+
+    p_man = sub.add_parser("ingest-manual", help="Ingest a manual or external-AI-supplied article")
+    _add_common_args(p_man)
+    p_man.add_argument("--title", required=True)
+    p_man.add_argument("--published-at", required=True)
+    p_man.add_argument("--body-file", required=True)
+    p_man.add_argument("--url", default="")
+    p_man.add_argument("--grade", choices=("A", "B", "C"), default="B")
+
+    p_stat = sub.add_parser("status", help="Show intel_hub DB summary")
+    _add_common_args(p_stat)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    cfg = load_config(project_root=args.project_root, env_file=args.env_file)
+    db_path = resolve_intel_db_path(cfg, mode=args.mode, db_path=Path(args.db_path) if args.db_path else None)
+
+    if args.command == "fetch":
+        adapters = build_default_adapters()
+        selected = args.sources or list(adapters.keys())
+        per_source: dict[str, dict[str, int | str]] = {}
+        errors = 0
+        for name in selected:
+            if name not in adapters:
+                raise ValueError(f"Unknown adapter {name!r}; available: {', '.join(adapters)}")
+            adapter = adapters[name]
+            cap = min(args.max_per_source, 20) if name in {"semiengineering_wp", "servethehome_wp", "federal_register"} else args.max_per_source
+            try:
+                items = adapter.fetch_window(args.start, args.end, max_items=cap)
+                up = upsert_raw_items(db_path, items)
+                per_source[name] = {"status": "ok", "fetched": len(items), **up}
+            except Exception as exc:
+                errors += 1
+                per_source[name] = {"status": "error", "error": str(exc)[:200]}
+        print(json.dumps({"db_path": str(db_path), "window": f"{args.start}..{args.end}", "sources": per_source}, ensure_ascii=False, indent=2))
+        return 0 if errors < len(selected) else 1
+
+    if args.command == "extract":
+        report = extract_window(
+            cfg,
+            db_path,
+            args.start,
+            args.end,
+            batch_size=args.batch_size,
+            tier=args.tier,
+            dry_run=(not args.apply),
+            sources=args.sources,
+        )
+        print(
+            json.dumps(
+                {
+                    "db_path": report["db_path"],
+                    "dry_run": report["dry_run"],
+                    "report_path": report["report_path"],
+                    "stats": report["stats"],
+                    "llm_usage": report["llm_usage"],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+
+    if args.command == "apply":
+        res = apply_extraction_report(db_path, Path(args.report))
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "rate":
+        res = rate_window(db_path, args.start, args.end, save=args.save)
+        md = render_rating_board_markdown(res)
+        if args.out_md:
+            atomic_write_text(Path(args.out_md), md)
+        print(
+            json.dumps(
+                {
+                    "window": f"{res['window_start']}..{res['window_end']}",
+                    "facts_considered": res["facts_considered"],
+                    "winds_rated": res["winds_rated"],
+                    "saved_snapshots": res["saved_snapshots"],
+                    "out_md": args.out_md,
+                    "top5": [
+                        {
+                            "tier": c["rating_tier"],
+                            "score": c["composite_score"],
+                            "wind": c["wind_slug"],
+                            "sources": c["source_diversity"],
+                            "facts": c["fact_count"],
+                            "headwinds": c["headwind_count"],
+                        }
+                        for c in res["cards"][:5]
+                    ],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+
+    if args.command == "ingest-manual":
+        body = Path(args.body_file).read_text(encoding="utf-8")
+        item = build_manual_item(
+            args.title,
+            body,
+            args.published_at,
+            url=args.url,
+            source_grade=args.grade,
+        )
+        up = upsert_raw_items(db_path, [item])
+        print(json.dumps({"item_id": item.item_id, "db_path": str(db_path), **up}, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "status":
+        print(json.dumps(get_hub_status(db_path), ensure_ascii=False, indent=2))
+        return 0
+
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
