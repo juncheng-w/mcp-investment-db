@@ -1,6 +1,6 @@
 # RFC-007：修复 `metrics_engine` 比较期覆盖 `filing_date` 导致滞后 1–2 年问题
 
-- **状态**：`Approved`（2026-12-24 经 Owner 明确指令解锁 `metrics_engine` 修复生产库 `filing_date` 滞后 1–2 年问题）
+- **状态**：`Completed`（2026-12-24 已完成修复与全量重算，commit `b46f915`，锁区已恢复全锁定）
 - **提出日期**：2026-12-24
 - **是否涉及 `locked` 锁区或 `contracts/`**：**是（仅解锁 `modules/metrics_engine/` 内 XBRL 解析器与其单元测试，零契约/表结构变更）**
 - **允许解锁路径**：`modules/metrics_engine/xbrl_parser.py`、`modules/metrics_engine/tests/test_metrics_engine.py`

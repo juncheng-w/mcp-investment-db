@@ -23,8 +23,8 @@ ANCHOR_TAGS: tuple[str, ...] = (
     "SalesRevenueNet",
     "SalesRevenueGoodsNet",
     "Revenue",
+    "OperatingIncomeLoss",
     "NetIncomeLoss",
-    "Assets",
 )
 
 LAB_FIRST_FILED_DDL = """

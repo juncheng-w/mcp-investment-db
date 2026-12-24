@@ -32,6 +32,7 @@
 | `ADR-029` | 2026-12-21 | Accepted | 拆包 `web_ui.py` 为独立 L2 `modules/web_console/`（消债 `TD-004`，`>800L` 基线 `7→6`），落地零依赖原生 SVG「双态时空逻辑图」MVP 与只读 Horizon API（零锁区零依赖） | [ADR-029](docs/adr/ADR-029-modular-web-console-and-horizon-viz.md) |
 | `ADR-030` | 2026-12-21 | Accepted | 确立 2.0「L2 共享领域底座 + 人类前端（`web_console`）/ 外部 AI（`mcp_server`）双轨分治」架构与能力对等纪律，并新增 AST 双轨隔离门禁 | [ADR-030](docs/adr/ADR-030-dual-track-l2-surfaces.md) |
 | `ADR-031` | 2026-12-24 | Accepted | V2.0 正式结档（`v2.4.0`），启动 V3.0「2017–2026 AI 周期历史试验场」与 12+3 对照池、匿名脱敏盲测硬验收标准 | [ADR-031](docs/adr/ADR-031-v2-closeout-and-v3-cycle-lab.md) |
+| `ADR-032` | 2026-12-24 | Accepted | 临时解锁 `metrics_engine` 修复比较期覆写 `filing_date`（`948/1065` 行恢复原报日、`0` 数值回归，已重锁） | [ADR-032](docs/adr/ADR-032-metrics-engine-first-filing-date.md) |
 
 ---
 
