@@ -159,12 +159,41 @@ class TestIntelHubSlice1(unittest.TestCase):
             conn.commit()
             conn.close()
 
-            panic_facts, _ = load_macro_regime_facts_with_meta(macro_db, "2019-03-01", "2019-03-31")
-            self.assertNotIn("inflation", panic_facts[0]["one_line_fact"].lower())
-            self.assertIn("market-selloff", panic_facts[0]["one_line_fact"].lower())
+            panic_facts, panic_meta = load_macro_regime_facts_with_meta(macro_db, "2019-03-01", "2019-03-31")
+            p_world = [f for f in panic_facts if f["origin_epistemic_domain"] == "world"]
+            p_market = [f for f in panic_facts if f["origin_epistemic_domain"] == "market"]
+            self.assertEqual(len(p_world), 1)
+            self.assertEqual(p_world[0]["source_provider"], "macro_l0_world_inflation")
+            self.assertEqual(p_world[0]["direction_for_wind"], "tailwind")
+            self.assertEqual(len(p_market), 1)
+            self.assertEqual(p_market[0]["source_provider"], "macro_l0_market_risk")
+            self.assertIn("market-selloff", p_market[0]["one_line_fact"].lower())
+            self.assertNotIn("inflation", p_market[0]["one_line_fact"].lower())
+            self.assertEqual(panic_meta["epistemic_breakdown"], {"world": 1, "market": 1})
 
-            comb_facts, _ = load_macro_regime_facts_with_meta(macro_db, "2022-06-01", "2022-06-30")
-            self.assertIn("inflation & market-selloff", comb_facts[0]["one_line_fact"].lower())
+            # Combined 2022-06 period emits SEPARATE pure-world inflation & pure-market risk facts
+            comb_facts, comb_meta = load_macro_regime_facts_with_meta(macro_db, "2022-06-01", "2022-06-30")
+            c_world = [f for f in comb_facts if f["origin_epistemic_domain"] == "world"]
+            c_market = [f for f in comb_facts if f["origin_epistemic_domain"] == "market"]
+            self.assertEqual(len(c_world), 1)
+            self.assertEqual(c_world[0]["direction_for_wind"], "headwind")
+            self.assertEqual(c_world[0]["origin_series_ids"], ["macro.us_core_pce_yoy"])
+            self.assertEqual(len(c_market), 1)
+            self.assertEqual(c_market[0]["direction_for_wind"], "headwind")
+            self.assertIn("market-selloff", c_market[0]["one_line_fact"].lower())
+            self.assertNotIn("pce", c_market[0]["one_line_fact"].lower())
+            self.assertEqual(comb_meta["epistemic_breakdown"], {"world": 1, "market": 1})
+
+            # world_only filter strictly drops all market-domain bridge facts and market stale markers
+            wo_facts, wo_meta = load_macro_regime_facts_with_meta(
+                macro_db, "2022-06-01", "2022-06-30", epistemic_filter="world_only"
+            )
+            self.assertEqual(len(wo_facts), 1)
+            self.assertEqual(wo_facts[0]["origin_epistemic_domain"], "world")
+            self.assertEqual(wo_meta["epistemic_breakdown"], {"world": 1, "market": 0})
+
+            with self.assertRaises(ValueError):
+                load_macro_regime_facts_with_meta(macro_db, "2022-06-01", "2022-06-30", epistemic_filter="invalid")
 
             stale_facts, meta = load_macro_regime_facts_with_meta(macro_db, "2023-12-01", "2023-12-31")
             self.assertIn("rates.ust_real_10y:2023-06-01", meta["stale_series"])

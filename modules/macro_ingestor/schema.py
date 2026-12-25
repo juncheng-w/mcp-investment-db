@@ -130,6 +130,7 @@ def upsert_catalog(
                 for p in defn.providers
             ],
             "derived": defn.derived,
+            **defn.ontology_dict(),
         }
         conn.execute(
             """

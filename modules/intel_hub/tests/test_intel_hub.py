@@ -601,28 +601,52 @@ class TestIntelHubV313(unittest.TestCase):
             macro_db = Path(tmp) / "macro_series.sqlite"
             _build_synthetic_macro_db(macro_db)
 
-            f_2022 = load_macro_regime_facts(macro_db, "2022-09-01", "2022-09-30")
-            self.assertEqual(len(f_2022), 2)
-            self.assertIn("3.83%", f_2022[0]["one_line_fact"])
-            self.assertIn("+95bps", f_2022[0]["one_line_fact"])
-            self.assertEqual(f_2022[0]["direction_for_wind"], "headwind")
-            self.assertEqual(f_2022[1]["direction_for_wind"], "headwind")
+            f_2022 = {f["source_provider"]: f for f in load_macro_regime_facts(macro_db, "2022-09-01", "2022-09-30")}
+            self.assertEqual(set(f_2022.keys()), {"macro_l0_world_inflation", "macro_l0_rates", "macro_l0_market_risk"})
+            self.assertIn("3.83%", f_2022["macro_l0_rates"]["one_line_fact"])
+            self.assertIn("+95bps", f_2022["macro_l0_rates"]["one_line_fact"])
+            self.assertEqual(f_2022["macro_l0_rates"]["direction_for_wind"], "headwind")
+            self.assertEqual(f_2022["macro_l0_rates"]["origin_epistemic_domain"], "market")
+            self.assertEqual(f_2022["macro_l0_world_inflation"]["origin_epistemic_domain"], "world")
+            self.assertEqual(f_2022["macro_l0_world_inflation"]["direction_for_wind"], "headwind")
+            self.assertEqual(f_2022["macro_l0_market_risk"]["origin_epistemic_domain"], "market")
+            self.assertEqual(f_2022["macro_l0_market_risk"]["direction_for_wind"], "headwind")
 
-            f_2023 = load_macro_regime_facts(macro_db, "2023-03-01", "2023-03-31")
-            self.assertEqual(f_2023[0]["direction_for_wind"], "tailwind")
-            self.assertIn("-40bps", f_2023[0]["one_line_fact"])
+            f_2023 = {f["source_provider"]: f for f in load_macro_regime_facts(macro_db, "2023-03-01", "2023-03-31")}
+            self.assertEqual(f_2023["macro_l0_rates"]["direction_for_wind"], "tailwind")
+            self.assertIn("-40bps", f_2023["macro_l0_rates"]["one_line_fact"])
 
-            f_2017 = load_macro_regime_facts(macro_db, "2017-12-01", "2017-12-31")
-            self.assertEqual(f_2017[0]["direction_for_wind"], "neutral")
-            self.assertEqual(f_2017[1]["direction_for_wind"], "tailwind")
+            f_2017 = {f["source_provider"]: f for f in load_macro_regime_facts(macro_db, "2017-12-01", "2017-12-31")}
+            self.assertEqual(f_2017["macro_l0_rates"]["direction_for_wind"], "neutral")
+            self.assertEqual(f_2017["macro_l0_world_inflation"]["direction_for_wind"], "tailwind")
+            self.assertEqual(f_2017["macro_l0_market_risk"]["direction_for_wind"], "tailwind")
 
             cfg = _make_cfg(Path(tmp))
             db = resolve_intel_db_path(cfg, mode="lab")
             res = rate_window(db, "2022-09-01", "2022-09-30", macro_db_path=macro_db)
             exogs = {c["wind_slug"]: c for c in res["exogenous_cards"]}
-            self.assertEqual(res["macro_facts_injected"], 2)
+            self.assertEqual(res["macro_facts_injected"], 3)
+            self.assertEqual(res["macro_epistemic_breakdown"], {"world": 1, "market": 2})
             self.assertEqual(exogs["monetary_banking_macro"]["rating_tier"], "Risk-Alert")
-            self.assertEqual(exogs["monetary_banking_macro"]["source_diversity"], 2)
+            self.assertEqual(exogs["monetary_banking_macro"]["source_diversity"], 3)
+
+            res_wo = rate_window(
+                db, "2022-09-01", "2022-09-30", macro_db_path=macro_db, epistemic_filter="world_only"
+            )
+            self.assertEqual(res_wo["macro_facts_injected"], 1)
+            self.assertEqual(res_wo["macro_epistemic_breakdown"], {"world": 1, "market": 0})
+            with self.assertRaises(ValueError):
+                rate_window(db, "2022-09-01", "2022-09-30", save=True, macro_db_path=macro_db, epistemic_filter="world_only")
+
+            from modules.intel_hub.rolling import compute_rolling_series
+            roll_wo = compute_rolling_series(
+                db, "2022-09", "2022-09", save=False, macro_db_path=macro_db, epistemic_filter=" WORLD_ONLY "
+            )
+            self.assertEqual(roll_wo["epistemic_filter"], "world_only")
+            with self.assertRaises(ValueError):
+                compute_rolling_series(
+                    db, "2022-09", "2022-09", save=True, macro_db_path=macro_db, epistemic_filter="world_only"
+                )
 
 
 if __name__ == "__main__":

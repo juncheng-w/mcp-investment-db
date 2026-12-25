@@ -34,6 +34,7 @@
 | `ADR-031` | 2026-12-24 | Accepted | V2.0 正式结档（`v2.4.0`），启动 V3.0「2017–2026 AI 周期历史试验场」与 12+3 对照池、匿名脱敏盲测硬验收标准 | [ADR-031](docs/adr/ADR-031-v2-closeout-and-v3-cycle-lab.md) |
 | `ADR-032` | 2026-12-24 | Accepted | 临时解锁 `metrics_engine` 修复比较期覆写 `filing_date`（`948/1065` 行恢复原报日、`0` 数值回归，已重锁） | [ADR-032](docs/adr/ADR-032-metrics-engine-first-filing-date.md) |
 | `ADR-033` | 2026-12-25 | Accepted | 落地 V3.2 情报滚动动量引擎、`sec_form_d`/`openalex` 非硅谷信源、双向匿名盲测与 `intel_daily` 每日定时（零锁区零依赖） | [ADR-033](docs/adr/ADR-033-v3-2-rolling-intel-and-blind-eval.md) |
+| `ADR-034` | 2026-12-25 | Accepted | 落地三正交轴认识论本体契约（`causal_ontology`）、16 条宏观序列重标注、`macro_bridge` 分轨与 V3.3 物理瓶颈 DAG 骨架（零锁区零依赖） | [ADR-034](docs/adr/ADR-034-epistemic-ontology-and-causal-graph-skeleton.md) |
 
 ---
 

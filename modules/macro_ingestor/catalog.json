@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.0.0",
+  "schema_version": "1.1.0",
   "series": [
     {
       "canonical_id": "macro.us_public_debt_to_gdp",
@@ -10,6 +10,13 @@
       "freshness_days": 180,
       "is_revised": true,
       "release_lag_days": 75,
+      "epistemic_domain": "world",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": false,
+      "requires_vintage": true,
+      "calendar": "macro_release",
       "providers": [
         {"provider": "fred_api", "ref": {"series_id": "FYGFGDQ188S"}, "scale": 0.01},
         {"provider": "fred_csv", "ref": {"series_id": "FYGFGDQ188S"}, "scale": 0.01}
@@ -24,6 +31,13 @@
       "freshness_days": 7,
       "is_revised": false,
       "release_lag_days": 1,
+      "epistemic_domain": "world",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": false,
+      "requires_vintage": true,
+      "calendar": "macro_release",
       "providers": [
         {
           "provider": "treasury_fiscal",
@@ -45,6 +59,13 @@
       "freshness_days": 60,
       "is_revised": true,
       "release_lag_days": 30,
+      "epistemic_domain": "world",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": false,
+      "requires_vintage": true,
+      "calendar": "macro_release",
       "providers": [
         {"provider": "fred_api", "ref": {"series_id": "PCEPILFE"}, "scale": 1.0},
         {"provider": "fred_csv", "ref": {"series_id": "PCEPILFE"}, "scale": 1.0}
@@ -57,6 +78,14 @@
       "unit": "ratio",
       "frequency": "monthly",
       "freshness_days": 60,
+      "epistemic_domain": "world",
+      "derivation_stage": "derived",
+      "computation_site": "local",
+      "data_shape": "scalar_ts",
+      "tradable": false,
+      "requires_vintage": true,
+      "calendar": "macro_release",
+      "formula_version": "yoy_pct_v1",
       "derived": {
         "kind": "yoy_pct",
         "source": "macro.us_core_pce_index",
@@ -72,6 +101,13 @@
       "freshness_days": 21,
       "is_revised": true,
       "release_lag_days": 5,
+      "epistemic_domain": "world",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": false,
+      "requires_vintage": true,
+      "calendar": "macro_release",
       "providers": [
         {"provider": "fred_api", "ref": {"series_id": "IC4WSA"}, "scale": 0.0001},
         {"provider": "fred_csv", "ref": {"series_id": "IC4WSA"}, "scale": 0.0001}
@@ -86,6 +122,13 @@
       "freshness_days": 45,
       "is_revised": true,
       "release_lag_days": 7,
+      "epistemic_domain": "world",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": false,
+      "requires_vintage": true,
+      "calendar": "macro_release",
       "providers": [
         {"provider": "fred_api", "ref": {"series_id": "UEMP27OV"}, "scale": 1.0},
         {"provider": "fred_csv", "ref": {"series_id": "UEMP27OV"}, "scale": 1.0}
@@ -100,6 +143,13 @@
       "freshness_days": 45,
       "is_revised": true,
       "release_lag_days": 7,
+      "epistemic_domain": "world",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": false,
+      "requires_vintage": true,
+      "calendar": "macro_release",
       "providers": [
         {"provider": "fred_api", "ref": {"series_id": "UNEMPLOY"}, "scale": 1.0},
         {"provider": "fred_csv", "ref": {"series_id": "UNEMPLOY"}, "scale": 1.0}
@@ -112,6 +162,14 @@
       "unit": "ratio",
       "frequency": "monthly",
       "freshness_days": 45,
+      "epistemic_domain": "world",
+      "derivation_stage": "derived",
+      "computation_site": "local",
+      "data_shape": "scalar_ts",
+      "tradable": false,
+      "requires_vintage": true,
+      "calendar": "macro_release",
+      "formula_version": "ratio_v1",
       "derived": {
         "kind": "ratio",
         "numerator": "macro.us_unemp_27w_plus",
@@ -127,6 +185,13 @@
       "freshness_days": 21,
       "is_revised": false,
       "release_lag_days": 5,
+      "epistemic_domain": "world",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": false,
+      "requires_vintage": true,
+      "calendar": "macro_release",
       "providers": [
         {
           "provider": "eia_v2",
@@ -148,6 +213,14 @@
       "freshness_days": 7,
       "is_revised": false,
       "release_lag_days": 0,
+      "epistemic_domain": "market",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": true,
+      "instrument_kind": "index",
+      "requires_vintage": false,
+      "calendar": "market_trading",
       "providers": [
         {"provider": "yahoo_v8", "ref": {"symbol": "^NDX", "range": "10y"}, "scale": 1.0}
       ]
@@ -161,6 +234,14 @@
       "freshness_days": 7,
       "is_revised": false,
       "release_lag_days": 0,
+      "epistemic_domain": "market",
+      "derivation_stage": "derived",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": false,
+      "methodology_ref": "cboe_vix_30d_implied_vol",
+      "requires_vintage": false,
+      "calendar": "market_trading",
       "providers": [
         {"provider": "yahoo_v8", "ref": {"symbol": "^VIX", "range": "10y"}, "scale": 1.0},
         {"provider": "fred_api", "ref": {"series_id": "VIXCLS"}, "scale": 1.0},
@@ -176,6 +257,14 @@
       "freshness_days": 10,
       "is_revised": false,
       "release_lag_days": 1,
+      "epistemic_domain": "market",
+      "derivation_stage": "derived",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": false,
+      "methodology_ref": "ice_bofa_hy_oas",
+      "requires_vintage": false,
+      "calendar": "market_trading",
       "providers": [
         {"provider": "fred_api", "ref": {"series_id": "BAMLH0A0HYM2"}, "scale": 0.01},
         {"provider": "fred_csv", "ref": {"series_id": "BAMLH0A0HYM2"}, "scale": 0.01}
@@ -190,6 +279,14 @@
       "freshness_days": 10,
       "is_revised": false,
       "release_lag_days": 1,
+      "epistemic_domain": "market",
+      "derivation_stage": "derived",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": false,
+      "methodology_ref": "ice_bofa_ig_oas",
+      "requires_vintage": false,
+      "calendar": "market_trading",
       "providers": [
         {"provider": "fred_api", "ref": {"series_id": "BAMLC0A0CM"}, "scale": 0.01},
         {"provider": "fred_csv", "ref": {"series_id": "BAMLC0A0CM"}, "scale": 0.01}
@@ -204,6 +301,14 @@
       "freshness_days": 10,
       "is_revised": false,
       "release_lag_days": 1,
+      "epistemic_domain": "market",
+      "derivation_stage": "derived",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": false,
+      "methodology_ref": "ust_cmt_10y_curve",
+      "requires_vintage": false,
+      "calendar": "market_trading",
       "providers": [
         {"provider": "fred_api", "ref": {"series_id": "DGS10"}, "scale": 0.01},
         {"provider": "fred_csv", "ref": {"series_id": "DGS10"}, "scale": 0.01}
@@ -218,6 +323,14 @@
       "freshness_days": 10,
       "is_revised": false,
       "release_lag_days": 1,
+      "epistemic_domain": "market",
+      "derivation_stage": "derived",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": false,
+      "methodology_ref": "ust_tips_10y_real_curve",
+      "requires_vintage": false,
+      "calendar": "market_trading",
       "providers": [
         {"provider": "fred_api", "ref": {"series_id": "DFII10"}, "scale": 0.01},
         {"provider": "fred_csv", "ref": {"series_id": "DFII10"}, "scale": 0.01}
@@ -232,6 +345,15 @@
       "freshness_days": 10,
       "is_revised": false,
       "release_lag_days": 1,
+      "epistemic_domain": "market",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": true,
+      "instrument_kind": "futures",
+      "requires_vintage": false,
+      "calendar": "market_trading",
+      "proxy_note": "首选 yahoo_v8 BZ=F 期货合约；FRED 回退为欧洲现货基准价，均含市场定价预期，非实物库存量",
       "providers": [
         {"provider": "yahoo_v8", "ref": {"symbol": "BZ=F", "range": "5y"}, "scale": 1.0},
         {"provider": "fred_api", "ref": {"series_id": "DCOILBRENTEU"}, "scale": 1.0},

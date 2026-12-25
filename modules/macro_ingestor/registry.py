@@ -8,6 +8,15 @@ from bisect import bisect_right
 from pathlib import Path
 from typing import Any
 
+from modules.causal_ontology import (
+    EpistemicDescriptor,
+    LineageSpec,
+    OntologyValidationError,
+    TemporalPolicy,
+    derive_temporal_requirements,
+    validate_epistemic_descriptor,
+)
+
 from .models import MacroIngestError, ProviderSpec, RawObservation, SeriesDefinition, validate_series_key
 
 DEFAULT_CATALOG_PATH = Path(__file__).resolve().parent / "catalog.json"
@@ -47,6 +56,36 @@ def _parse_series_entry(raw: dict[str, Any]) -> SeriesDefinition:
                 raise MacroIngestError(f"Catalog series {cid!r} provider ref must be an object")
             providers.append(ProviderSpec(provider=str(p["provider"]).strip(), ref=ref, scale=scale))
 
+    epistemic_domain = str(raw.get("epistemic_domain") or "").strip().lower()
+    if not epistemic_domain:
+        raise MacroIngestError(f"Catalog series {cid!r} missing required 'epistemic_domain'")
+    derivation_stage = str(raw.get("derivation_stage") or "").strip().lower()
+    if not derivation_stage:
+        raise MacroIngestError(f"Catalog series {cid!r} missing required 'derivation_stage'")
+    computation_site = str(raw.get("computation_site") or ("local" if derived else "external")).strip().lower()
+    data_shape = str(raw.get("data_shape") or "").strip().lower()
+    if not data_shape:
+        raise MacroIngestError(f"Catalog series {cid!r} missing required 'data_shape'")
+    raw_tradable = raw.get("tradable", False)
+    if not isinstance(raw_tradable, bool):
+        raise MacroIngestError(f"Catalog series {cid!r} 'tradable' must be a boolean, got {raw_tradable!r}")
+    tradable = raw_tradable
+    instrument_kind = str(raw["instrument_kind"]).strip().lower() if raw.get("instrument_kind") else None
+    methodology_ref = str(raw["methodology_ref"]).strip() if raw.get("methodology_ref") else None
+    formula_version = str(raw["formula_version"]).strip() if raw.get("formula_version") else None
+    proxy_note = str(raw["proxy_note"]).strip() if raw.get("proxy_note") else None
+    try:
+        defaults = derive_temporal_requirements(epistemic_domain)
+    except ValueError as exc:
+        raise MacroIngestError(f"Catalog series {cid!r}: {exc}") from exc
+    raw_req_vintage = raw.get("requires_vintage", defaults["requires_vintage"])
+    if not isinstance(raw_req_vintage, bool):
+        raise MacroIngestError(
+            f"Catalog series {cid!r} 'requires_vintage' must be a boolean, got {raw_req_vintage!r}"
+        )
+    requires_vintage = raw_req_vintage
+    calendar_kind = str(raw.get("calendar") or defaults["calendar"]).strip().lower()
+
     return SeriesDefinition(
         canonical_id=cid,
         title=title,
@@ -58,11 +97,82 @@ def _parse_series_entry(raw: dict[str, Any]) -> SeriesDefinition:
         release_lag_days=max(0, int(raw.get("release_lag_days") or 0)),
         providers=providers,
         derived=derived,
+        epistemic_domain=epistemic_domain,
+        derivation_stage=derivation_stage,
+        computation_site=computation_site,
+        data_shape=data_shape,
+        tradable=tradable,
+        instrument_kind=instrument_kind,
+        methodology_ref=methodology_ref,
+        formula_version=formula_version,
+        proxy_note=proxy_note,
+        requires_vintage=requires_vintage,
+        calendar=calendar_kind,
     )
 
 
+def _derived_input_ids(defn: SeriesDefinition) -> tuple[str, ...]:
+    spec = defn.derived
+    if not spec:
+        return ()
+    if spec["kind"] == "yoy_pct":
+        return (validate_series_key(spec.get("source")),)
+    if spec["kind"] == "ratio":
+        return (
+            validate_series_key(spec.get("numerator")),
+            validate_series_key(spec.get("denominator")),
+        )
+    return ()
+
+
+def validate_catalog_ontology(catalog: dict[str, SeriesDefinition]) -> None:
+    """Validate every SeriesDefinition against RFC-009 invariants and auto-propagate domains."""
+    for cid, defn in catalog.items():
+        is_local_derived = defn.derivation_stage in {"derived", "system_metric"} and defn.computation_site == "local"
+        if defn.is_derived != is_local_derived:
+            raise MacroIngestError(
+                f"Series {cid!r} has mismatched 'derived' spec ({defn.is_derived}) vs "
+                f"derivation_stage={defn.derivation_stage!r}/computation_site={defn.computation_site!r}"
+            )
+        inputs = _derived_input_ids(defn)
+        input_domains: list[str] | None = None
+        if defn.is_derived:
+            if not inputs:
+                raise MacroIngestError(f"Derived series {cid!r} missing upstream inputs")
+            input_domains = []
+            for ref_id in inputs:
+                if ref_id not in catalog:
+                    raise MacroIngestError(
+                        f"Derived series {cid!r} references unknown upstream series {ref_id!r}"
+                    )
+                input_domains.append(catalog[ref_id].epistemic_domain)
+
+        desc = EpistemicDescriptor(
+            epistemic_domain=defn.epistemic_domain,
+            derivation_stage=defn.derivation_stage,
+            data_shape=defn.data_shape,
+            computation_site=defn.computation_site,
+            tradable=defn.tradable,
+            instrument_kind=defn.instrument_kind,
+            temporal=TemporalPolicy(
+                requires_vintage=defn.requires_vintage,
+                calendar=defn.calendar,
+            ),
+            lineage=LineageSpec(
+                inputs=inputs,
+                formula_version=defn.formula_version,
+                methodology_ref=defn.methodology_ref,
+                proxy_note=defn.proxy_note,
+            ),
+        )
+        try:
+            validate_epistemic_descriptor(desc, input_domains=input_domains)
+        except OntologyValidationError as exc:
+            raise MacroIngestError(f"Series {cid!r} failed ontology validation: {exc}") from exc
+
+
 def load_catalog(catalog_path: Path | None = None) -> dict[str, SeriesDefinition]:
-    """Load and validate catalog.json into an ordered canonical_id -> SeriesDefinition dict."""
+    """Load and validate catalog.json (including RFC-009 ontology checks) into an ordered dict."""
     path = catalog_path.resolve() if catalog_path is not None else DEFAULT_CATALOG_PATH
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
@@ -77,6 +187,7 @@ def load_catalog(catalog_path: Path | None = None) -> dict[str, SeriesDefinition
         if defn.canonical_id in catalog:
             raise MacroIngestError(f"Duplicate canonical_id in catalog: {defn.canonical_id}")
         catalog[defn.canonical_id] = defn
+    validate_catalog_ontology(catalog)
     return catalog
 
 

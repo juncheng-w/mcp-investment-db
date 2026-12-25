@@ -140,6 +140,19 @@ export async function renderCycleLabTab(host, { isStale = () => false } = {}) {
   await loadSlice();
 }
 
+function domainPill(domain) {
+  if (domain === 'world') return '<span class="hist-pill static ok">world</span>';
+  if (domain === 'market') return '<span class="hist-pill static" style="border-color:var(--blue);color:var(--blue-text);background:var(--blue-soft)">market</span>';
+  if (domain === 'mixed') return '<span class="hist-pill static purple">mixed</span>';
+  return '';
+}
+
+function stageLabel(s) {
+  if (!s || !s.derivation_stage) return '';
+  if (s.derivation_stage === 'observed') return 'observed';
+  return `${s.derivation_stage}(${s.computation_site === 'local' ? 'local' : 'ext'})`;
+}
+
 export async function renderMacroTab(host, { isStale = () => false } = {}) {
   let reqSeq = 0;
   let asOf = new Date().toISOString().slice(0, 10);
@@ -183,11 +196,11 @@ export async function renderMacroTab(host, { isStale = () => false } = {}) {
                 <span class="hist-series-title">${escapeHtml(s.title)}</span>
                 <span class="hist-series-val">${s.latest_value != null ? escapeHtml(fmtNum(s.latest_value, 2)) : '—'}</span>
               </div>
-              <div class="hist-dim" style="display:flex;justify-content:space-between;margin-top:3px">
-                <span>${escapeHtml(s.canonical_id)} · ${escapeHtml(s.frequency)}</span>
+              <div class="hist-dim" style="display:flex;justify-content:space-between;align-items:center;margin-top:4px;gap:4px">
+                <span style="display:inline-flex;gap:4px;align-items:center">${domainPill(s.epistemic_domain)}<span>${escapeHtml(stageLabel(s))}</span>${s.tradable ? '<span class="hist-pill static warn" style="padding:0 5px">tradable</span>' : ''}</span>
                 <span class="${s.stale ? 'hist-pill static err' : ''}" style="${s.stale ? 'padding:0 5px' : ''}">${escapeHtml(s.latest_obs_date || '无数据')}${s.stale ? ' 超期' : ''}</span>
               </div>
-              <div class="hist-dim">行 ${escapeHtml(String(s.total_rows))} · 修订 ${escapeHtml(String(s.revision_rows))}</div>
+              <div class="hist-dim" style="margin-top:2px">${escapeHtml(s.canonical_id)} · ${escapeHtml(s.frequency)} · 行 ${escapeHtml(String(s.total_rows))} · 修订 ${escapeHtml(String(s.revision_rows))}</div>
             </div>`).join('')}
           </div>
         </div>
@@ -195,8 +208,14 @@ export async function renderMacroTab(host, { isStale = () => false } = {}) {
           ${detail && detail.series ? `
             <div class="hist-panel-head">
               <h3>${escapeHtml(detail.series.title)} <span class="hist-dim">${escapeHtml(detail.series.canonical_id)}</span></h3>
-              <span class="hist-pill static">${escapeHtml(detail.series.unit)} · ${escapeHtml(detail.series.category)}</span>
+              <div class="hist-pills">
+                ${domainPill(detail.series.epistemic_domain)}
+                <span class="hist-pill static">${escapeHtml(stageLabel(detail.series))}</span>
+                ${detail.series.tradable ? '<span class="hist-pill static warn">tradable</span>' : ''}
+                <span class="hist-pill static">${escapeHtml(detail.series.unit)} · ${escapeHtml(detail.series.category)}</span>
+              </div>
             </div>
+            ${detail.series.proxy_note ? `<div class="hist-dim" style="margin-bottom:8px;padding:6px 10px;border-radius:6px;background:var(--amber-soft);border:1px solid var(--amber-border);color:var(--amber-light)">代理口径提示：${escapeHtml(detail.series.proxy_note)}</div>` : ''}
             <div class="hist-kpis">
               <div class="hist-kpi"><div class="hist-kpi-label">最新值</div><div class="hist-kpi-val">${escapeHtml(fmtNum(detail.stats?.latest, 3))}</div></div>
               <div class="hist-kpi"><div class="hist-kpi-label">区间最小</div><div class="hist-kpi-val">${escapeHtml(fmtNum(detail.stats?.min, 3))}</div></div>

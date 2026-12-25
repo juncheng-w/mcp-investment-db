@@ -112,7 +112,7 @@ class ProviderSpec:
 
 @dataclass(frozen=True)
 class SeriesDefinition:
-    """Declarative specification for a canonical series."""
+    """Declarative specification for a canonical series (including RFC-009 ontology metadata)."""
 
     canonical_id: str
     title: str
@@ -124,6 +124,17 @@ class SeriesDefinition:
     release_lag_days: int = 0
     providers: list[ProviderSpec] = field(default_factory=list)
     derived: dict[str, Any] | None = None
+    epistemic_domain: str = "world"
+    derivation_stage: str = "observed"
+    computation_site: str = "external"
+    data_shape: str = "scalar_ts"
+    tradable: bool = False
+    instrument_kind: str | None = None
+    methodology_ref: str | None = None
+    formula_version: str | None = None
+    proxy_note: str | None = None
+    requires_vintage: bool = True
+    calendar: str = "macro_release"
 
     @property
     def is_derived(self) -> bool:
@@ -134,3 +145,18 @@ class SeriesDefinition:
         if self.is_derived:
             return ["derived"]
         return [p.provider for p in self.providers]
+
+    def ontology_dict(self) -> dict[str, Any]:
+        return {
+            "epistemic_domain": self.epistemic_domain,
+            "derivation_stage": self.derivation_stage,
+            "computation_site": self.computation_site,
+            "data_shape": self.data_shape,
+            "tradable": self.tradable,
+            "instrument_kind": self.instrument_kind,
+            "methodology_ref": self.methodology_ref,
+            "formula_version": self.formula_version,
+            "proxy_note": self.proxy_note,
+            "requires_vintage": self.requires_vintage,
+            "calendar": self.calendar,
+        }

@@ -163,11 +163,18 @@ def step_ewma_state(
 
 
 def _extract_monthly_sources_and_hw_flags(
-    db_path: Path, s_day: str, e_day: str, macro_db_path: Path | None
+    db_path: Path,
+    s_day: str,
+    e_day: str,
+    macro_db_path: Path | None,
+    *,
+    epistemic_filter: str = "all",
 ) -> tuple[dict[tuple[str, str], set[str]], set[tuple[str, str]]]:
     """Collect full (untruncated) directional source_providers and Grade-A wide HW markers."""
     facts = load_atomic_facts_for_window(db_path, s_day, e_day)
-    macro_facts, _ = load_macro_regime_facts_with_meta(macro_db_path, s_day, e_day)
+    macro_facts, _ = load_macro_regime_facts_with_meta(
+        macro_db_path, s_day, e_day, epistemic_filter=epistemic_filter
+    )
     src_map: dict[tuple[str, str], set[str]] = defaultdict(set)
     grade_a_hw: set[tuple[str, str]] = set()
     for f in facts + macro_facts:
@@ -219,8 +226,14 @@ def compute_rolling_series(
     save: bool = False,
     macro_db_path: Path | None = None,
     as_of_date: str | None = None,
+    epistemic_filter: str = "all",
 ) -> dict[str, Any]:
     """Run strictly causal month-by-month EWMA over [start_month, end_month]."""
+    eff_filter = str(epistemic_filter or "all").strip().lower()
+    if save and eff_filter != "all":
+        raise ValueError(
+            f"Refusing to overwrite persisted rolling_wind_state with epistemic_filter={eff_filter!r}; use save=False"
+        )
     months = iter_months(start_month, end_month)
     as_of_day = date.fromisoformat(as_of_date[:10]) if as_of_date else None
     if as_of_day is not None:
@@ -246,9 +259,13 @@ def compute_rolling_series(
                 eff_end = as_of_day.isoformat()
                 elapsed_ratio = as_of_day.day / float(month_last)
 
-        rated = rate_window(db_path, s_day, eff_end, save=False, macro_db_path=macro_db_path)
+        rated = rate_window(
+            db_path, s_day, eff_end, save=False, macro_db_path=macro_db_path, epistemic_filter=eff_filter
+        )
         stale_warnings.update(rated.get("macro_stale_series") or [])
-        src_map, ga_hw = _extract_monthly_sources_and_hw_flags(db_path, s_day, eff_end, macro_db_path)
+        src_map, ga_hw = _extract_monthly_sources_and_hw_flags(
+            db_path, s_day, eff_end, macro_db_path, epistemic_filter=eff_filter
+        )
 
         obs_map = {("track", c["wind_slug"]): c for c in rated["track_cards"]}
         obs_map.update({("exogenous", c["wind_slug"]): c for c in rated["exogenous_cards"]})
@@ -288,6 +305,7 @@ def compute_rolling_series(
         "alpha_sparse": alpha_sparse,
         "gap_decay": gap_decay,
         "saved_rows": saved_count,
+        "epistemic_filter": eff_filter,
         "stale_macro_series": sorted(stale_warnings),
         "latest_tracks": sorted(
             [r for r in latest_rows if r["entity_layer"] == "track"],
@@ -339,7 +357,7 @@ def render_rolling_series_markdown(result: dict[str, Any]) -> str:
     lines = [
         f"# Intel Hub EWMA Rolling Momentum ({result['start_month']} .. {result['end_month']})",
         "",
-        f"> Parameters: `alpha={result['alpha']}`, `alpha_sparse={result['alpha_sparse']}`, `gap_decay={result['gap_decay']}`. `*` marks a zero-coverage gap month (pure decay, `raw = NULL`). Strictly causal PoT.",
+        f"> Parameters: `alpha={result['alpha']}`, `alpha_sparse={result['alpha_sparse']}`, `gap_decay={result['gap_decay']}`, `epistemic_filter={result.get('epistemic_filter', 'all')}`. `*` marks a zero-coverage gap month (pure decay, `raw = NULL`). Strictly causal PoT.",
         "",
     ]
     if result.get("stale_macro_series"):
