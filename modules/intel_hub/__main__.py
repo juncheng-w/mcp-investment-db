@@ -14,10 +14,13 @@ from .adapters import build_default_adapters, build_manual_item
 from .extractor import apply_extraction_report, extract_window
 from .rater import rate_window, render_rating_board_markdown
 from .schema import (
+    add_emerging_alias,
     get_hub_status,
+    list_emerging_registry,
     reset_lab_db,
     reset_lab_extractions,
     resolve_intel_db_path,
+    set_emerging_status,
     upsert_raw_items,
 )
 
@@ -81,6 +84,21 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_stat = sub.add_parser("status", help="Show intel_hub DB summary")
     _add_common_args(p_stat)
+
+    p_eal = sub.add_parser("emerging-alias", help="Attach a free-text emerging tag alias to a canonical tag")
+    _add_common_args(p_eal)
+    p_eal.add_argument("--canonical", required=True)
+    p_eal.add_argument("--alias", required=True)
+    p_eal.add_argument("--label", default=None)
+
+    p_est = sub.add_parser("emerging-status", help="Set Owner status on an emerging_theme_registry entry")
+    _add_common_args(p_est)
+    p_est.add_argument("--canonical", required=True)
+    p_est.add_argument("--status", choices=("candidate", "promoted", "dismissed"), required=True)
+    p_est.add_argument("--promoted-track-slug", default=None)
+
+    p_elist = sub.add_parser("emerging-list", help="List emerging_theme_registry entries")
+    _add_common_args(p_elist)
     return parser
 
 
@@ -173,6 +191,22 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "status":
         print(json.dumps(get_hub_status(db_path), ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "emerging-alias":
+        res = add_emerging_alias(db_path, args.canonical, args.alias, display_label=args.label)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "emerging-status":
+        res = set_emerging_status(
+            db_path, args.canonical, args.status, promoted_track_slug=args.promoted_track_slug
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "emerging-list":
+        print(json.dumps({"entries": list_emerging_registry(db_path)}, ensure_ascii=False, indent=2))
         return 0
 
     return 2

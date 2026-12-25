@@ -27,9 +27,10 @@ from .models import (
     EXOGENOUS_SPILLOVER_RULES,
     IMPACT_SCOPES,
     INVESTABLE_TRACKS,
+    LLM_SIGNAL_DIMENSIONS,
+    LLM_TO_DB_SIGNAL_DIM,
     MATERIALITY_TIERS,
     NOVELTY_TIERS,
-    SIGNAL_DIMENSIONS,
     WIND_DIRECTIONS,
     AtomicFact,
 )
@@ -84,7 +85,7 @@ _NON_WORD_RE = re.compile(r"[^a-z0-9 ]+")
 
 def _build_system_prompt() -> str:
     layers_str = "|".join(ENTITY_LAYERS)
-    dims_str = "|".join(SIGNAL_DIMENSIONS)
+    dims_str = "|".join(LLM_SIGNAL_DIMENSIONS)
     dirs_str = "|".join(WIND_DIRECTIONS)
     mats_str = "|".join(MATERIALITY_TIERS)
     scopes_str = "|".join(IMPACT_SCOPES)
@@ -95,9 +96,9 @@ def _build_system_prompt() -> str:
 Rules:
 1. Extract ONLY concrete, verifiable facts (who + what concrete action, release, funding, policy, supply shift, or adoption metric). No hindsight bias, no buy/sell advice.
 2. Separate signal materiality strictly:
-   - `industry_moving`: >=$50M funding/M&A/fund, major incumbent strategic or CapEx pivot, flagship platform/hardware/standard launch, major national or multinational regulatory rule/ban/export control, systemic financial failure, or broad market-defining shift.
-   - `company_material`: meaningful single-company product, enterprise adoption, $20M-$49M funding, or supply-chain shift affecting peers.
-   - `micro_noise`: <$20M seed rounds, hobby libraries, minor OS utility tweaks, consumer gadget/desktop-hardware reviews, PR flaps, obituaries, conference dates, routine administrative notices, community backlash with negligible enterprise revenue impact, localized protest censorship outages, or minor foreign small-business tax tweaks -> set is_hard_signal=false (or materiality_tier="micro_noise").
+   - `industry_moving`: >=$50M funding/M&A/fund, major incumbent strategic or CapEx pivot, flagship platform/hardware/standard launch, major national or multinational regulatory rule/ban/export control, systemic financial failure, peer-reviewed Phase 2/3 clinical efficacy readout with major therapeutic impact, or broad market-defining industrial/energy/compute breakthrough.
+   - `company_material`: meaningful single-company product, enterprise adoption, $20M-$49M funding, corporate R&D milestone in applied science/engineering, or supply-chain shift affecting peers.
+   - `micro_noise`: <$20M seed rounds, hobby libraries, minor OS utility tweaks, consumer gadget/desktop-hardware reviews, pure basic-science papers without near-term commercial/industrial relevance, PR flaps, obituaries, conference dates, routine administrative notices, community backlash with negligible enterprise revenue impact, localized protest censorship outages, or minor foreign small-business tax tweaks -> set is_hard_signal=false (or materiality_tier="micro_noise").
 3. Separate THREE classification layers strictly:
    - `entity_layer="track"`: directly about one of the era-neutral INVESTABLE_TRACKS slugs. Leave `affected_tracks=[]` and `emerging_theme_tag=""`.
    - `entity_layer="exogenous"`: macro/policy/capital radar using one of the 6 EXOGENOUS_RADARS slugs:
@@ -110,8 +111,8 @@ Rules:
      Populate `affected_tracks` with 0..2 DIRECTLY revenue- or supply-chain-exposed INVESTABLE_TRACKS slugs ONLY (do not spill consumer-subscription rules into B2B cloud/software, or platform-privacy bills into cybersecurity). Leave `emerging_theme_tag=""`.
    - `entity_layer="emerging"`: escape hatch ONLY when a material signal represents a genuinely novel or cross-sector paradigm that clearly does NOT fit any INVESTABLE_TRACKS or EXOGENOUS_RADARS bucket. Set `wind_slug="{EMERGING_TRACK_SLUG}"`, `affected_tracks=[]`, and provide a concise lowercase `emerging_theme_tag` (e.g. `quantum_computing`, `synthetic_biology`, `novel_sensor_hw`).
 4. Buy-Side Fundamental Polarity (judge net impact on `wind_slug` REVENUE, DEMAND, PRICING POWER, or MARGINS — NOT headline mood!):
-   - `event_outcome="positive_expansion"` <-> `direction_for_wind="tailwind"` (never `signal_dimension="headwind_fade"`).
-   - `event_outcome="negative_setback"` <-> `direction_for_wind="headwind"` (use `"headwind_fade"`, `"supply_policy"`, or `"vc_capital"`).
+   - `event_outcome="positive_expansion"` <-> `direction_for_wind="tailwind"` (never `signal_dimension="adverse_headwind"`).
+   - `event_outcome="negative_setback"` <-> `direction_for_wind="headwind"` (use `"adverse_headwind"`, `"supply_policy"`, or `"vc_capital"`).
    - `event_outcome="neutral_factual"` <-> `direction_for_wind="neutral"` (informational, risk-stabilizing, or speculative market backdrop).
    - Abstract first-principles counter-examples:
      * Major enterprise cyberattack or vulnerability incident -> `tailwind` (`organic_pmf` or `supply_policy`) for `enterprise_cybersecurity` (raises defense spending demand), NOT headwind.
@@ -247,7 +248,7 @@ def validate_and_normalize_extraction(
             continue
 
         layer = str(entry.get("entity_layer") or "").strip().lower()
-        dim = str(entry.get("signal_dimension") or "").strip().lower()
+        raw_dim = str(entry.get("signal_dimension") or "").strip().lower()
         outcome = str(entry.get("event_outcome") or "").strip().lower()
         direction = str(entry.get("direction_for_wind") or "").strip().lower()
         materiality = str(entry.get("materiality_tier") or "").strip().lower()
@@ -256,7 +257,7 @@ def validate_and_normalize_extraction(
 
         if (
             layer not in ENTITY_LAYERS
-            or dim not in SIGNAL_DIMENSIONS
+            or raw_dim not in LLM_TO_DB_SIGNAL_DIM
             or outcome not in EVENT_OUTCOMES
             or direction not in WIND_DIRECTIONS
             or materiality not in MATERIALITY_TIERS
@@ -267,6 +268,9 @@ def validate_and_normalize_extraction(
             stats["rejected_invalid_enum"] += 1
             rejected_entries.append({"item_id": item_id, "reason": "rejected_invalid_enum", "raw": entry})
             continue
+
+        # Deterministically translate LLM boundary enum (adverse_headwind) to internal DB enum.
+        dim = LLM_TO_DB_SIGNAL_DIM[raw_dim]
 
         # Hard drop micro noise so small seeds/gadgets/utilities never pollute industry rankings
         if materiality == "micro_noise":

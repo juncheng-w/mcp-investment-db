@@ -1,8 +1,9 @@
 """L1 blind pluggable intelligence hub, atomic-fact extractor, and orthogonal wind rater."""
 
 from .extractor import apply_extraction_report, extract_window, prefilter_raw_item
-from .macro_bridge import load_macro_regime_facts
+from .macro_bridge import load_macro_regime_facts, load_macro_regime_facts_with_meta
 from .models import (
+    EMERGING_REGISTRY_STATUSES,
     EMERGING_TRACK_SLUG,
     ENTITY_LAYERS,
     EVENT_OUTCOMES,
@@ -10,6 +11,8 @@ from .models import (
     EXOGENOUS_SPILLOVER_RULES,
     IMPACT_SCOPES,
     INVESTABLE_TRACKS,
+    LLM_SIGNAL_DIMENSIONS,
+    LLM_TO_DB_SIGNAL_DIM,
     MATERIALITY_TIERS,
     NOVELTY_TIERS,
     RATING_TIERS,
@@ -22,15 +25,21 @@ from .models import (
 )
 from .rater import rate_window, render_rating_board_markdown
 from .schema import (
+    add_emerging_alias,
     get_hub_status,
     init_intel_db,
+    list_emerging_registry,
+    load_rolling_wind_states,
     reset_lab_db,
     reset_lab_extractions,
     resolve_intel_db_path,
+    save_rolling_wind_states,
+    set_emerging_status,
     upsert_raw_items,
 )
 
 __all__ = [
+    "EMERGING_REGISTRY_STATUSES",
     "EMERGING_TRACK_SLUG",
     "ENTITY_LAYERS",
     "EVENT_OUTCOMES",
@@ -38,6 +47,8 @@ __all__ = [
     "EXOGENOUS_SPILLOVER_RULES",
     "IMPACT_SCOPES",
     "INVESTABLE_TRACKS",
+    "LLM_SIGNAL_DIMENSIONS",
+    "LLM_TO_DB_SIGNAL_DIM",
     "MATERIALITY_TIERS",
     "NOVELTY_TIERS",
     "RATING_TIERS",
@@ -47,16 +58,22 @@ __all__ = [
     "AtomicFact",
     "RawIntelItem",
     "WindRatingCard",
+    "add_emerging_alias",
     "apply_extraction_report",
     "extract_window",
     "get_hub_status",
     "init_intel_db",
+    "list_emerging_registry",
     "load_macro_regime_facts",
+    "load_macro_regime_facts_with_meta",
+    "load_rolling_wind_states",
     "prefilter_raw_item",
     "rate_window",
     "render_rating_board_markdown",
     "reset_lab_db",
     "reset_lab_extractions",
     "resolve_intel_db_path",
+    "save_rolling_wind_states",
+    "set_emerging_status",
     "upsert_raw_items",
 ]
