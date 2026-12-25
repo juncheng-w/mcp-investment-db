@@ -1,0 +1,60 @@
+"""CLI for running 8-checkpoint V3.3 dual-track cycle reasoning evaluations (RFC-010)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+from modules.core_store import load_config
+
+from .blind_runner import run_cycle_dual_track_eval
+from .packs import audit_packs_across_checkpoints
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python3 -m modules.cycle_reasoner")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("audit-packs", help="Validate causal graph & 12+3 PoT business unit packs")
+
+    p_eval = sub.add_parser("eval-8cp", help="Run 8-checkpoint Named + Blind dual-track eval")
+    p_eval.add_argument("--intel-db", default=None, help="Path to intel_hub_v33.sqlite")
+    p_eval.add_argument("--with-ai", action="store_true", help="Enable L1 public LLM verdict synthesis")
+    p_eval.add_argument("--lookback-days", type=int, default=90, help="PoT lookback window in days")
+
+    args = parser.parse_args(argv)
+    if args.cmd == "audit-packs":
+        print(json.dumps(audit_packs_across_checkpoints(), ensure_ascii=False, indent=2))
+        return 0
+
+    if args.cmd == "eval-8cp":
+        app = load_config()
+        lab_dir = app.data_dir / "_cycle_lab"
+        intel_db = Path(args.intel_db) if args.intel_db else (lab_dir / "intel_hub_v33.sqlite")
+        metrics_db = lab_dir / "02_metrics_db" / "metrics.sqlite"
+        macro_db = app.metrics_db_dir / "macro_series.sqlite"
+        summary = run_cycle_dual_track_eval(
+            app,
+            intel_db_path=intel_db,
+            metrics_db_path=metrics_db,
+            macro_db_path=macro_db if macro_db.is_file() else None,
+            with_ai=bool(args.with_ai),
+            lookback_days=max(7, min(180, int(args.lookback_days))),
+        )
+        print(json.dumps({
+            "run_id": summary["run_id"],
+            "with_ai": summary["with_ai"],
+            "prod_data_untouched": summary["prod_data_untouched"],
+            "leak_count": summary["leak_count"],
+            "restraint_passed": f"{summary['restraint_passed']}/{summary['restraint_total']}",
+            "avg_top5_overlap": summary["avg_top5_overlap"],
+            "avg_spearman": summary["avg_spearman"],
+        }, ensure_ascii=False, indent=2))
+        return 0
+
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

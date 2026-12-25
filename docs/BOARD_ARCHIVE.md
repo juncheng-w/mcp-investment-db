@@ -29,6 +29,12 @@
 | `Event-Bridge & Prompt` | 新增 `event_bridge.py` 闭环落库 35 条真实 `claim_event_impacts` 激活 8 条规则，并沉淀 [PROMPT_ENGINEERING.md](PROMPT_ENGINEERING.md) 规范 | `DONE` | `5ee36b0`..`dd28473` |
 | `Filing-Backfill` | 新增 `filing_extractor.py` 对本地 SEC 原文做 0-Token 切片 + 逐字引文/数值绑定/防倒灌回填 | `DONE` | `8dbac2e` |
 | `Pipelines-Center` | 新增共享 L2 `modules/pipelines/`（6 条标准管线）、切换 `06:30` 每日定时巡检至 `daily_patrol` 并落地前端「管线中心」标签页（V2.0 收官基线 `v2.4.0` / `ADR-031`） | `DONE` | `d0ac95b` |
+| `3.0-S1` | 搭建隔离 `2017–2026 AI Cycle Lab` 实验目录与步进脚本，补拉 5 家对照标的至 2015–2026 底稿（`ADR-031`） | `DONE` | `dd35729` |
+| `RFC-007` | 临时解锁 `metrics_engine` 修复比较期覆写 `filing_date` 滞后并已重锁（`ADR-032`） | `DONE` | `b46f915` |
+| `3.1` | 落地独立 L1 盲审情报底座 `modules/intel_hub/`（V3.1.3 去泄露重构与闭卷 OOS 盲测冻结） | `DONE` | `eb10632` |
+| `3.2` | `RFC-008`：瑕疵清零、`clustering.py`、三档因果 EWMA 滚动引擎、`sec_form_d`/`openalex`、双向匿名盲测与 `intel_daily` 并入每日 06:30（`ADR-033`） | `DONE` | `2f94c24`..`b59e7b2` |
+| `3.2+` | 历史与情报库前端控制台（`web_console` 第 5 顶层视图 `history`，覆盖实盘/实验情报、Cycle Lab、Macro、Blind Eval 与安全写操作） | `DONE` | `e238d14` |
+| `3.3-pre` | `RFC-009`：三正交轴认识论本体（`causal_ontology`）、16 宏观序列重标注、`macro_bridge` 分轨与物理瓶颈 DAG 骨架（`v3.2.1` / `ADR-034`） | `DONE` | `2ffa6ff` |
 
 ---
 

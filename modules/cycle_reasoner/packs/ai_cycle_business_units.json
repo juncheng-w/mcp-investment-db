@@ -1,0 +1,661 @@
+{
+  "schema_version": "1.1.0",
+  "description": "Strict Point-in-Time business unit mappings for the 12+3 cycle_lab cohort. Every revenue_share value is ONLY populated when disclosed_at >= the exact SEC filing date of that share (zero look-ahead leakage into Hop 3 scoring).",
+  "mappings": [
+    {
+      "mapping_id": "nvda_graphics_crypto_2017",
+      "company_id": "NVDA",
+      "unit_id": "graphics_and_mining_gpu",
+      "unit_label": "Discrete Graphics & Mining GPU Sales",
+      "effective_from": "2017-01-01",
+      "effective_to": "2019-06-30",
+      "disclosed_at": "2017-03-01",
+      "mounted_node_ids": ["speculative_crypto_mining_gpu_demand"],
+      "exposure_role": "downstream_demand",
+      "hard_segment_ref": {
+        "source": "sec_10k_historical_period",
+        "segment_name": "Graphics",
+        "revenue_share": null,
+        "exposure_tier": "primary",
+        "verified_basis": "No local FY17-18 10-K full-text on disk; revenue_share null honestly."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "nvda_dc_early_2020",
+      "company_id": "NVDA",
+      "unit_id": "datacenter_compute_early",
+      "unit_label": "Data Center Accelerated Computing (Early)",
+      "effective_from": "2020-01-27",
+      "effective_to": "2023-02-23",
+      "disclosed_at": "2020-02-20",
+      "mounted_node_ids": ["frontier_model_training_compute_demand", "leading_edge_logic_foundry_capacity"],
+      "exposure_role": "beneficiary_bottleneck",
+      "hard_segment_ref": {
+        "source": "sec_10k_segment",
+        "segment_name": "Compute & Networking",
+        "revenue_share": null,
+        "exposure_tier": "secondary",
+        "verified_basis": "No local FY20-22 10-K full-text on disk; revenue_share null honestly."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "nvda_dc_scale_2023",
+      "company_id": "NVDA",
+      "unit_id": "datacenter_accelerated_compute",
+      "unit_label": "Compute & Networking Accelerated Platform",
+      "effective_from": "2023-01-29",
+      "effective_to": "2025-02-25",
+      "disclosed_at": "2023-02-24",
+      "mounted_node_ids": [
+        "frontier_model_training_compute_demand",
+        "enterprise_inference_workload_demand",
+        "advanced_25d_interposer_packaging_capacity",
+        "high_bandwidth_stacked_dram_capacity",
+        "datacenter_high_speed_network_fabric"
+      ],
+      "exposure_role": "beneficiary_bottleneck",
+      "hard_segment_ref": {
+        "source": "sec_10k_segment_fy23",
+        "segment_name": "Compute & Networking",
+        "revenue_share": null,
+        "exposure_tier": "primary",
+        "verified_basis": "Earliest FY23 primary 10-K filed 2023-02-24; FY23 txt not on disk so revenue_share null (zero look-ahead)."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "nvda_dc_scale_2025",
+      "company_id": "NVDA",
+      "unit_id": "datacenter_accelerated_compute",
+      "unit_label": "Compute & Networking Accelerated Platform",
+      "effective_from": "2025-01-26",
+      "effective_to": null,
+      "disclosed_at": "2025-02-26",
+      "mounted_node_ids": [
+        "frontier_model_training_compute_demand",
+        "enterprise_inference_workload_demand",
+        "advanced_25d_interposer_packaging_capacity",
+        "high_bandwidth_stacked_dram_capacity",
+        "datacenter_high_speed_network_fabric"
+      ],
+      "exposure_role": "beneficiary_bottleneck",
+      "hard_segment_ref": {
+        "source": "sec_10k_segment_fy25",
+        "filing_date": "2025-02-26",
+        "segment_name": "Compute & Networking",
+        "revenue_share": 0.890,
+        "prior_fy_revenue_share": 0.778,
+        "exposure_tier": "primary",
+        "verified_basis": "Audited FY25 10-K filed 2025-02-26: $116,193M/$130,497M (89.0%), FY24 $47,405M/$60,922M (77.8%)."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "amd_crypto_client_2017",
+      "company_id": "AMD",
+      "unit_id": "computing_graphics_2017",
+      "unit_label": "Computing & Graphics (Mining-Exposed)",
+      "effective_from": "2017-01-01",
+      "effective_to": "2019-06-30",
+      "disclosed_at": "2017-02-21",
+      "mounted_node_ids": ["speculative_crypto_mining_gpu_demand", "legacy_general_purpose_server_cpu_capacity"],
+      "exposure_role": "downstream_demand",
+      "hard_segment_ref": {
+        "source": "sec_10k_historical_period",
+        "segment_name": "Computing and Graphics",
+        "revenue_share": null,
+        "exposure_tier": "primary",
+        "verified_basis": "Pre-2022 segment split; revenue_share null honestly."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "amd_datacenter_2023",
+      "company_id": "AMD",
+      "unit_id": "amd_datacenter_segment",
+      "unit_label": "Data Center CPU & Accelerator Segment",
+      "effective_from": "2022-01-01",
+      "effective_to": "2025-02-04",
+      "disclosed_at": "2023-02-27",
+      "mounted_node_ids": [
+        "enterprise_inference_workload_demand",
+        "leading_edge_logic_foundry_capacity",
+        "advanced_25d_interposer_packaging_capacity",
+        "legacy_general_purpose_server_cpu_capacity"
+      ],
+      "exposure_role": "beneficiary_bottleneck",
+      "hard_segment_ref": {
+        "source": "sec_10k_segment_fy22",
+        "segment_name": "Data Center",
+        "revenue_share": null,
+        "exposure_tier": "primary",
+        "verified_basis": "FY22 10-K filed 2023-02-27; local FY24 10-K filed 2025-02-05 so pre-2025-02 revenue_share null."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "amd_datacenter_2025",
+      "company_id": "AMD",
+      "unit_id": "amd_datacenter_segment",
+      "unit_label": "Data Center CPU & Accelerator Segment",
+      "effective_from": "2024-12-28",
+      "effective_to": null,
+      "disclosed_at": "2025-02-05",
+      "mounted_node_ids": [
+        "enterprise_inference_workload_demand",
+        "leading_edge_logic_foundry_capacity",
+        "advanced_25d_interposer_packaging_capacity",
+        "legacy_general_purpose_server_cpu_capacity"
+      ],
+      "exposure_role": "beneficiary_bottleneck",
+      "hard_segment_ref": {
+        "source": "sec_10k_segment_fy24",
+        "filing_date": "2025-02-05",
+        "segment_name": "Data Center",
+        "revenue_share": 0.488,
+        "prior_fy_revenue_share": 0.286,
+        "exposure_tier": "primary",
+        "verified_basis": "Audited FY24 10-K filed 2025-02-05: $12,579M/$25,785M (48.8%), FY23 $6,496M/$22,680M (28.6%)."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "tsm_foundry_2018",
+      "company_id": "TSM",
+      "unit_id": "tsm_hpc_and_packaging",
+      "unit_label": "High Performance Computing Foundry & 2.5D Packaging",
+      "effective_from": "2018-01-01",
+      "effective_to": "2025-04-16",
+      "disclosed_at": "2018-04-19",
+      "mounted_node_ids": [
+        "leading_edge_logic_foundry_capacity",
+        "advanced_25d_interposer_packaging_capacity"
+      ],
+      "exposure_role": "capacity_supplier",
+      "hard_segment_ref": {
+        "source": "sec_20f_platform_pre2025",
+        "segment_name": "High Performance Computing",
+        "revenue_share": null,
+        "exposure_tier": "primary",
+        "verified_basis": "Taiwan FPI annual-only 20-F from 2018-04-19; local audited share starts FY24 20-F filed 2025-04-17."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "tsm_foundry_2025",
+      "company_id": "TSM",
+      "unit_id": "tsm_hpc_and_packaging",
+      "unit_label": "High Performance Computing Foundry & 2.5D Packaging",
+      "effective_from": "2024-12-31",
+      "effective_to": null,
+      "disclosed_at": "2025-04-17",
+      "mounted_node_ids": [
+        "leading_edge_logic_foundry_capacity",
+        "advanced_25d_interposer_packaging_capacity"
+      ],
+      "exposure_role": "capacity_supplier",
+      "hard_segment_ref": {
+        "source": "sec_20f_platform_fy24",
+        "filing_date": "2025-04-17",
+        "segment_name": "High Performance Computing",
+        "revenue_share": 0.510,
+        "exposure_tier": "primary",
+        "verified_basis": "Audited FY24 20-F filed 2025-04-17: HPC 51% (FY24), 43% (FY23), 41% (FY22)."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "avgo_semi_network_2018",
+      "company_id": "AVGO",
+      "unit_id": "avgo_semiconductor_solutions",
+      "unit_label": "Semiconductor Solutions (Switching & Custom Accelerators)",
+      "effective_from": "2018-11-04",
+      "effective_to": "2025-12-17",
+      "disclosed_at": "2018-12-21",
+      "mounted_node_ids": [
+        "datacenter_high_speed_network_fabric",
+        "hyperscaler_datacenter_capex_cycle",
+        "advanced_25d_interposer_packaging_capacity"
+      ],
+      "exposure_role": "beneficiary_bottleneck",
+      "hard_segment_ref": {
+        "source": "sec_10k_segment_pre2025",
+        "segment_name": "Semiconductor solutions",
+        "revenue_share": null,
+        "exposure_tier": "primary",
+        "verified_basis": "US-redomiciled 10-K from 2018-12-21; local audited share starts FY25 10-K filed 2025-12-18."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "avgo_semi_network_2025",
+      "company_id": "AVGO",
+      "unit_id": "avgo_semiconductor_solutions",
+      "unit_label": "Semiconductor Solutions (Switching & Custom Accelerators)",
+      "effective_from": "2025-11-02",
+      "effective_to": null,
+      "disclosed_at": "2025-12-18",
+      "mounted_node_ids": [
+        "datacenter_high_speed_network_fabric",
+        "hyperscaler_datacenter_capex_cycle",
+        "advanced_25d_interposer_packaging_capacity"
+      ],
+      "exposure_role": "beneficiary_bottleneck",
+      "hard_segment_ref": {
+        "source": "sec_10k_segment_fy25",
+        "filing_date": "2025-12-18",
+        "segment_name": "Semiconductor solutions",
+        "revenue_share": 0.577,
+        "exposure_tier": "primary",
+        "verified_basis": "Audited FY25 10-K filed 2025-12-18: $36,858M/$63,887M (57.7%), FY24 $30,096M/$51,574M (58.4%)."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "intc_dc_legacy_2017",
+      "company_id": "INTC",
+      "unit_id": "intc_datacenter_cpu",
+      "unit_label": "Data Center & General-Purpose Server CPU",
+      "effective_from": "2017-01-01",
+      "effective_to": null,
+      "disclosed_at": "2017-02-17",
+      "mounted_node_ids": [
+        "legacy_general_purpose_server_cpu_capacity",
+        "leading_edge_logic_foundry_capacity"
+      ],
+      "exposure_role": "input_cost_exposed",
+      "hard_segment_ref": {
+        "source": "sec_10k_segment",
+        "segment_name": "Data Center and AI / Intel Foundry",
+        "revenue_share": null,
+        "exposure_tier": "primary",
+        "verified_basis": "Early 2017-2020 CapEx/Dep anomaly caveat preserved in cycle_lab; revenue_share null honestly."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "mu_commodity_dram_2017",
+      "company_id": "MU",
+      "unit_id": "mu_dram_commodity",
+      "unit_label": "DRAM & Storage Memory Manufacturing",
+      "effective_from": "2017-01-01",
+      "effective_to": "2023-10-05",
+      "disclosed_at": "2017-10-26",
+      "mounted_node_ids": ["commodity_dram_inventory_cycle"],
+      "exposure_role": "capacity_supplier",
+      "hard_segment_ref": {
+        "source": "sec_10k_product_pre2025",
+        "segment_name": "DRAM",
+        "revenue_share": null,
+        "exposure_tier": "primary",
+        "verified_basis": "FY17 10-K filed 2017-10-26; no local pre-FY25 10-K txt so revenue_share null."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "mu_hbm_and_dram_2023",
+      "company_id": "MU",
+      "unit_id": "mu_hbm_and_dram",
+      "unit_label": "Stacked High-Bandwidth & Server DRAM",
+      "effective_from": "2023-08-31",
+      "effective_to": "2025-10-02",
+      "disclosed_at": "2023-10-06",
+      "mounted_node_ids": ["high_bandwidth_stacked_dram_capacity", "commodity_dram_inventory_cycle"],
+      "exposure_role": "capacity_supplier",
+      "hard_segment_ref": {
+        "source": "sec_10k_product_fy23",
+        "segment_name": "DRAM",
+        "revenue_share": null,
+        "exposure_tier": "primary",
+        "verified_basis": "FY23 10-K filed 2023-10-06; revenue_share null prior to local FY25 10-K."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "mu_hbm_and_dram_2025",
+      "company_id": "MU",
+      "unit_id": "mu_hbm_and_dram",
+      "unit_label": "Stacked High-Bandwidth & Server DRAM",
+      "effective_from": "2025-08-28",
+      "effective_to": null,
+      "disclosed_at": "2025-10-03",
+      "mounted_node_ids": ["high_bandwidth_stacked_dram_capacity", "commodity_dram_inventory_cycle"],
+      "exposure_role": "capacity_supplier",
+      "hard_segment_ref": {
+        "source": "sec_10k_product_fy25",
+        "filing_date": "2025-10-03",
+        "segment_name": "DRAM",
+        "revenue_share": 0.765,
+        "exposure_tier": "primary",
+        "verified_basis": "Audited FY25 10-K filed 2025-10-03: DRAM $28,578M/$37,378M (76.5%)."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "klac_process_control_2017",
+      "company_id": "KLAC",
+      "unit_id": "klac_semiconductor_process_control",
+      "unit_label": "Semiconductor Process Control & Metrology",
+      "effective_from": "2017-01-01",
+      "effective_to": "2025-08-07",
+      "disclosed_at": "2018-08-06",
+      "mounted_node_ids": [
+        "wafer_fab_inspection_metrology_tools",
+        "semiconductor_export_control_restrictions"
+      ],
+      "exposure_role": "beneficiary_bottleneck",
+      "hard_segment_ref": {
+        "source": "sec_10k_segment_pre2025",
+        "segment_name": "Semiconductor Process Control",
+        "revenue_share": null,
+        "exposure_tier": "primary",
+        "verified_basis": "FY18 10-K filed 2018-08-06; revenue_share null prior to local FY25 10-K."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "klac_process_control_2025",
+      "company_id": "KLAC",
+      "unit_id": "klac_semiconductor_process_control",
+      "unit_label": "Semiconductor Process Control & Metrology",
+      "effective_from": "2025-06-30",
+      "effective_to": null,
+      "disclosed_at": "2025-08-08",
+      "mounted_node_ids": [
+        "wafer_fab_inspection_metrology_tools",
+        "semiconductor_export_control_restrictions"
+      ],
+      "exposure_role": "beneficiary_bottleneck",
+      "hard_segment_ref": {
+        "source": "sec_10k_segment_fy25",
+        "filing_date": "2025-08-08",
+        "segment_name": "Semiconductor Process Control",
+        "revenue_share": 0.901,
+        "exposure_tier": "primary",
+        "verified_basis": "Audited FY25 10-K filed 2025-08-08: $10,947.4M/$12,156.2M (90.1%)."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "googl_cloud_2020",
+      "company_id": "GOOGL",
+      "unit_id": "googl_cloud_platform",
+      "unit_label": "Cloud Platform & AI Hosting Infrastructure",
+      "effective_from": "2020-01-01",
+      "effective_to": "2025-02-04",
+      "disclosed_at": "2021-02-03",
+      "mounted_node_ids": ["enterprise_cloud_database_infrastructure", "hyperscaler_datacenter_capex_cycle"],
+      "exposure_role": "downstream_demand",
+      "hard_segment_ref": {
+        "source": "sec_10k_segment_pre2025",
+        "segment_name": "Google Cloud",
+        "revenue_share": null,
+        "exposure_tier": "secondary",
+        "verified_basis": "First standalone segment disclosure 2021-02-03; revenue_share null prior to local FY24 10-K."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "googl_cloud_2025",
+      "company_id": "GOOGL",
+      "unit_id": "googl_cloud_platform",
+      "unit_label": "Cloud Platform & AI Hosting Infrastructure",
+      "effective_from": "2024-12-31",
+      "effective_to": null,
+      "disclosed_at": "2025-02-05",
+      "mounted_node_ids": ["enterprise_cloud_database_infrastructure", "hyperscaler_datacenter_capex_cycle"],
+      "exposure_role": "downstream_demand",
+      "hard_segment_ref": {
+        "source": "sec_10k_segment_fy24",
+        "filing_date": "2025-02-05",
+        "segment_name": "Google Cloud",
+        "revenue_share": 0.124,
+        "exposure_tier": "secondary",
+        "verified_basis": "Audited FY24 10-K filed 2025-02-05: $43,229M/$350,018M (12.4%)."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "msft_intelligent_cloud_2019",
+      "company_id": "MSFT",
+      "unit_id": "msft_intelligent_cloud",
+      "unit_label": "Intelligent Cloud & Enterprise Hosting",
+      "effective_from": "2019-07-01",
+      "effective_to": "2025-07-29",
+      "disclosed_at": "2019-08-01",
+      "mounted_node_ids": [
+        "enterprise_cloud_database_infrastructure",
+        "enterprise_inference_workload_demand",
+        "hyperscaler_datacenter_capex_cycle"
+      ],
+      "exposure_role": "downstream_demand",
+      "hard_segment_ref": {
+        "source": "sec_10k_segment_pre2025",
+        "segment_name": "Intelligent Cloud",
+        "revenue_share": null,
+        "exposure_tier": "primary",
+        "verified_basis": "revenue_share null prior to local FY25 10-K."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "msft_intelligent_cloud_2025",
+      "company_id": "MSFT",
+      "unit_id": "msft_intelligent_cloud",
+      "unit_label": "Intelligent Cloud & Enterprise Hosting",
+      "effective_from": "2025-06-30",
+      "effective_to": null,
+      "disclosed_at": "2025-07-30",
+      "mounted_node_ids": [
+        "enterprise_cloud_database_infrastructure",
+        "enterprise_inference_workload_demand",
+        "hyperscaler_datacenter_capex_cycle"
+      ],
+      "exposure_role": "downstream_demand",
+      "hard_segment_ref": {
+        "source": "sec_10k_segment_fy25",
+        "filing_date": "2025-07-30",
+        "segment_name": "Intelligent Cloud",
+        "revenue_share": 0.377,
+        "exposure_tier": "primary",
+        "verified_basis": "Audited FY25 10-K filed 2025-07-30: $106,265M/$281,724M (37.7%)."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "orcl_cloud_db_2021",
+      "company_id": "ORCL",
+      "unit_id": "orcl_cloud_and_license",
+      "unit_label": "Cloud Services & Enterprise Database",
+      "effective_from": "2021-06-01",
+      "effective_to": "2025-06-17",
+      "disclosed_at": "2021-06-21",
+      "mounted_node_ids": ["enterprise_cloud_database_infrastructure", "hyperscaler_datacenter_capex_cycle"],
+      "exposure_role": "downstream_demand",
+      "hard_segment_ref": {
+        "source": "sec_10k_segment_pre2025",
+        "segment_name": "Cloud and license",
+        "revenue_share": null,
+        "exposure_tier": "primary",
+        "verified_basis": "revenue_share null prior to local FY25 10-K."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "orcl_cloud_db_2025",
+      "company_id": "ORCL",
+      "unit_id": "orcl_cloud_and_license",
+      "unit_label": "Cloud Services & Enterprise Database",
+      "effective_from": "2025-05-31",
+      "effective_to": null,
+      "disclosed_at": "2025-06-18",
+      "mounted_node_ids": ["enterprise_cloud_database_infrastructure", "hyperscaler_datacenter_capex_cycle"],
+      "exposure_role": "downstream_demand",
+      "hard_segment_ref": {
+        "source": "sec_10k_segment_fy25",
+        "filing_date": "2025-06-18",
+        "segment_name": "Cloud and license",
+        "revenue_share": 0.858,
+        "exposure_tier": "primary",
+        "verified_basis": "Audited FY25 10-K filed 2025-06-18: $49,230M/$57,399M (85.8%)."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "etn_electrical_americas_2020",
+      "company_id": "ETN",
+      "unit_id": "etn_electrical_americas",
+      "unit_label": "Electrical Americas Switchgear & Power Gear",
+      "effective_from": "2020-01-01",
+      "effective_to": "2025-02-26",
+      "disclosed_at": "2021-02-24",
+      "mounted_node_ids": ["datacenter_power_distribution_gear"],
+      "exposure_role": "beneficiary_bottleneck",
+      "hard_segment_ref": {
+        "source": "sec_10k_segment_pre2025",
+        "segment_name": "Electrical Americas",
+        "revenue_share": null,
+        "exposure_tier": "primary",
+        "verified_basis": "revenue_share null prior to local FY24 10-K."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "etn_electrical_americas_2025",
+      "company_id": "ETN",
+      "unit_id": "etn_electrical_americas",
+      "unit_label": "Electrical Americas Switchgear & Power Gear",
+      "effective_from": "2024-12-31",
+      "effective_to": null,
+      "disclosed_at": "2025-02-27",
+      "mounted_node_ids": ["datacenter_power_distribution_gear"],
+      "exposure_role": "beneficiary_bottleneck",
+      "hard_segment_ref": {
+        "source": "sec_10k_segment_fy24",
+        "filing_date": "2025-02-27",
+        "segment_name": "Electrical Americas",
+        "revenue_share": 0.460,
+        "exposure_tier": "primary",
+        "verified_basis": "Audited FY24 10-K filed 2025-02-27: $11,436M/$24,878M (46.0%)."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "fix_mep_2021",
+      "company_id": "FIX",
+      "unit_id": "fix_mechanical_electrical",
+      "unit_label": "Mechanical & Electrical Data-Center Contracting",
+      "effective_from": "2021-01-01",
+      "effective_to": "2025-02-19",
+      "disclosed_at": "2022-02-23",
+      "mounted_node_ids": ["datacenter_mechanical_thermal_buildout"],
+      "exposure_role": "beneficiary_bottleneck",
+      "hard_segment_ref": {
+        "source": "sec_10k_segment_pre2025",
+        "segment_name": "Mechanical + Electrical",
+        "revenue_share": null,
+        "exposure_tier": "primary",
+        "verified_basis": "revenue_share null prior to local FY24 10-K."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "fix_mep_2025",
+      "company_id": "FIX",
+      "unit_id": "fix_mechanical_electrical",
+      "unit_label": "Mechanical & Electrical Data-Center Contracting",
+      "effective_from": "2024-12-31",
+      "effective_to": null,
+      "disclosed_at": "2025-02-20",
+      "mounted_node_ids": ["datacenter_mechanical_thermal_buildout"],
+      "exposure_role": "beneficiary_bottleneck",
+      "hard_segment_ref": {
+        "source": "sec_10k_segment_fy24",
+        "filing_date": "2025-02-20",
+        "segment_name": "Mechanical + Electrical",
+        "revenue_share": 0.787,
+        "exposure_tier": "primary",
+        "verified_basis": "Audited FY24 10-K filed 2025-02-20: Mechanical $5,527.6M/$7,027.5M (78.7%)."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "openai_research_2020",
+      "company_id": "unlisted:OpenAI",
+      "unit_id": "frontier_research_lab",
+      "unit_label": "Frontier Model Research (Pre-Commercial)",
+      "effective_from": "2020-06-11",
+      "effective_to": "2022-11-29",
+      "disclosed_at": "2020-07-01",
+      "mounted_node_ids": ["frontier_model_training_compute_demand"],
+      "exposure_role": "downstream_demand",
+      "hard_segment_ref": {
+        "source": "public_milestone_unlisted",
+        "segment_name": "Research Lab",
+        "revenue_share": null,
+        "exposure_tier": "emerging",
+        "verified_basis": "Unlisted entity; no SEC filings."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "openai_commercial_2022",
+      "company_id": "unlisted:OpenAI",
+      "unit_id": "frontier_commercial_api",
+      "unit_label": "Frontier Model Training & Commercial API",
+      "effective_from": "2022-11-30",
+      "effective_to": null,
+      "disclosed_at": "2022-12-01",
+      "mounted_node_ids": ["frontier_model_training_compute_demand", "enterprise_inference_workload_demand"],
+      "exposure_role": "downstream_demand",
+      "hard_segment_ref": {
+        "source": "public_milestone_unlisted",
+        "segment_name": "Commercial Frontier Lab",
+        "revenue_share": null,
+        "exposure_tier": "primary",
+        "verified_basis": "Unlisted entity; no SEC filings."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "anthropic_lab_2022",
+      "company_id": "unlisted:Anthropic",
+      "unit_id": "frontier_safety_lab",
+      "unit_label": "Enterprise Safety-Aligned Frontier Models",
+      "effective_from": "2022-01-01",
+      "effective_to": null,
+      "disclosed_at": "2022-04-29",
+      "mounted_node_ids": ["frontier_model_training_compute_demand", "enterprise_inference_workload_demand"],
+      "exposure_role": "downstream_demand",
+      "hard_segment_ref": {
+        "source": "public_milestone_unlisted",
+        "segment_name": "Enterprise Frontier Lab",
+        "revenue_share": null,
+        "exposure_tier": "primary",
+        "verified_basis": "Unlisted entity; no SEC filings."
+      },
+      "soft_fact_ids": []
+    },
+    {
+      "mapping_id": "sk_hynix_hbm_2022",
+      "company_id": "unlisted:SK_Hynix",
+      "unit_id": "sk_hynix_stacked_dram",
+      "unit_label": "High-Bandwidth Stacked DRAM & Commodity Memory",
+      "effective_from": "2022-01-01",
+      "effective_to": null,
+      "disclosed_at": "2022-06-01",
+      "mounted_node_ids": ["high_bandwidth_stacked_dram_capacity", "commodity_dram_inventory_cycle"],
+      "exposure_role": "capacity_supplier",
+      "hard_segment_ref": {
+        "source": "public_milestone_non_us",
+        "segment_name": "DRAM / HBM Memory",
+        "revenue_share": null,
+        "exposure_tier": "primary",
+        "verified_basis": "Non-US issuer (no SEC EDGAR XBRL)."
+      },
+      "soft_fact_ids": []
+    }
+  ]
+}

@@ -35,6 +35,7 @@
 | `ADR-032` | 2026-12-24 | Accepted | 临时解锁 `metrics_engine` 修复比较期覆写 `filing_date`（`948/1065` 行恢复原报日、`0` 数值回归，已重锁） | [ADR-032](docs/adr/ADR-032-metrics-engine-first-filing-date.md) |
 | `ADR-033` | 2026-12-25 | Accepted | 落地 V3.2 情报滚动动量引擎、`sec_form_d`/`openalex` 非硅谷信源、双向匿名盲测与 `intel_daily` 每日定时（零锁区零依赖） | [ADR-033](docs/adr/ADR-033-v3-2-rolling-intel-and-blind-eval.md) |
 | `ADR-034` | 2026-12-25 | Accepted | 落地三正交轴认识论本体契约（`causal_ontology`）、16 条宏观序列重标注、`macro_bridge` 分轨与 V3.3 物理瓶颈 DAG 骨架（零锁区零依赖） | [ADR-034](docs/adr/ADR-034-epistemic-ontology-and-causal-graph-skeleton.md) |
+| `ADR-035` | 2026-12-25 | Accepted | 落地 V3.3 `cycle_reasoner` 四跳因果引擎、12+3 严格 PoT 业务版图包与 8 检查点双轨盲测（0-LLM 基线 `restraint 3/3`, `leak=0`, 零锁区零依赖） | [ADR-035](docs/adr/ADR-035-v3-3-causal-bottleneck-and-blind-reasoning.md) |
 
 ---
 

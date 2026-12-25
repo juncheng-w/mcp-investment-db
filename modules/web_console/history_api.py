@@ -11,6 +11,7 @@ import re
 from typing import Any
 
 from modules.cycle_lab.console_service import get_cycle_lab_overview, get_cycle_lab_slice
+from modules.cycle_reasoner.console_service import get_cycle_eval_detail, list_cycle_eval_runs
 from modules.intel_hub.console_service import (
     get_blind_eval_detail,
     get_intel_board,
@@ -101,6 +102,13 @@ def dispatch_history_get(
             if not run_id:
                 raise WebUiError("Missing blind_eval run id")
             return get_blind_eval_detail(config.app, run_id)
+        if path == "/api/ui/history/cycle-eval/runs":
+            return {"runs": list_cycle_eval_runs(config.app)}
+        if path == "/api/ui/history/cycle-eval/detail":
+            run_id = str(qs.get("id") or "").strip()
+            if not run_id:
+                raise WebUiError("Missing cycle_eval run id")
+            return get_cycle_eval_detail(config.app, run_id)
         if path == "/api/ui/history/cycle-lab/overview":
             return get_cycle_lab_overview(config.app)
         if path == "/api/ui/history/cycle-lab/slice":
