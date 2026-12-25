@@ -24,6 +24,18 @@ from modules.qualitative_curator.pricing import (
 from .history import build_pipelines_overview
 from .registry import list_pipeline_specs, spec_to_dict
 from .runner import apply_pipeline_report, run_pipeline
+from .scheduler import (
+    build_schedule_overview,
+    cancel_task,
+    enqueue_task,
+    pause_task,
+    prioritize_task,
+    reschedule_task,
+    resume_task,
+    seed_default_templates,
+    set_template_enabled,
+)
+from .scheduler_tick import run_scheduler_tick
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -53,6 +65,34 @@ def build_parser() -> argparse.ArgumentParser:
     p_apply.add_argument("pipeline_id")
     p_apply.add_argument("report_id")
     p_apply.add_argument("--ids", nargs="*", default=None, help="Optional subset of item IDs to apply")
+
+    p_tick = sub.add_parser("tick", help="Run one single-concurrency scheduler heartbeat tick")
+    p_tick.add_argument("--max-tasks", type=int, default=1)
+    p_tick.add_argument("--time-budget-sec", type=float, default=1200.0)
+    p_tick.add_argument("--no-notify", action="store_true")
+
+    p_sched = sub.add_parser("schedule", help="Manage task timetable and backlog queue")
+    sched_sub = p_sched.add_subparsers(dest="sched_cmd", required=True)
+    sched_sub.add_parser("list", help="Show templates, queued tasks, and recent runs")
+    sched_sub.add_parser("seed-defaults", help="Idempotently seed default recurring templates")
+    ps_add = sched_sub.add_parser("add", help="Enqueue a scheduled or backlog task")
+    ps_add.add_argument("pipeline_id")
+    ps_add.add_argument("--params-json", default="{}")
+    ps_add.add_argument("--title", default=None)
+    ps_add.add_argument("--run-after", default=None, help="UTC ISO-8601 earliest run time")
+    ps_add.add_argument("--priority", type=int, default=50)
+    ps_add.add_argument("--dedup-key", default=None)
+    ps_add.add_argument("--max-retries", type=int, default=5)
+    for act in ("pause", "resume", "cancel", "prioritize"):
+        pa = sched_sub.add_parser(act, help=f"{act} a task by task_id")
+        pa.add_argument("task_id")
+    ps_rs = sched_sub.add_parser("reschedule", help="Update task run_after / priority")
+    ps_rs.add_argument("task_id")
+    ps_rs.add_argument("run_after")
+    ps_rs.add_argument("--priority", type=int, default=None)
+    ps_tpl = sched_sub.add_parser("template-toggle", help="Enable or pause a recurring template")
+    ps_tpl.add_argument("template_id")
+    ps_tpl.add_argument("state", choices=("on", "off"))
 
     return parser
 
@@ -85,6 +125,58 @@ def main(argv: list[str] | None = None) -> int:
         )
         _print_compact(res)
         return 0
+
+    if args.command == "tick":
+        res = run_scheduler_tick(
+            config,
+            max_tasks=args.max_tasks,
+            time_budget_sec=args.time_budget_sec,
+            notify_daily_patrol=not bool(args.no_notify),
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "schedule":
+        sc = args.sched_cmd
+        if sc == "list":
+            print(json.dumps(build_schedule_overview(config), ensure_ascii=False, indent=2))
+            return 0
+        if sc == "seed-defaults":
+            print(json.dumps({"inserted": seed_default_templates(config)}, ensure_ascii=False))
+            return 0
+        if sc == "add":
+            params = json.loads(args.params_json or "{}")
+            t = enqueue_task(
+                config,
+                args.pipeline_id,
+                params=params,
+                title=args.title,
+                run_after=args.run_after,
+                priority=args.priority,
+                dedup_key=args.dedup_key,
+                max_retries=args.max_retries,
+                source="cli",
+            )
+            print(json.dumps(t, ensure_ascii=False, indent=2))
+            return 0
+        if sc == "pause":
+            print(json.dumps(pause_task(config, args.task_id), ensure_ascii=False, indent=2))
+            return 0
+        if sc == "resume":
+            print(json.dumps(resume_task(config, args.task_id), ensure_ascii=False, indent=2))
+            return 0
+        if sc == "cancel":
+            print(json.dumps(cancel_task(config, args.task_id), ensure_ascii=False, indent=2))
+            return 0
+        if sc == "prioritize":
+            print(json.dumps(prioritize_task(config, args.task_id), ensure_ascii=False, indent=2))
+            return 0
+        if sc == "reschedule":
+            print(json.dumps(reschedule_task(config, args.task_id, args.run_after, priority=args.priority), ensure_ascii=False, indent=2))
+            return 0
+        if sc == "template-toggle":
+            print(json.dumps(set_template_enabled(config, args.template_id, args.state == "on"), ensure_ascii=False, indent=2))
+            return 0
 
     if args.command == "run":
         params: dict[str, Any] = {

@@ -576,6 +576,28 @@ def _run_daily_patrol(
     }
 
 
+def _run_cycle_eval_8cp(
+    config: AppConfig, params: dict[str, Any], progress_cb: ProgressCallback | None, _clock: ClockProtocol | None
+) -> dict[str, Any]:
+    from modules.cycle_reasoner.blind_runner import run_cycle_dual_track_eval
+    with_ai = bool(params.get("with_ai", True))
+    intel_db = config.data_dir / "_cycle_lab" / "intel_hub_v33.sqlite"
+    metrics_db = config.data_dir / "_cycle_lab" / "02_metrics_db" / "metrics.sqlite"
+    _emit(progress_cb, "cycle_eval_8cp", f"Running V3.3 8-checkpoint dual-track eval (with_ai={with_ai})")
+    summary = run_cycle_dual_track_eval(
+        config, intel_db_path=intel_db, metrics_db_path=metrics_db, with_ai=with_ai
+    )
+    ok_restraint = f"{summary.get('restraint_passed')}/{summary.get('restraint_total')}"
+    return {
+        "pipeline_id": "cycle_eval_8cp",
+        "report_id": summary["run_id"],
+        "status": "ok",
+        "summary_line": f"8CP with_ai={with_ai} | restraint={ok_restraint} | leak={summary.get('leak_count')} | top5={summary.get('avg_top5_overlap')}",
+        "counts": {"checkpoints": len(summary.get("checkpoints") or []), "leaks": int(summary.get("leak_count") or 0)},
+        "errors": [],
+    }
+
+
 def run_pipeline(
     config: AppConfig,
     pipeline_id: str,
@@ -595,6 +617,7 @@ def run_pipeline(
         "filing_backfill": _run_filing_backfill,
         "drift_review": _run_drift_review,
         "intel_daily": _run_intel_daily,
+        "cycle_eval_8cp": _run_cycle_eval_8cp,
     }
     return handlers[spec.id](config, p, progress_cb, clock)
 

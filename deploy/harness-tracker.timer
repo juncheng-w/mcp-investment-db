@@ -2,9 +2,9 @@
 Description=Daily Post-Market Timer for US Equity Research Dynamic Tracker
 
 [Timer]
-# 北京时间每日 06:30（美东常规盘后约 17:30~18:30）执行一次串行巡检
-OnCalendar=*-*-* 06:30:00
-RandomizedDelaySec=10m
+# 每 15 分钟轻量心跳唤醒单并发调度器（无到期任务 <0.2s 退出；每日 06:30 巡检与每周一 07:00 漂移分诊由模板物化）
+OnCalendar=*:0/15
+RandomizedDelaySec=2m
 Persistent=true
 Unit=harness-tracker.service
 
