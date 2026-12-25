@@ -32,7 +32,7 @@ L0_NO_OWNER_NOTES_MODULES: frozenset[str] = frozenset(
         "causal_ontology",
     }
 )
-L1_BLIND_MODULES: frozenset[str] = frozenset({"qualitative_curator", "delta_monitor", "intel_hub"})
+L1_BLIND_MODULES: frozenset[str] = frozenset({"qualitative_curator", "delta_monitor", "intel_hub", "cycle_reasoner"})
 
 L0_FORBIDDEN_IMPORTS: frozenset[str] = frozenset(
     {
