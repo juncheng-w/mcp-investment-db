@@ -24,6 +24,23 @@ SIGNAL_DIMENSIONS: tuple[str, ...] = (
     "headwind_fade",
 )
 
+# LLM boundary vocabulary (passes the "strip instructions" test per PROMPT_ENGINEERING.md Rule 1).
+# Deterministically translated to internal DB SIGNAL_DIMENSIONS before storage.
+LLM_SIGNAL_DIMENSIONS: tuple[str, ...] = (
+    "tech_spark",
+    "vc_capital",
+    "organic_pmf",
+    "incumbent_pivot",
+    "supply_policy",
+    "adverse_headwind",
+)
+
+LLM_TO_DB_SIGNAL_DIM: dict[str, str] = {
+    d: ("headwind_fade" if d == "adverse_headwind" else d) for d in LLM_SIGNAL_DIMENSIONS
+}
+
+EMERGING_REGISTRY_STATUSES: tuple[str, ...] = ("candidate", "promoted", "dismissed")
+
 POSITIVE_DIMENSIONS: tuple[str, ...] = (
     "tech_spark",
     "vc_capital",
@@ -97,6 +114,7 @@ EXOGENOUS_SPILLOVER_RULES: dict[str, dict[str, float]] = {
         "software_ai_analytics": 0.65,
         "cloud_network_infra": 0.30,
         "fintech_financial_infra": 0.30,
+        "compute_logic_silicon": 0.30,
     },
     "financial_markets_regulation": {
         "digital_assets_ledgers": 0.65,

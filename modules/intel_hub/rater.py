@@ -1,28 +1,28 @@
-"""Zero-LLM deterministic orthogonal rater for tracks, exogenous radars & emerging signals (V3.1.3).
+"""Zero-LLM deterministic orthogonal rater for tracks, exogenous radars & emerging signals (V3.2).
 
 Key guarantees:
   - Separates Table 1 (13 Era-Neutral Industry Tracks) from Table 2 (6 Exogenous Radars) and
     Table 3 (Unmapped Emerging Signals escape hatch for human Owner promotion review).
   - Hard `EXOGENOUS_SPILLOVER_RULES` allowlist (direct=0.65, indirect=0.30, unlisted=blocked).
-  - Event-level deduplication BEFORE scoring: canonical `event_key` + non-transitive 7-day merge.
+  - Event-level deduplication delegated to `.clustering` (canonical `event_key`, 7-day non-transitive
+    merge, and cross-source primary-subject + normalized deal-amount merge).
   - Multi-source corroboration uses capped confidence bonus (+10% for 2 src, +20% max for 3+ src).
   - Scope-weighted impact (`ecosystem_wide` vs `localized_or_isolated`) and symmetric TW/HW saturation.
   - Tiered gating (`S/A/B` require `unique_dir_events >= 3` & `DirSrc >= 2`; `C/Watch` require `>= 2`).
   - Dual-condition `Risk-Alert` plus `[Contested]` and `[1-src]` flags.
-  - Optional read-only L0 PoT macro bridge (`macro_series.sqlite`) injecting Grade-A macro regime facts.
+  - Optional read-only L0 PoT macro bridge (`macro_series.sqlite`) with freshness guard.
 """
 
 from __future__ import annotations
 
 import json
 import math
-import re
 from collections import defaultdict
-from datetime import date
 from pathlib import Path
 from typing import Any
 
-from .macro_bridge import load_macro_regime_facts
+from .clustering import cluster_directional_facts, effective_direction
+from .macro_bridge import load_macro_regime_facts_with_meta
 from .models import (
     EXOGENOUS_RADARS,
     EXOGENOUS_SPILLOVER_RULES,
@@ -30,7 +30,12 @@ from .models import (
     POSITIVE_DIMENSIONS,
     WindRatingCard,
 )
-from .schema import load_atomic_facts_for_window, save_wind_snapshots
+from .schema import (
+    load_atomic_facts_for_window,
+    load_emerging_alias_map,
+    save_wind_snapshots,
+    sync_emerging_candidates,
+)
 
 _GRADE_WEIGHT: dict[str, float] = {"A": 1.35, "B": 1.0, "C": 0.60}
 _MATERIALITY_WEIGHT: dict[str, float] = {
@@ -41,19 +46,6 @@ _MATERIALITY_WEIGHT: dict[str, float] = {
 _NOVELTY_WEIGHT: dict[str, float] = {"breakthrough": 1.35, "material_update": 1.0, "routine": 0.65}
 _HW_SCOPE_WEIGHT: dict[str, float] = {"ecosystem_wide": 1.0, "localized_or_isolated": 0.45}
 _TW_SCOPE_WEIGHT: dict[str, float] = {"ecosystem_wide": 1.0, "localized_or_isolated": 0.70}
-
-_TOKEN_RE = re.compile(r"[a-z0-9]{3,}")
-_STOPWORDS: frozenset[str] = frozenset(
-    {
-        "the", "and", "for", "with", "that", "this", "from", "into", "over", "after", "amid",
-        "under", "about", "its", "their", "new", "will", "has", "have", "had", "was",
-        "were", "are", "been", "being", "than", "more", "most", "said", "says", "plans", "plan",
-        "announced", "announces", "launches", "launched", "raises", "raised", "million", "billion",
-        "percent", "year", "years", "month", "months", "market", "company", "companies", "tech",
-        "firm", "startup", "report", "reports", "rule", "rules", "proposed", "final", "pending",
-        "data", "platform", "service", "services", "users", "user", "usd", "inc", "corp", "ltd",
-    }
-)
 
 
 def _fact_strength(fact: dict[str, Any]) -> float:
@@ -71,129 +63,6 @@ def _score_dim(weighted_sum: float, *, scale: float = 3.4) -> float:
     if weighted_sum <= 0:
         return 0.0
     return round(min(100.0, 100.0 * (1.0 - math.exp(-weighted_sum / scale))), 1)
-
-
-def _parse_day(raw_date: str) -> date | None:
-    try:
-        return date.fromisoformat(str(raw_date)[:10])
-    except ValueError:
-        return None
-
-
-def _parse_entities(raw_json: Any) -> set[str]:
-    if not raw_json:
-        return set()
-    try:
-        parsed = json.loads(str(raw_json))
-    except (json.JSONDecodeError, TypeError):
-        return set()
-    if not isinstance(parsed, list):
-        return set()
-    out: set[str] = set()
-    for item in parsed:
-        norm = " ".join(str(item).strip().lower().split())
-        if len(norm) >= 2:
-            out.add(norm)
-    return out
-
-
-def _fact_tokens(fact: dict[str, Any]) -> tuple[set[str], set[str], set[str]]:
-    """Return (full_tokens, non_entity_body_tokens, normalized_entities)."""
-    raw_text = str(fact.get("one_line_fact") or "").lower()
-    entities = _parse_entities(fact.get("entities_json"))
-    ent_words: set[str] = set()
-    for ent in entities:
-        ent_words.update(t for t in _TOKEN_RE.findall(ent) if t not in _STOPWORDS)
-    body_toks = {t for t in _TOKEN_RE.findall(raw_text) if t not in _STOPWORDS}
-    non_ent_toks = body_toks - ent_words
-    full_toks = body_toks | ent_words
-    return full_toks, non_ent_toks, entities
-
-
-def _effective_direction(fact: dict[str, Any]) -> str:
-    direction = str(fact.get("direction_for_wind") or "neutral")
-    dim = str(fact.get("signal_dimension") or "")
-    if direction == "headwind" or dim == "headwind_fade":
-        return "headwind"
-    if direction == "tailwind":
-        return "tailwind"
-    return "neutral"
-
-
-def _can_merge_clusters(anchor: list[dict[str, Any]], candidate: list[dict[str, Any]]) -> bool:
-    """Strict cross-source semantic merge against cluster anchor (no same-source, no snowballing)."""
-    if _effective_direction(anchor[0]) != _effective_direction(candidate[0]):
-        return False
-
-    provs_a = {str(m.get("source_provider") or "") for m in anchor if m.get("source_provider")}
-    provs_b = {str(m.get("source_provider") or "") for m in candidate if m.get("source_provider")}
-    if provs_a & provs_b:
-        return False
-
-    dates_all = [
-        d
-        for d in (_parse_day(str(m.get("published_at") or "")) for m in (anchor + candidate))
-        if d is not None
-    ]
-    if dates_all and (max(dates_all) - min(dates_all)).days > 7:
-        return False
-
-    full_a, body_a, ents_a = set(), set(), set()
-    for m in anchor:
-        ft, bt, es = _fact_tokens(m)
-        full_a.update(ft)
-        body_a.update(bt)
-        ents_a.update(es)
-
-    full_b, body_b, ents_b = set(), set(), set()
-    for m in candidate:
-        ft, bt, es = _fact_tokens(m)
-        full_b.update(ft)
-        body_b.update(bt)
-        ents_b.update(es)
-
-    if not full_a or not full_b:
-        return False
-    full_union = full_a | full_b
-    full_jaccard = len(full_a & full_b) / len(full_union) if full_union else 0.0
-    if full_jaccard >= 0.45:
-        return True
-
-    shared_ents = ents_a & ents_b
-    shared_body = body_a & body_b
-    body_union = body_a | body_b
-    body_jaccard = len(shared_body) / len(body_union) if body_union else 0.0
-    if len(shared_ents) >= 1 and len(shared_body) >= 2 and body_jaccard >= 0.25:
-        return True
-    return False
-
-
-def _cluster_directional_facts(directional: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
-    """Pass 1: merge exact (direction, event_key). Pass 2: anchor-based 7-day cross-source merge."""
-    buckets: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
-    singles: list[list[dict[str, Any]]] = []
-    for f in directional:
-        eff_dir = _effective_direction(f)
-        ek = str(f.get("event_key") or "").strip()
-        if ek:
-            buckets[(eff_dir, ek)].append(f)
-        else:
-            singles.append([f])
-
-    seed_clusters: list[list[dict[str, Any]]] = list(buckets.values()) + singles
-    # Each entry stores (anchor_members, all_members) so Pass 2 never snowballs transitively.
-    merged_groups: list[tuple[list[dict[str, Any]], list[dict[str, Any]]]] = []
-    for cand in seed_clusters:
-        placed = False
-        for idx, (anchor, members) in enumerate(merged_groups):
-            if _can_merge_clusters(anchor, cand):
-                # Enforce whole-cluster date span <= 7d and disjoint source overlap with existing anchor
-                merged_groups[idx] = (anchor, members + cand)
-                placed = True
-                break
-        if not placed:
-            merged_groups.append((list(cand), list(cand)))
-    return [members for _, members in merged_groups]
 
 
 def _pick_representative(members: list[dict[str, Any]]) -> dict[str, Any]:
@@ -268,7 +137,7 @@ def _score_entity_group(
     background: list[dict[str, Any]] = []
 
     for f in sorted(w_facts, key=_fact_strength, reverse=True):
-        if _effective_direction(f) == "neutral":
+        if effective_direction(f) == "neutral":
             neutral_count += 1
             background.append(
                 {
@@ -285,12 +154,12 @@ def _score_entity_group(
         else:
             directional.append(f)
 
-    clusters = _cluster_directional_facts(directional)
+    clusters = cluster_directional_facts(directional)
     scored_items: list[tuple[float, dict[str, Any]]] = []
 
     for members in clusters:
         rep = _pick_representative(members)
-        eff_dir = _effective_direction(rep)
+        eff_dir = effective_direction(rep)
         dim = str(rep.get("signal_dimension") or "")
         distinct_provs = {str(m.get("source_provider") or "") for m in members if m.get("source_provider")}
         dir_sources.update(distinct_provs)
@@ -418,8 +287,8 @@ def _summarize_emerging_candidates(
     candidates: list[dict[str, Any]] = []
     for tag, items in emerging_groups.items():
         provs = sorted({str(it.get("source_provider") or "") for it in items if it.get("source_provider")})
-        tw = sum(1 for it in items if _effective_direction(it) == "tailwind")
-        hw = sum(1 for it in items if _effective_direction(it) == "headwind")
+        tw = sum(1 for it in items if effective_direction(it) == "tailwind")
+        hw = sum(1 for it in items if effective_direction(it) == "headwind")
         neu = len(items) - tw - hw
         status = "Candidate" if len(provs) >= 2 else "Early"
         ordered = sorted(items, key=_fact_strength, reverse=True)
@@ -437,7 +306,7 @@ def _summarize_emerging_candidates(
                         "published_at": str(f["published_at"])[:10],
                         "source_grade": str(f["source_grade"]),
                         "source_provider": str(f["source_provider"]),
-                        "direction_for_wind": _effective_direction(f),
+                        "direction_for_wind": effective_direction(f),
                         "materiality_tier": str(f.get("materiality_tier") or "company_material"),
                         "one_line_fact": str(f["one_line_fact"]),
                         "url": str(f.get("url") or ""),
@@ -461,20 +330,26 @@ def rate_window(
     """Compute orthogonal rating tables for era-neutral tracks, exogenous radars & emerging signals."""
     s_day, e_day = start_date[:10], end_date[:10]
     facts = load_atomic_facts_for_window(db_path, s_day, e_day)
-    macro_facts = load_macro_regime_facts(macro_db_path, s_day, e_day)
+    macro_facts, macro_meta = load_macro_regime_facts_with_meta(macro_db_path, s_day, e_day)
+    alias_map, dismissed_tags = load_emerging_alias_map(db_path)
     all_facts = facts + macro_facts
 
     track_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     exog_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     emerging_groups: dict[str, list[dict[str, Any]]] = defaultdict(list)
     propagated_edges = 0
+    dismissed_emerging = 0
 
     for f in all_facts:
         layer = str(f.get("entity_layer") or "track")
         slug = str(f.get("wind_slug") or "")
         if layer == "emerging":
-            tag = str(f.get("emerging_theme_tag") or "").strip() or "unclassified_theme"
-            emerging_groups[tag].append(f)
+            raw_tag = (str(f.get("emerging_theme_tag") or "").strip().lower() or "unclassified_theme")
+            canon_tag = alias_map.get(raw_tag, raw_tag)
+            if canon_tag in dismissed_tags:
+                dismissed_emerging += 1
+                continue
+            emerging_groups[canon_tag].append(f)
         elif layer == "exogenous" and slug in EXOGENOUS_RADARS:
             exog_groups[slug].append(f)
             allowed_weights = EXOGENOUS_SPILLOVER_RULES.get(slug, {})
@@ -504,16 +379,22 @@ def rate_window(
     track_cards.sort(key=_sort_key, reverse=True)
     exog_cards.sort(key=_sort_key, reverse=True)
 
-    saved = save_wind_snapshots(db_path, track_cards + exog_cards) if save else 0
+    saved = 0
+    if save:
+        saved = save_wind_snapshots(db_path, track_cards + exog_cards)
+        if emerging_groups:
+            sync_emerging_candidates(db_path, list(emerging_groups.keys()), e_day[:7])
     return {
         "window_start": s_day,
         "window_end": e_day,
         "facts_considered": len(all_facts),
         "macro_facts_injected": len(macro_facts),
+        "macro_stale_series": macro_meta.get("stale_series") or [],
         "propagated_exogenous_links": propagated_edges,
         "tracks_rated": len(track_cards),
         "exogenous_rated": len(exog_cards),
         "emerging_count": len(emerging_candidates),
+        "emerging_dismissed_count": dismissed_emerging,
         "saved_snapshots": saved,
         "track_cards": [c.to_dict() for c in track_cards],
         "exogenous_cards": [c.to_dict() for c in exog_cards],
@@ -610,12 +491,14 @@ def _render_emerging_section(candidates: list[dict[str, Any]]) -> list[str]:
 
 def render_rating_board_markdown(rating_result: dict[str, Any]) -> str:
     """Render separated era-neutral tracks, exogenous radars, emerging themes & evidence."""
+    stale = rating_result.get("macro_stale_series") or []
+    stale_note = f" | **Stale Macro Skipped**: `{', '.join(stale)}`" if stale else ""
     lines = [
-        f"# Intel Hub Rating Board V3.1.3 ({rating_result['window_start']} .. {rating_result['window_end']})",
+        f"# Intel Hub Rating Board V3.2 ({rating_result['window_start']} .. {rating_result['window_end']})",
         "",
         "> **Reference Only**: Era-neutral orthogonal rating (`Tailwind` vs `Headwind Alert`; `TW/HW` count unique deduplicated directional event clusters) with open-ended `emerging_unclassified` escape hatch. Does **not** declare a mainline or give investment advice.",
         "",
-        f"- **Facts Considered (PoT)**: `{rating_result['facts_considered']}` (incl. `{rating_result.get('macro_facts_injected', 0)}` L0 macro facts) | **Exogenous→Track Links**: `{rating_result['propagated_exogenous_links']}` | **Emerging Tags**: `{rating_result.get('emerging_count', 0)}`",
+        f"- **Facts Considered (PoT)**: `{rating_result['facts_considered']}` (incl. `{rating_result.get('macro_facts_injected', 0)}` L0 macro facts{stale_note}) | **Exogenous→Track Links**: `{rating_result['propagated_exogenous_links']}` | **Emerging Tags**: `{rating_result.get('emerging_count', 0)}`",
         "",
     ]
     lines.extend(_render_cards_table(rating_result["track_cards"], "## 1. Investable Industry Primitives (Era-Neutral)"))

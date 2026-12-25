@@ -12,17 +12,22 @@ from typing import Any
 from modules.core_store import AppConfig, load_config
 from modules.intel_hub import (
     EMERGING_TRACK_SLUG,
+    EXOGENOUS_SPILLOVER_RULES,
     INVESTABLE_TRACKS,
     AtomicFact,
+    add_emerging_alias,
     apply_extraction_report,
     extract_window,
     get_hub_status,
+    list_emerging_registry,
     load_macro_regime_facts,
+    load_macro_regime_facts_with_meta,
     prefilter_raw_item,
     rate_window,
     render_rating_board_markdown,
     reset_lab_extractions,
     resolve_intel_db_path,
+    set_emerging_status,
     upsert_raw_items,
 )
 from modules.intel_hub.adapters import (
@@ -205,13 +210,28 @@ class TestIntelHubV313(unittest.TestCase):
             "btc ",
             "click-to-cancel",
             "marshals",
+            "podium",
+            "xm cyber",
+            "tempus",
+            "enervenue",
+            "ferc 1920",
+            "gilead",
             "2017-12",
+            "2020-03",
+            "2021-11",
             "2022-09",
             "2023-03",
+            "2024-06",
         )
         for tok in forbidden_tokens:
             self.assertNotIn(tok, prompt_low, f"Test-set leakage in system prompt: {tok!r}")
             self.assertNotIn(tok.strip(), regex_low, f"Test-set leakage in prefilter regex: {tok!r}")
+        self.assertIn("adverse_headwind", prompt_low)
+        self.assertNotIn("headwind_fade", prompt_low)
+        self.assertEqual(
+            EXOGENOUS_SPILLOVER_RULES["antitrust_platform_regulation"].get("compute_logic_silicon"),
+            0.30,
+        )
         for hindsight_slug in (
             "generative_ai_models",
             "ai_silicon_hardware",

@@ -48,8 +48,9 @@ PIPELINE_SPECS: tuple[PipelineSpec, ...] = (
             {"key": "refresh_sec", "label": "增量刷新 SEC 公告/Form 4", "type": "bool", "default": True},
             {"key": "include_eia", "label": "强制尝试直连 EIA（服务器通常 403）", "type": "bool", "default": False},
             {"key": "with_ai", "label": "启用 AI 撞针与桥接", "type": "bool", "default": True},
+            {"key": "include_intel", "label": "同步公共非标情报与滚动评级 (intel_daily)", "type": "bool", "default": True},
         ),
-        steps_label=("macro_sync", "tracking_cycle", "event_bridge (自动应用)"),
+        steps_label=("macro_sync", "tracking_cycle", "event_bridge (自动应用)", "intel_daily"),
     ),
     PipelineSpec(
         id="macro_sync",
@@ -130,6 +131,23 @@ PIPELINE_SPECS: tuple[PipelineSpec, ...] = (
         report_prefix="drift_check_",
         options_schema=(
             {"key": "use_ai", "label": "启用 AI 分诊", "type": "bool", "default": True},
+        ),
+    ),
+    PipelineSpec(
+        id="intel_daily",
+        name="公共非标情报日更",
+        subtitle="增量采集 HN/科技媒体/联邦法规/Form D/OpenAlex 并更新 30 天评级与滚动动量（L1 盲审隔离）。",
+        layer="L1",
+        privacy_scope="public",
+        cost_badge="极低 (DeepSeek)",
+        write_policy="auto",
+        schedule_label="随每日总巡检",
+        supports_apply=False,
+        report_prefix="intel_daily_",
+        options_schema=(
+            {"key": "with_ai", "label": "启用 AI 原子事实抽取", "type": "bool", "default": True},
+            {"key": "include_sec_form_d", "label": "包含 SEC Form D 大额备案", "type": "bool", "default": True},
+            {"key": "include_openalex", "label": "包含 OpenAlex 企业前沿论文", "type": "bool", "default": True},
         ),
     ),
 )

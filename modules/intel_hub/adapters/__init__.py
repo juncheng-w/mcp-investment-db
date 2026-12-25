@@ -13,12 +13,14 @@ from .base import (
 from .federal_register import FederalRegisterAdapter
 from .hn_algolia import HnAlgoliaAdapter
 from .manual_drop import build_manual_item
+from .openalex import OpenAlexAdapter
+from .sec_form_d import SecFormDAdapter
 from .semi_hw_wp import SemiEngineeringAdapter, ServeTheHomeAdapter
 from .siliconangle_wp import SiliconAngleAdapter
 from .techcrunch_wp import TechCrunchAdapter
 
 
-def build_default_adapters() -> dict[str, IntelAdapter]:
+def build_default_adapters(*, sec_user_agent: str | None = None) -> dict[str, IntelAdapter]:
     """Return all built-in zero-fee adapters keyed by canonical source_provider."""
     adapters: list[IntelAdapter] = [
         HnAlgoliaAdapter(),
@@ -27,6 +29,8 @@ def build_default_adapters() -> dict[str, IntelAdapter]:
         SemiEngineeringAdapter(),
         ServeTheHomeAdapter(),
         FederalRegisterAdapter(),
+        SecFormDAdapter(user_agent=sec_user_agent),
+        OpenAlexAdapter(),
     ]
     return {a.name: a for a in adapters}
 
@@ -36,6 +40,8 @@ __all__ = [
     "HnAlgoliaAdapter",
     "IntelAdapter",
     "IntelFetchError",
+    "OpenAlexAdapter",
+    "SecFormDAdapter",
     "SemiEngineeringAdapter",
     "ServeTheHomeAdapter",
     "SiliconAngleAdapter",

@@ -11,13 +11,18 @@ from modules.core_store import load_config
 from modules.core_store.manifest import atomic_write_text
 
 from .adapters import build_default_adapters, build_manual_item
+from .blind_eval import run_blind_eval
 from .extractor import apply_extraction_report, extract_window
 from .rater import rate_window, render_rating_board_markdown
+from .rolling import compute_rolling_series, render_rolling_series_markdown
 from .schema import (
+    add_emerging_alias,
     get_hub_status,
+    list_emerging_registry,
     reset_lab_db,
     reset_lab_extractions,
     resolve_intel_db_path,
+    set_emerging_status,
     upsert_raw_items,
 )
 
@@ -81,6 +86,40 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_stat = sub.add_parser("status", help="Show intel_hub DB summary")
     _add_common_args(p_stat)
+
+    p_eal = sub.add_parser("emerging-alias", help="Attach a free-text emerging tag alias to a canonical tag")
+    _add_common_args(p_eal)
+    p_eal.add_argument("--canonical", required=True)
+    p_eal.add_argument("--alias", required=True)
+    p_eal.add_argument("--label", default=None)
+
+    p_est = sub.add_parser("emerging-status", help="Set Owner status on an emerging_theme_registry entry")
+    _add_common_args(p_est)
+    p_est.add_argument("--canonical", required=True)
+    p_est.add_argument("--status", choices=("candidate", "promoted", "dismissed"), required=True)
+    p_est.add_argument("--promoted-track-slug", default=None)
+
+    p_elist = sub.add_parser("emerging-list", help="List emerging_theme_registry entries")
+    _add_common_args(p_elist)
+
+    p_rser = sub.add_parser("rate-series", help="Compute causal multi-month EWMA rolling momentum")
+    _add_common_args(p_rser)
+    p_rser.add_argument("--start-month", required=True, help="YYYY-MM")
+    p_rser.add_argument("--end-month", required=True, help="YYYY-MM")
+    p_rser.add_argument("--alpha", type=float, default=0.65)
+    p_rser.add_argument("--alpha-sparse", type=float, default=0.30)
+    p_rser.add_argument("--gap-decay", type=float, default=0.45)
+    p_rser.add_argument("--save", action="store_true")
+    p_rser.add_argument("--out-md", default=None)
+    p_rser.add_argument("--as-of-date", default=None, help="Optional YYYY-MM-DD cutoff for partial current month")
+    p_rser.add_argument("--no-macro-bridge", action="store_true")
+
+    p_be = sub.add_parser("blind-eval", help="Run unblinded vs entity+year anonymized dual-track consistency eval")
+    _add_common_args(p_be)
+    p_be.add_argument("--start", required=True, help="YYYY-MM-DD")
+    p_be.add_argument("--end", required=True, help="YYYY-MM-DD")
+    p_be.add_argument("--out-dir", default=None, help="Optional output directory inside runs/")
+    p_be.add_argument("--batch-size", type=int, default=8)
     return parser
 
 
@@ -94,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.mode != "lab":
                 raise ValueError("--reset-lab-db is only allowed when --mode lab")
             reset_lab_db(db_path)
-        adapters = build_default_adapters()
+        adapters = build_default_adapters(sec_user_agent=cfg.sec_user_agent)
         selected = args.sources or list(adapters.keys())
         per_source: dict[str, dict[str, int | str]] = {}
         errors = 0
@@ -102,7 +141,7 @@ def main(argv: list[str] | None = None) -> int:
             if name not in adapters:
                 raise ValueError(f"Unknown adapter {name!r}; available: {', '.join(adapters)}")
             adapter = adapters[name]
-            cap = min(args.max_per_source, 20) if name in {"semiengineering_wp", "servethehome_wp", "federal_register"} else args.max_per_source
+            cap = min(args.max_per_source, 20) if name in {"semiengineering_wp", "servethehome_wp", "federal_register", "sec_form_d", "openalex"} else args.max_per_source
             try:
                 items = adapter.fetch_window(args.start, args.end, max_items=cap)
                 up = upsert_raw_items(db_path, items)
@@ -173,6 +212,75 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "status":
         print(json.dumps(get_hub_status(db_path), ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "emerging-alias":
+        res = add_emerging_alias(db_path, args.canonical, args.alias, display_label=args.label)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "emerging-status":
+        res = set_emerging_status(
+            db_path, args.canonical, args.status, promoted_track_slug=args.promoted_track_slug
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "emerging-list":
+        print(json.dumps({"entries": list_emerging_registry(db_path)}, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "rate-series":
+        macro_db_path = None if args.no_macro_bridge else (cfg.metrics_db_dir / "macro_series.sqlite")
+        res = compute_rolling_series(
+            db_path,
+            args.start_month,
+            args.end_month,
+            alpha=args.alpha,
+            alpha_sparse=args.alpha_sparse,
+            gap_decay=args.gap_decay,
+            save=args.save,
+            macro_db_path=macro_db_path,
+            as_of_date=args.as_of_date,
+        )
+        if args.out_md:
+            atomic_write_text(Path(args.out_md), render_rolling_series_markdown(res))
+        print(
+            json.dumps(
+                {
+                    "range": f"{res['start_month']}..{res['end_month']}",
+                    "months": len(res["months"]),
+                    "saved_rows": res["saved_rows"],
+                    "out_md": args.out_md,
+                    "stale_macro_series": res["stale_macro_series"],
+                    "top_tracks": [
+                        {
+                            "slug": r["wind_slug"],
+                            "tier": r["ewma_tier"],
+                            "ewma_net": r["ewma_net"],
+                            "delta": r["momentum_delta"],
+                            "streak": r["streak_months"],
+                            "src3m": r["rolling_sources_3m"],
+                        }
+                        for r in res["latest_tracks"][:6]
+                    ],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return 0
+
+    if args.command == "blind-eval":
+        res = run_blind_eval(
+            cfg,
+            db_path,
+            args.start,
+            args.end,
+            out_dir=Path(args.out_dir) if args.out_dir else None,
+            batch_size=args.batch_size,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
 
     return 2

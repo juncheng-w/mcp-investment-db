@@ -1,4 +1,4 @@
-"""SQLite storage layer for modules/intel_hub (V3.1.3 WAL schema & PoT reads)."""
+"""SQLite storage layer for modules/intel_hub (V3.2 WAL schema & PoT reads)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from modules.core_store import AppConfig
 from modules.core_store.logging_utils import utc_now_iso
 
 from .models import (
+    EMERGING_REGISTRY_STATUSES,
     ENTITY_LAYERS,
     EVENT_OUTCOMES,
     IMPACT_SCOPES,
@@ -105,6 +106,41 @@ CREATE TABLE IF NOT EXISTS wind_snapshots (
     generated_at TEXT NOT NULL,
     PRIMARY KEY (window_start, window_end, entity_layer, wind_slug)
 );
+
+CREATE TABLE IF NOT EXISTS rolling_wind_state (
+    as_of_month TEXT NOT NULL,
+    entity_layer TEXT NOT NULL CHECK (entity_layer IN ('track', 'exogenous')),
+    wind_slug TEXT NOT NULL,
+    decay_alpha REAL NOT NULL CHECK (decay_alpha >= 0.0 AND decay_alpha <= 1.0),
+    raw_tw REAL,
+    raw_hw REAL,
+    raw_net REAL,
+    ewma_tw REAL NOT NULL,
+    ewma_hw REAL NOT NULL,
+    ewma_net REAL NOT NULL,
+    ewma_tier TEXT NOT NULL CHECK (ewma_tier IN ({_sql_in(RATING_TIERS)})),
+    momentum_delta REAL NOT NULL,
+    streak_months INTEGER NOT NULL,
+    window_count INTEGER NOT NULL,
+    coverage_gap INTEGER NOT NULL DEFAULT 0 CHECK (coverage_gap IN (0, 1)),
+    is_partial_month INTEGER NOT NULL DEFAULT 0 CHECK (is_partial_month IN (0, 1)),
+    rolling_sources_3m INTEGER NOT NULL DEFAULT 0,
+    generated_at TEXT NOT NULL,
+    PRIMARY KEY (as_of_month, entity_layer, wind_slug)
+);
+
+CREATE TABLE IF NOT EXISTS emerging_theme_registry (
+    canonical_tag TEXT PRIMARY KEY,
+    display_label TEXT NOT NULL,
+    aliases_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'candidate' CHECK (status IN ({_sql_in(EMERGING_REGISTRY_STATUSES)})),
+    promoted_track_slug TEXT,
+    first_seen_month TEXT NOT NULL DEFAULT '',
+    last_seen_month TEXT NOT NULL DEFAULT '',
+    windows_seen INTEGER NOT NULL DEFAULT 0,
+    seen_months_json TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -150,6 +186,7 @@ def reset_lab_extractions(db_path: Path) -> dict[str, int]:
         reset_count = cur.rowcount if cur.rowcount > 0 else 0
         conn.execute("DROP TABLE IF EXISTS atomic_facts")
         conn.execute("DROP TABLE IF EXISTS wind_snapshots")
+        conn.execute("DROP TABLE IF EXISTS rolling_wind_state")
         conn.commit()
         conn.executescript(INTEL_SCHEMA_DDL)
         conn.commit()
@@ -409,6 +446,69 @@ def save_wind_snapshots(db_path: Path, cards: Sequence[WindRatingCard]) -> int:
     finally:
         conn.close()
     return len(cards)
+
+
+def load_emerging_alias_map(db_path: Path) -> tuple[dict[str, str], set[str]]:
+    """Return (alias_or_canonical -> canonical_tag, dismissed_canonical_tags)."""
+    from .schema_v32 import load_emerging_alias_map as _impl
+
+    return _impl(db_path, init_intel_db)
+
+
+def sync_emerging_candidates(
+    db_path: Path, canonical_tags: Sequence[str], as_of_month: str
+) -> int:
+    """Register newly seen emerging tags as 'candidate' and track distinct seen months."""
+    from .schema_v32 import sync_emerging_candidates as _impl
+
+    return _impl(db_path, canonical_tags, as_of_month, init_intel_db)
+
+
+def add_emerging_alias(
+    db_path: Path, canonical_tag: str, alias_tag: str, *, display_label: str | None = None
+) -> dict[str, Any]:
+    """Attach a unique emerging free-text alias to a canonical candidate tag."""
+    from .schema_v32 import add_emerging_alias as _impl
+
+    return _impl(db_path, canonical_tag, alias_tag, init_intel_db, display_label=display_label)
+
+
+def set_emerging_status(
+    db_path: Path,
+    canonical_tag: str,
+    status: str,
+    *,
+    promoted_track_slug: str | None = None,
+) -> dict[str, Any]:
+    """Explicit Owner action to transition an emerging registry entry status."""
+    from .schema_v32 import set_emerging_status as _impl
+
+    return _impl(
+        db_path, canonical_tag, status, init_intel_db, promoted_track_slug=promoted_track_slug
+    )
+
+
+def list_emerging_registry(db_path: Path) -> list[dict[str, Any]]:
+    """List all entries in emerging_theme_registry ordered by recency."""
+    from .schema_v32 import list_emerging_registry as _impl
+
+    return _impl(db_path, init_intel_db)
+
+
+def save_rolling_wind_states(db_path: Path, states: Sequence[dict[str, Any]]) -> int:
+    """Upsert monthly EWMA rolling states into rolling_wind_state."""
+    from .schema_v32 import save_rolling_wind_states as _impl
+
+    return _impl(db_path, states, init_intel_db)
+
+
+def load_rolling_wind_states(
+    db_path: Path, *, as_of_month: str | None = None, before_month: str | None = None
+) -> list[dict[str, Any]]:
+    """Read persisted rolling EWMA states with optional month filters."""
+    from .schema_v32 import load_rolling_wind_states as _impl
+
+    return _impl(db_path, init_intel_db, as_of_month=as_of_month, before_month=before_month)
 
 
 def get_hub_status(db_path: Path) -> dict[str, Any]:
