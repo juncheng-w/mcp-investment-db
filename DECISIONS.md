@@ -36,6 +36,7 @@
 | `ADR-033` | 2026-12-25 | Accepted | 落地 V3.2 情报滚动动量引擎、`sec_form_d`/`openalex` 非硅谷信源、双向匿名盲测与 `intel_daily` 每日定时（零锁区零依赖） | [ADR-033](docs/adr/ADR-033-v3-2-rolling-intel-and-blind-eval.md) |
 | `ADR-034` | 2026-12-25 | Accepted | 落地三正交轴认识论本体契约（`causal_ontology`）、16 条宏观序列重标注、`macro_bridge` 分轨与 V3.3 物理瓶颈 DAG 骨架（零锁区零依赖） | [ADR-034](docs/adr/ADR-034-epistemic-ontology-and-causal-graph-skeleton.md) |
 | `ADR-035` | 2026-12-25 | Accepted | 落地 V3.3 `cycle_reasoner` 四跳因果引擎、12+3 严格 PoT 业务版图包与 8 检查点双轨盲测（0-LLM 基线 `restraint 3/3`, `leak=0`, 零锁区零依赖） | [ADR-035](docs/adr/ADR-035-v3-3-causal-bottleneck-and-blind-reasoning.md) |
+| `ADR-036` | 2026-12-25 | Accepted | 落地 L0 三轴时间/粒度契约（`time_contract`）与 L2 单并发 SQLite 任务时间表（15m 心跳、`503/429` 自动退避、全局锁、前端页签，零锁区零依赖） | [ADR-036](docs/adr/ADR-036-unified-time-contract-and-task-scheduler.md) |
 
 ---
 

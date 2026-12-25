@@ -150,6 +150,21 @@ PIPELINE_SPECS: tuple[PipelineSpec, ...] = (
             {"key": "include_openalex", "label": "包含 OpenAlex 企业前沿论文", "type": "bool", "default": True},
         ),
     ),
+    PipelineSpec(
+        id="cycle_eval_8cp",
+        name="V3.3 8 检查点双轨盲测",
+        subtitle="在隔离 _cycle_lab 上运行原名 + 全匿名双轨 4 跳因果推演评估（仅用公开数据，零生产污染）。",
+        layer="L1",
+        privacy_scope="public",
+        cost_badge="极低 (Public Free)",
+        write_policy="auto",
+        schedule_label="按需 / 时间表",
+        supports_apply=False,
+        report_prefix="cycle_eval_",
+        options_schema=(
+            {"key": "with_ai", "label": "启用 L1 公开路由 AI 综合器", "type": "bool", "default": True},
+        ),
+    ),
 )
 
 PIPELINE_BY_ID: dict[str, PipelineSpec] = {spec.id: spec for spec in PIPELINE_SPECS}

@@ -1,10 +1,12 @@
 // Pipelines Center view — manages scheduled daily_patrol and packaged data pipelines.
 import { apiFetch, escapeHtml, showToast } from '../api_client.js';
 import { closeReportModal, openReportModal } from './pipelines_modal.js';
+import { mountScheduleTab, unmountScheduleTab } from './pipelines_schedule.js';
 
 let containerEl = null;
 let pollTimer = null;
 let lastActiveJobId = null;
+let activeSubTab = 'overview';
 
 function fmtTime(iso) {
   if (!iso) return '—';
@@ -41,7 +43,10 @@ function schedulePoll() {
       } else if (lastActiveJobId) {
         lastActiveJobId = null;
         showToast('管线任务已完成，已刷新状态', 'ok');
-        await loadAndRender();
+        renderActiveJobBanner(null);
+        if (activeSubTab !== 'schedule') {
+          await loadAndRender();
+        }
       }
     } catch {
       if (containerEl && containerEl === mountRef) schedulePoll();
@@ -206,6 +211,13 @@ async function loadAndRender() {
   if (subMeta) subMeta.textContent = `管线中心 · 定时总巡检 ${data.schedule?.cron_label || ''}`;
 
   containerEl.innerHTML = `
+    <div style="display:flex;gap:8px;margin-bottom:12px">
+      <button class="btn ${activeSubTab === 'overview' ? 'primary' : ''}" type="button" id="pipe-tab-overview">管线总览</button>
+      <button class="btn ${activeSubTab === 'schedule' ? 'primary' : ''}" type="button" id="pipe-tab-schedule">任务时间表</button>
+    </div>
+    <div id="pipe-active-job-slot"></div>
+    <div id="pipe-schedule-slot" style="${activeSubTab === 'schedule' ? '' : 'display:none'}"></div>
+    <div id="pipe-overview-slot" style="${activeSubTab === 'overview' ? '' : 'display:none'}">
     <div class="pipe-hero">
       <div>
         <div class="pipe-hero-title">自动化管线中心（每日定时巡检 + 按需工具）</div>
@@ -221,7 +233,6 @@ async function loadAndRender() {
         <button class="btn primary" type="button" id="pipe-run-daily-btn">一键运行每日总巡检</button>
       </div>
     </div>
-    <div id="pipe-active-job-slot"></div>
     <div class="pipe-grid">${cardsHtml}</div>
     <div class="pipe-section">
       <h3>最近运行报告</h3>
@@ -232,7 +243,30 @@ async function loadAndRender() {
         </table>
       </div>
     </div>
+    </div>
   `;
+
+  const switchSub = (tab) => {
+    activeSubTab = tab;
+    const ovEl = containerEl?.querySelector('#pipe-overview-slot');
+    const scEl = containerEl?.querySelector('#pipe-schedule-slot');
+    const bOv = containerEl?.querySelector('#pipe-tab-overview');
+    const bSc = containerEl?.querySelector('#pipe-tab-schedule');
+    if (ovEl) ovEl.style.display = tab === 'overview' ? '' : 'none';
+    if (scEl) scEl.style.display = tab === 'schedule' ? '' : 'none';
+    bOv?.classList.toggle('primary', tab === 'overview');
+    bSc?.classList.toggle('primary', tab === 'schedule');
+    if (tab === 'schedule' && scEl) {
+      mountScheduleTab(scEl, {
+        pipelinesList: data.pipelines || [],
+        onCountChange: (cnt) => { if (bSc) bSc.textContent = cnt > 0 ? `任务时间表 (${cnt})` : '任务时间表'; },
+        onTickSubmitted: (job) => { lastActiveJobId = job.job_id; renderActiveJobBanner(job); schedulePoll(); },
+      }).catch(() => {});
+    }
+  };
+  containerEl.querySelector('#pipe-tab-overview')?.addEventListener('click', () => switchSub('overview'));
+  containerEl.querySelector('#pipe-tab-schedule')?.addEventListener('click', () => switchSub('schedule'));
+  if (activeSubTab === 'schedule') switchSub('schedule');
 
   containerEl.querySelector('#pipe-refresh-btn')?.addEventListener('click', () => loadAndRender());
   containerEl.querySelector('#pipe-run-daily-btn')?.addEventListener('click', () => {
@@ -267,6 +301,7 @@ export const pipelinesView = {
   },
   unmount() {
     stopPolling();
+    unmountScheduleTab();
     closeReportModal();
     containerEl = null;
   },

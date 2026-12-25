@@ -34,6 +34,7 @@ CALENDAR_TYPES: tuple[str, ...] = (
     "market_trading",
     "mixed_release_and_trading",
     "event_timestamp",
+    "ops_schedule",
 )
 
 # Physical bottleneck graph & company business-unit mapping vocabularies (V3.3).
