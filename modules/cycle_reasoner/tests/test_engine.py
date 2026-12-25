@@ -118,6 +118,7 @@ class CycleReasonerEngineTest(unittest.TestCase):
             RawIntelItem("i3", "hn_algolia", "A", "2023-05-25", "2023-05-25T00:00:00Z", "", "Training", "Frontier model training cluster CapEx surges amid 2.5D packaging bottleneck."),
             RawIntelItem("i4", "hn_algolia", "A", "2023-05-26", "2023-05-26T00:00:00Z", "", "HBM", "Hyperscale data center buildout drives stacked HBM memory shortage."),
             RawIntelItem("i5", "hn_algolia", "A", "2025-01-27", "2025-01-27T00:00:00Z", "", "Efficiency", "Open-weight distillation efficiency breakthrough cuts training compute cost."),
+            RawIntelItem("i6", "hn_algolia", "A", "2020-09-22", "2020-09-22T00:00:00Z", "", "Battery", "New structural battery cells aimed at lower cost and improved manufacturing efficiency."),
         ]
         upsert_raw_items(intel_db, items)
         ic = sqlite3.connect(str(intel_db))
@@ -126,6 +127,7 @@ class CycleReasonerEngineTest(unittest.TestCase):
         _insert_fact(ic, "f3", "i3", "2023-05-25", "software_ai_analytics", "tailwind", "Frontier model training cluster capex surges against advanced packaging bottleneck.")
         _insert_fact(ic, "f4", "i4", "2023-05-26", "memory_storage_foundry", "tailwind", "Hyperscale data center buildout drives stacked HBM memory demand.")
         _insert_fact(ic, "f5", "i5", "2025-01-27", "software_ai_analytics", "headwind", "Open-weight distillation compute efficiency shock challenges training intensity.")
+        _insert_fact(ic, "f6", "i6", "2020-09-22", "energy_power_utilities", "tailwind", "Structural battery pack cells target lower cost and higher pack efficiency.")
         ic.commit()
         ic.close()
         return lab, intel_db
@@ -160,7 +162,16 @@ class CycleReasonerEngineTest(unittest.TestCase):
             )
             nv23 = next(c for c in r23.candidates if c.company_id == "NVDA")
             self.assertEqual(nv23.verdict_tier, "high_conviction_bottleneck")
-            self.assertGreater(nv23.composite_score, 32.0)
+            self.assertGreater(nv23.composite_score, 30.0)
+
+            # Unmatched / non-AI generic cost-efficiency fact must NOT fire open_weight_inference_efficiency_shock
+            r20 = run_checkpoint_reasoning(
+                CheckpointSpec("2020-Q3", "2020-09-30", "early_signal", "early_signal", ""),
+                graph=g, units=units, intel_db_path=intel_db, metrics_db_path=lab.metrics_db_path,
+            )
+            eff20 = next(n for n in r20.node_activations if n.node_id == "open_weight_inference_efficiency_shock")
+            self.assertEqual(eff20.fact_count, 0)
+            self.assertEqual(eff20.direct_score, 0.0)
 
             # Caveats preserved for TSM (20-F annual only), INTC (early CapEx/Dep anomaly), unlisted:OpenAI
             tsm_fin = read_company_financial_signals_pit(lab.metrics_db_path, "TSM", "2023-06-01")

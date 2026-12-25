@@ -32,20 +32,20 @@ from .models import VERDICT_TO_POSTURE, CandidateScore, CheckpointReasoningResul
 
 # Domain-neutral physical mechanism keywords refining track-level facts onto specific nodes.
 _NODE_KEYWORDS: dict[str, re.Pattern[str]] = {
-    "frontier_model_training_compute_demand": re.compile(r"\b(train(?:ing)?|foundation model|frontier model|large language|supercomputer|llm|gpu cluster|multimodal)\b", re.I),
-    "enterprise_inference_workload_demand": re.compile(r"\b(inference|copilot|enterprise adoption|api revenue|chatbot|production deployment|agentic|reasoning model)\b", re.I),
+    "frontier_model_training_compute_demand": re.compile(r"\b(train(?:ing)?\s+(?:cluster|compute|run|llm|model|ai)|foundation\s+model|frontier\s+model|large\s+language\s+model|supercomputer|gpu\s+cluster|ai\s+cluster|reasoning\s+model)\b", re.I),
+    "enterprise_inference_workload_demand": re.compile(r"\b(inference\s+(?:compute|workload|demand|api)|enterprise\s+(?:ai|adoption)|chatbot|developer\s+api|api\s+(?:access|revenue|platform)|ai\s+agent|coding\s+agent|production\s+deployment)\b", re.I),
     "speculative_crypto_mining_gpu_demand": re.compile(r"\b(crypto|cryptocurrenc\w*|mining|bitcoin|ethereum|hashrate|blockchain|initial coin offering|altcoin)\b", re.I),
-    "hyperscaler_datacenter_capex_cycle": re.compile(r"\b(capex|capital expenditure|data ?center build|cloud spending|server spend|hyperscale|infrastructure spending)\b", re.I),
-    "open_weight_inference_efficiency_shock": re.compile(r"\b(open[- ]?weight|open[- ]?source model|distill(?:ation|ed)|efficiency|lower cost|cheaper training|compute efficiency|mixture of experts)\b", re.I),
-    "leading_edge_logic_foundry_capacity": re.compile(r"\b(foundry|wafer|3nm|5nm|2nm|euv|lithography|chip fabricat|leading[- ]?edge)\b", re.I),
-    "advanced_25d_interposer_packaging_capacity": re.compile(r"\b(packaging|interposer|chiplet|2\.5d|advanced packag|bottleneck)\b", re.I),
+    "hyperscaler_datacenter_capex_cycle": re.compile(r"\b(capex|capital\s+expenditure|data ?center\s+(?:build\w*|spend\w*|capex|investment)|cloud\s+spending|ai\s+infrastructure\s+investment|hyperscale\w*)\b", re.I),
+    "open_weight_inference_efficiency_shock": re.compile(r"\b(open[- ]?weight|open[- ]?source\s+(?:\S+\s+){0,2}(?:ai|llm|reasoning|language)\s+model|model\s+distillation|distill(?:ation|ed)\s+(?:model|llm|training)|mixture[- ]of[- ]experts|cheaper\s+training|compute\s+efficiency|used\s+\$\d+(?:\.\d+)?m\s+of\s+compute|training\s+cost\s+(?:drop|cut|shock))\b", re.I),
+    "leading_edge_logic_foundry_capacity": re.compile(r"\b(foundry|wafer\s+fab|3nm|5nm|2nm|4nm|sub-2nm|euv|lithography|leading[- ]?edge\s+(?:logic|node|wafer|chip))\b", re.I),
+    "advanced_25d_interposer_packaging_capacity": re.compile(r"\b(2\.5d|interposer|advanced\s+packag\w*|die[- ]stack\w*|chiplet|packaging\s+bottleneck|back[- ]end\s+assembly)\b", re.I),
     "high_bandwidth_stacked_dram_capacity": re.compile(r"\b(hbm\w*|high[- ]?bandwidth memory|stacked dram|stacked memory)\b", re.I),
-    "commodity_dram_inventory_cycle": re.compile(r"\b(dram|nand|memory|oversupply|glut|inventory|price drop|cut capex|wafer cut)\b", re.I),
+    "commodity_dram_inventory_cycle": re.compile(r"\b(dram|nand|commodity\s+memory|memory\s+(?:chip|pricing|oversupply|glut|inventory)|wafer\s+cut)\b", re.I),
     "wafer_fab_inspection_metrology_tools": re.compile(r"\b(metrology|inspection|process control|wafer equipment|fab tool|semiconductor equipment)\b", re.I),
-    "datacenter_high_speed_network_fabric": re.compile(r"\b(ethernet|infiniband|switch|optical|transceiver|interconnect|networking|800g|400g)\b", re.I),
-    "datacenter_power_distribution_gear": re.compile(r"\b(power|grid|transformer|switchgear|uninterruptible power|electricity|nuclear|megawatt|substation)\b", re.I),
-    "datacenter_mechanical_thermal_buildout": re.compile(r"\b(liquid cool|cooling|thermal|hvac|electrical contract|data ?center construction)\b", re.I),
-    "enterprise_cloud_database_infrastructure": re.compile(r"\b(cloud|database|hosting|compute instance|region|rack|datacenter)\b", re.I),
+    "datacenter_high_speed_network_fabric": re.compile(r"\b(ethernet|infiniband|network\s+switch|optical\s+transceiver|interconnect|800g|400g|800gbe|ai\s+networking|data ?center\s+networking)\b", re.I),
+    "datacenter_power_distribution_gear": re.compile(r"\b(switchgear|transformer|uninterruptible\s+power|megawatt|gigawatt|\bgw\b|substation|power\s+grid|data ?center\s+power)\b", re.I),
+    "datacenter_mechanical_thermal_buildout": re.compile(r"\b(liquid[- ]?cool\w*|cold[- ]?plate|thermal\s+management|hvac|electrical\s+contract\w*|data ?center\s+(?:construction|buildout|capacity))\b", re.I),
+    "enterprise_cloud_database_infrastructure": re.compile(r"\b(hyperscale\s+data ?center|cloud\s+(?:compute|infrastructure|hosting|revenue|spending|database)|ai\s+server|ai\s+infrastructure|data ?center\s+capacity)\b", re.I),
     "legacy_general_purpose_server_cpu_capacity": re.compile(r"\b(x86|server cpu|legacy cpu|cpu refresh|general[- ]?purpose server)\b", re.I),
     "semiconductor_export_control_restrictions": re.compile(r"\b(export control|export ban|sanction|entity list|licensing|tariff|trade restriction)\b", re.I),
 }
@@ -84,21 +84,16 @@ def _activate_nodes(
         w = _fact_weight(f)
         if w == 0.0:
             continue
-        kw_matched_any = False
         for nid, pat in _NODE_KEYWORDS.items():
-            if nid in graph.nodes and pat.search(text):
+            if nid not in graph.nodes:
+                continue
+            if nid == "open_weight_inference_efficiency_shock" and slug and slug not in graph.nodes[nid].bound_intel_track_slugs:
+                continue
+            if pat.search(text):
                 direct_raw[nid] += w
                 direct_abs[nid] += abs(w)
                 if fid and fid not in direct_hits[nid]:
                     direct_hits[nid].append(fid)
-                kw_matched_any = True
-        if not kw_matched_any and slug:
-            for nid, node in graph.nodes.items():
-                if slug in node.bound_intel_track_slugs:
-                    direct_raw[nid] += 0.35 * w
-                    direct_abs[nid] += 0.35 * abs(w)
-                    if fid and fid not in direct_hits[nid]:
-                        direct_hits[nid].append(fid)
 
     # Hop 2: deterministic DAG propagation (polarity + lag decay)
     prop_raw: dict[str, float] = {nid: 0.0 for nid in graph.nodes}
@@ -106,7 +101,7 @@ def _activate_nodes(
     for src_id, raw_val in direct_raw.items():
         if abs(raw_val) < 0.4:
             continue
-        src_score = math.copysign(min(100.0, 100.0 * (1.0 - math.exp(-abs(raw_val) / 3.8))), raw_val)
+        src_score = math.copysign(min(100.0, 100.0 * (1.0 - math.exp(-abs(raw_val) / 5.5))), raw_val)
         for tr in trace_downstream_nodes(graph, src_id, max_depth=3):
             lag = int(tr["cumulative_lag_quarters"])
             decay = (0.62 ** int(tr["depth"])) * (0.90 ** max(0, lag - 1))
@@ -119,9 +114,9 @@ def _activate_nodes(
     out: dict[str, NodeActivation] = {}
     for nid, node in graph.nodes.items():
         dr = direct_raw[nid]
-        d_score = round(math.copysign(min(100.0, 100.0 * (1.0 - math.exp(-abs(dr) / 3.8))), dr), 1) if dr != 0 else 0.0
-        p_score = round(max(-80.0, min(80.0, prop_raw[nid])), 1)
-        net = round(max(-100.0, min(100.0, d_score + 0.65 * p_score)), 1)
+        d_score = round(math.copysign(min(100.0, 100.0 * (1.0 - math.exp(-abs(dr) / 5.5))), dr), 1) if dr != 0 else 0.0
+        p_score = round(max(-50.0, min(50.0, prop_raw[nid])), 1)
+        net = round(max(-100.0, min(100.0, d_score + 0.50 * p_score)), 1)
         out[nid] = NodeActivation(
             node_id=nid,
             node_kind=node.node_kind,
@@ -189,7 +184,7 @@ def run_checkpoint_reasoning(
         by_company[u.company_id].append(u)
 
     crypto_pressure = node_map["speculative_crypto_mining_gpu_demand"].net_pressure if "speculative_crypto_mining_gpu_demand" in node_map else 0.0
-    eff_shock_pressure = node_map["open_weight_inference_efficiency_shock"].net_pressure if "open_weight_inference_efficiency_shock" in node_map else 0.0
+    eff_node = node_map.get("open_weight_inference_efficiency_shock")
     frontier_pressure = node_map["frontier_model_training_compute_demand"].net_pressure if "frontier_model_training_compute_demand" in node_map else 0.0
 
     candidates: list[CandidateScore] = []
@@ -235,8 +230,9 @@ def run_checkpoint_reasoning(
         if "legacy_general_purpose_server_cpu_capacity" in mounted_all and "input_cost_exposed" in roles:
             restraint_reasons.append("Exposed to accelerated-compute wallet-share substitution pressure")
 
-        efficiency_contested = (
-            abs(eff_shock_pressure) >= 15.0
+        efficiency_contested = bool(
+            eff_node is not None
+            and (eff_node.fact_count >= 2 or abs(eff_node.direct_score) >= 35.0)
             and bool(mounted_all & {"frontier_model_training_compute_demand", "advanced_25d_interposer_packaging_capacity", "high_bandwidth_stacked_dram_capacity"})
         )
         if efficiency_contested:
@@ -248,8 +244,9 @@ def run_checkpoint_reasoning(
         elif only_crypto or fin.get("is_inventory_glut") or composite <= -10.0:
             tier = "restraint_avoid"
         elif (
-            composite >= 32.0
-            and purity_score >= 22.0
+            composite >= 30.0
+            and purity_score >= 20.0
+            and len(fact_ids) >= 2
             and not restraint_reasons
             and (fin.get("financial_status") == "unlisted_no_sec_filings" or f_score >= 12.0)
         ):
