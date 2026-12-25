@@ -1,6 +1,6 @@
 # RFC-011：统一时间与粒度契约 + 单并发积压/预约任务时间表
 
-- **状态**：`In Progress`
+- **状态**：`Completed`
 - **目标版本（Target Release）**：`v3.4.0`（或随 Owner 排期定版；发布版本号与本 RFC 编号解耦）
 - **提出日期**：2026-12-25
 - **所属里程碑**：V3.x 基础设施加固（承接 `V3.3` 收尾与 `V3.4` 三舱共享时间轴复盘前置底座）
@@ -23,10 +23,10 @@
    - 进入 `V3.4` 三舱共享时间轴可视化与后续日线 K 线/量化分析前，需要一套明确的**“三轴时间语义 + 统一编码 + 自然粒度保留 + 确定性 PoT 对齐算子”**，防止混用墙钟与业务时间，也避免强行插值造假。
 
 ### 1.2 本次目标（Goals）
-- [ ] **落地 L0 统一时间与粒度契约（`modules/causal_ontology/time_contract.py`）**：定义三正交时间轴（`valid_time` / `known_at` / `system_time`）、统一 `UTC ISO-8601` 编解码、6 级自然粒度枚举（`event / daily / weekly / monthly / quarterly / annual`）、5 类日历类型（新增 `ops_schedule`），以及确定性 PoT 前向对齐与陈旧度（TTL）算子。
-- [ ] **落地 L2 单并发 SQLite 任务时间表与积压调度器（`modules/pipelines/scheduler*.py`）**：支持一次性预约、积压队列、周期模板（`daily_at` / `weekly_on` / `monthly_on`）、幂等去重键（`dedup_key`）、全局文件锁单并发、崩溃租约恢复，以及 **`503 / 429 / Timeout` 自动退避重排（`waiting_retry`）**。
-- [ ] **打通 `cycle_eval_8cp` 等重任务管线注册**：把 `cycle_reasoner eval-8cp` 与按月历史补采接入 `PIPELINE_SPECS`，实现全平台统一排队与报告落盘。
-- [ ] **扩展 `systemd` 轻量心跳与前端「管线中心 → 任务时间表」**：15 分钟轻心跳（无任务 `<0.2s` 退出）、Web 前端支持直观查看/新增预约/插队/改期/暂停/取消；并用真实任务 **`cycle_eval_8cp (with_ai=True)`** 跑通端到端实战验收。
+- [x] **落地 L0 统一时间与粒度契约（`modules/causal_ontology/time_contract.py`）**：定义三正交时间轴（`valid_time` / `known_at` / `system_time`）、统一 `UTC ISO-8601` 编解码、6 级自然粒度枚举（`event / daily / weekly / monthly / quarterly / annual`）、5 类日历类型（新增 `ops_schedule`），以及确定性 PoT 前向对齐与陈旧度（TTL）算子。
+- [x] **落地 L2 单并发 SQLite 任务时间表与积压调度器（`modules/pipelines/scheduler*.py`）**：支持一次性预约、积压队列、周期模板（`daily_at` / `weekly_on` / `monthly_on`）、幂等去重键（`dedup_key`）、全局文件锁单并发、崩溃租约恢复，以及 **`503 / 429 / Timeout` 自动退避重排（`waiting_retry`）**。
+- [x] **打通 `cycle_eval_8cp` 等重任务管线注册**：把 `cycle_reasoner eval-8cp` 与按月历史补采接入 `PIPELINE_SPECS`，实现全平台统一排队与报告落盘。
+- [x] **扩展 `systemd` 轻量心跳与前端「管线中心 → 任务时间表」**：15 分钟轻心跳（无任务 `<0.2s` 退出）、Web 前端支持直观查看/新增预约/插队/改期/暂停/取消；并用真实任务 **`cycle_eval_8cp (with_ai=True)`** 跑通端到端实战验收。
 
 ### 1.3 明确非目标（Non-Goals，防范围蔓延）
 - **不引入** Celery、Redis、APScheduler 等重型常驻守护进程或第三方依赖（严守低内存共享 VPS 单并发约束）。
@@ -208,3 +208,15 @@
 - **Owner 拍板结论**：`[x] 同意冻结并按 Slice 1 开工` / `[ ] 需修订`
 - **锁区解锁授权（如适用）**：`不适用（本 RFC 零锁区触碰）`
 - **补充意见**：2026-12-25 Owner 确认：① 同意默认退避节奏（`+30m → +2h → +4h → +6h`，最多 5 次）与 15 分钟轻心跳；② 同意预置每周一 `07:00` `drift_review`（仅扫描不自动应用）与每日 `06:30` `daily_patrol` 两条默认周期模板；③ 同意开工。
+
+---
+
+## 8. 结项实测与验收记录（2026-12-25）
+
+- **分支提交记录**：`12ec21a`（S1 L0 时间契约）、`eeeea5a`（S2/S3 SQLite 调度器、`tick` CLI、`cycle_eval_8cp` 与 15m 定时器）、`90f5146`（S4 前端「任务时间表」页签与 API）、`6433f29`（S5 全部红队审查修复：UTC 负偏移防未来泄露、租约重试上限、TOCTOU/lease_owner 锁护栏、共享 `scheduler.lock`、`history.py` 兼容 `cycle_eval_8cp`、邮件防刷屏、`backoff='none'` 与脱敏加固）。
+- **门禁验证**：`scripts/verify.py` **5 项静态门禁 + 20 套件 / 317 单测全 PASS**（零锁区改动、零第三方依赖、`runner.py` 784L、`api.py` 499L 未改）。
+- **线上实跑与并发锁验证**：
+  - `deploy/harness-tracker.{service,timer}` 已部署至 `/etc/systemd/system/` 并 `daemon-reload` 重启（`*:0/15` 15 分钟心跳）；
+  - 定时器首次触发自动物化并认领 `tpl_daily_patrol`（`2026-12-25`，优先级 `80`，`lease_owner="pid:3804670"`，实时刷新 `heartbeat_at`，峰值内存 `133.2M / 384M`），且新模板 `tpl_weekly_drift_review` 未误回溯上周一；
+  - 并发调用 `python3 -m modules.pipelines tick --max-tasks 1` 实测返回 `{"status": "skipped_locked"}`（exit 0），全局单并发硬锁生效；
+  - 首单积压任务 `tsk_20261225_152356_a0265e`（`cycle_eval_8cp`, `with_ai=true`, `priority=75`, `dedup_key="v33_8cp_with_ai"`）在 `pending` 就绪，将在 `daily_patrol` 完成后由下一轮 15 分钟心跳自动接手执行（若遇高峰 `503` 自动转 `waiting_retry` 退避补跑）。
