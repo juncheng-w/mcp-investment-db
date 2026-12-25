@@ -1,0 +1,147 @@
+/* History & Intel Console — reuses tokens.css semantic dark palette */
+.hist-subtabs {
+  display: flex; flex-wrap: wrap; gap: 8px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 10px;
+}
+.hist-subtab {
+  padding: 6px 14px; border-radius: 8px; font-size: 13px; font-weight: 500;
+  border: 1px solid var(--border); background: var(--panel); color: var(--muted);
+  cursor: pointer; transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+.hist-subtab:hover { background: var(--panel-2); color: var(--text); }
+.hist-subtab.active {
+  background: var(--blue-soft); border-color: var(--blue); color: var(--blue-text);
+}
+
+.hist-toolbar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 10px; padding: 12px 14px; margin-bottom: 14px;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+}
+.hist-toolbar-group { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.hist-select, .hist-input, .hist-textarea {
+  padding: 6px 10px; border-radius: 6px; font-size: 12px;
+  border: 1px solid var(--border); background: var(--panel-3); color: var(--text);
+  font-family: inherit;
+}
+.hist-select:focus, .hist-input:focus, .hist-textarea:focus {
+  outline: none; border-color: var(--blue);
+}
+.hist-textarea { width: 100%; min-height: 110px; resize: vertical; line-height: 1.45; }
+
+.hist-panel {
+  background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+  padding: 14px 16px; margin-bottom: 14px;
+}
+.hist-panel-head {
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+  gap: 8px; margin-bottom: 10px;
+}
+.hist-panel-head h3 { margin: 0; font-size: 14px; font-weight: 600; color: var(--text-strong); }
+.hist-muted { color: var(--muted); font-size: 12px; }
+.hist-dim { color: var(--dim); font-size: 11px; }
+
+.hist-kpis {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px; margin-bottom: 14px;
+}
+.hist-kpi {
+  padding: 10px 12px; border-radius: 8px;
+  background: var(--panel-3); border: 1px solid var(--row-border);
+}
+.hist-kpi-label { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+.hist-kpi-val { font-size: 18px; font-weight: 600; color: var(--text-strong); font-family: var(--font-mono); }
+
+.hist-pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.hist-pill {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 3px 9px; border-radius: 999px; font-size: 11px; font-weight: 500;
+  border: 1px solid var(--border); background: var(--panel-2); color: var(--slate-text);
+  cursor: pointer;
+}
+.hist-pill.static { cursor: default; }
+.hist-pill.active { background: var(--blue-soft); border-color: var(--blue); color: var(--blue-text); }
+.hist-pill.ok { color: var(--green-light); border-color: var(--green-dd); background: rgba(16, 185, 129, 0.14); }
+.hist-pill.warn { color: var(--amber-light); border-color: var(--amber-border); background: var(--amber-soft); }
+.hist-pill.err { color: var(--red-light); border-color: var(--red-dd); background: var(--red-soft); }
+.hist-pill.purple { color: #e9d5ff; border-color: rgba(168, 85, 247, 0.45); background: var(--purple-soft); }
+
+.hist-table-wrap { overflow-x: auto; }
+.hist-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.hist-table th, .hist-table td {
+  padding: 7px 9px; text-align: left; border-bottom: 1px solid var(--row-border); vertical-align: top;
+}
+.hist-table th { color: var(--muted); font-weight: 500; white-space: nowrap; }
+.hist-table tr.clickable { cursor: pointer; }
+.hist-table tr.clickable:hover td { background: var(--hover-row); }
+.hist-table tr.selected td { background: var(--blue-soft); }
+.hist-num { text-align: right; font-family: var(--font-mono); white-space: nowrap; }
+.hist-mono { font-family: var(--font-mono); font-size: 11px; }
+
+/* Rolling EWMA heatmap cells */
+.hm-cell {
+  text-align: center; font-family: var(--font-mono); font-size: 11px;
+  cursor: pointer; border-radius: 4px; min-width: 62px; padding: 5px 4px;
+  border: 1px solid transparent; transition: transform 0.1s, border-color 0.1s;
+}
+.hm-cell:hover { border-color: var(--text); transform: scale(1.03); }
+.hm-cell.selected { border-color: var(--blue-light); box-shadow: 0 0 0 1px var(--blue-light); }
+.hm-s { background: rgba(16, 185, 129, 0.38); color: var(--green-text); }
+.hm-a { background: rgba(16, 185, 129, 0.24); color: var(--green-light); }
+.hm-b { background: rgba(59, 130, 246, 0.22); color: var(--blue-text); }
+.hm-c { background: rgba(100, 116, 139, 0.24); color: var(--slate-text); }
+.hm-watch { background: rgba(30, 41, 59, 0.65); color: var(--muted); }
+.hm-risk { background: rgba(239, 68, 68, 0.28); color: var(--red-text); }
+.hm-gap { opacity: 0.62; border-style: dashed; border-color: var(--border-strong); }
+
+.hist-chart-box {
+  background: var(--panel-3); border: 1px solid var(--row-border);
+  border-radius: 8px; padding: 10px 12px; margin-top: 10px;
+}
+.hist-chart-box svg { width: 100%; height: auto; display: block; }
+
+.hist-split {
+  display: grid; grid-template-columns: minmax(280px, 360px) minmax(0, 1fr); gap: 14px;
+}
+@media (max-width: 980px) { .hist-split { grid-template-columns: 1fr; } }
+
+.hist-series-list { display: flex; flex-direction: column; gap: 6px; max-height: 620px; overflow-y: auto; }
+.hist-series-card {
+  padding: 9px 11px; border-radius: 8px; cursor: pointer;
+  border: 1px solid var(--row-border); background: var(--panel-3);
+  transition: border-color 0.12s, background 0.12s;
+}
+.hist-series-card:hover { background: var(--hover-panel); }
+.hist-series-card.active { border-color: var(--blue); background: var(--blue-soft); }
+.hist-series-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.hist-series-title { font-size: 12px; font-weight: 600; color: var(--text-strong); }
+.hist-series-val { font-size: 13px; font-weight: 600; font-family: var(--font-mono); color: var(--blue-light); }
+
+.hist-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 720px) { .hist-form-grid { grid-template-columns: 1fr; } }
+.hist-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.hist-field.full { grid-column: 1 / -1; }
+.hist-checks { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--slate-text); }
+.hist-checks label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+
+.hist-md {
+  white-space: pre-wrap; font-family: var(--font-mono); font-size: 12px; line-height: 1.5;
+  background: var(--panel-3); border: 1px solid var(--row-border); border-radius: 8px;
+  padding: 12px; color: var(--slate-text); overflow-x: auto;
+}
+.hist-link { color: var(--blue-light); text-decoration: none; }
+.hist-link:hover { text-decoration: underline; }
+.hist-btn-sm { padding: 3px 8px; font-size: 11px; border-radius: 5px; }
+.hist-btn-danger { background: var(--red-d); border: 1px solid var(--red); color: var(--red-text); }
+.hist-btn-danger:hover { background: var(--red-dd); }
+.hist-btn-ok { background: var(--green-d); border: 1px solid var(--green); color: var(--green-text); }
+.hist-btn-ok:hover { background: var(--green-dd); }
+.hist-blind-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.hist-blind-card {
+  padding: 12px 14px; border-radius: 8px; cursor: pointer;
+  background: var(--panel-3); border: 1px solid var(--border);
+}
+.hist-blind-card:hover { border-color: var(--blue); }
+.hist-blind-card.active { border-color: var(--blue); background: var(--blue-soft); }

@@ -451,12 +451,15 @@ def dispatch_ui_get_api(
         return handle_get_logic_claim(config, suffix, qs)
     if path.startswith("/api/ui/pipelines"):
         from .pipelines_api import dispatch_pipelines_get
-
         pipe_res = dispatch_pipelines_get(path, qs, config, jobs)
         if pipe_res is not None:
             return pipe_res
+    if path.startswith("/api/ui/history"):
+        from .history_api import dispatch_history_get
+        hist_res = dispatch_history_get(path, qs, config, jobs)
+        if hist_res is not None:
+            return hist_res
     from .entity_api import dispatch_entity_get
-
     ent_res = dispatch_entity_get(path, qs, config)
     if ent_res is not None:
         return ent_res
@@ -481,12 +484,15 @@ def dispatch_ui_post_api(
         return handle_dispatch_tracking(config, jobs, body)
     if path.startswith("/api/ui/pipelines"):
         from .pipelines_api import dispatch_pipelines_post
-
         pipe_res = dispatch_pipelines_post(path, body, config, jobs)
         if pipe_res is not None:
             return pipe_res
+    if path.startswith("/api/ui/history"):
+        from .history_api import dispatch_history_post
+        hist_res = dispatch_history_post(path, body, config, jobs)
+        if hist_res is not None:
+            return hist_res
     from .entity_api import dispatch_entity_post
-
     ent_res = dispatch_entity_post(path, body, config)
     if ent_res is not None:
         return ent_res
