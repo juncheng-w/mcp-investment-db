@@ -34,7 +34,14 @@ from .scheduler_schema import (
 
 _ABS_PATH_RE = re.compile(r"(?:/[A-Za-z0-9_.\-]+){2,}")
 _SECRET_RE = re.compile(
-    r"(?:AIza[0-9A-Za-z_\-]{12,}|sk-[0-9A-Za-z_\-]{12,}|Bearer\s+[0-9A-Za-z._\-]{10,})",
+    r"(?:AIza[0-9A-Za-z_\-]{12,}"
+    r"|sk-[0-9A-Za-z_\-]{12,}"
+    r"|ghp_[0-9A-Za-z]{20,}"
+    r"|Bearer\s+[0-9A-Za-z._\-]{10,}"
+    r"|Basic\s+[A-Za-z0-9+/=]{8,}"
+    r"|x-goog-api-key:\s*\S+"
+    r"|(?<=[?&])(?:api_)?key=[^&\s]+"
+    r"|(?:api_?key|token|password|secret)=[^&\s]+)",
     re.IGNORECASE,
 )
 
@@ -92,11 +99,15 @@ def classify_error_for_retry(error_message: str) -> tuple[bool, str]:
     for hard_code in ("http 400", "http 401", "http 403", "http 404"):
         if hard_code in msg:
             return False, "permanent"
-    if any(tok in msg for tok in ("http 503", "unavailable", "high demand", "overloaded")):
+    if re.search(r"\b(?:http\s+503|503\s+server\s+error|service\s+unavailable|status[\"']?\s*[:=]\s*[\"']?unavailable|high\s+demand|overloaded)\b", msg):
         return True, "transient_503"
-    if any(tok in msg for tok in ("http 429", "resource_exhausted", "rate limit", "too many requests")):
+    if re.search(r"\b(?:http\s+429|429\s+client\s+error|resource_exhausted|rate\s+limit|too\s+many\s+requests)\b", msg):
         return True, "transient_429"
-    if any(tok in msg for tok in ("timeouterror", "timed out", "timeout", "网络异常", "connectionreset", "connection refused", "http 502", "http 504")):
+    if any(tok in msg for tok in (
+        "timeouterror", "timed out", "timeout", "网络异常",
+        "connectionerror", "connectionreset", "connection reset by peer",
+        "connection refused", "remotedisconnected", "http 502", "http 504",
+    )):
         return True, "transient_timeout"
     return False, "permanent"
 
@@ -334,14 +345,15 @@ def enqueue_task(
 
 
 def materialize_due_templates(config: AppConfig, *, clock: ClockProtocol | None = None) -> list[dict[str, Any]]:
-    """Materialize recurring templates whose scheduled slot is due (`<= now`)."""
+    """Materialize recurring templates whose scheduled slot is due (`<= now`).
+
+    Each template is isolated so one corrupt template never blocks healthy templates or due tasks.
+    """
     clk = assert_scheduler_write_allowed(clock)
     db_path = scheduler_db_path(config)
     init_scheduler_db(db_path)
     now_str = _wall_now_str(clk)
     now_dt = parse_utc_timestamp(now_str)
-    # Check today's window by stepping back slightly so a slot that passed within the last 18h is caught
-    probe_utc = format_utc_timestamp(now_dt - timedelta(hours=18))
 
     conn = connect_scheduler_db(db_path)
     try:
@@ -349,47 +361,55 @@ def materialize_due_templates(config: AppConfig, *, clock: ClockProtocol | None 
     finally:
         conn.close()
 
+    lookback_hours = {"daily_at": 18, "weekly_on": 24 * 6 + 18, "monthly_on": 24 * 27}
     created: list[dict[str, Any]] = []
     for tpl in templates:
-        spec = json.loads(str(tpl["schedule_spec_json"] or "{}"))
-        params = json.loads(str(tpl["params_json"] or "{}"))
-        cand_utc, slot_key = compute_next_schedule_utc(
-            tpl["recurrence"], spec, probe_utc, tz_name=tpl["timezone"], inclusive=True
-        )
-        if cand_utc > now_str:
-            continue
-        if tpl["last_materialized_slot"] and slot_key <= str(tpl["last_materialized_slot"]):
-            continue
-        task = enqueue_task(
-            config,
-            tpl["pipeline_id"],
-            params=params if isinstance(params, dict) else {},
-            title=f"{tpl['title']} ({slot_key})",
-            run_after=cand_utc,
-            priority=int(tpl["priority"]),
-            dedup_key=f"tpl:{tpl['template_id']}:{slot_key}",
-            source="template",
-            template_id=tpl["template_id"],
-            clock=clk,
-        )
-        conn = connect_scheduler_db(db_path)
         try:
-            conn.execute(
-                "UPDATE schedule_templates SET last_materialized_slot = ?, updated_at = ? WHERE template_id = ?",
-                (slot_key, now_str, tpl["template_id"]),
+            rec = str(tpl["recurrence"])
+            # Brand-new templates (no prior slot) only look back 18h so seeding never retroactively fires last week/month
+            lb_hours = lookback_hours.get(rec, 18) if tpl["last_materialized_slot"] else 18
+            probe_utc = format_utc_timestamp(now_dt - timedelta(hours=lb_hours))
+            spec = json.loads(str(tpl["schedule_spec_json"] or "{}"))
+            params = json.loads(str(tpl["params_json"] or "{}"))
+            cand_utc, slot_key = compute_next_schedule_utc(
+                rec, spec, probe_utc, tz_name=tpl["timezone"], inclusive=True
             )
-            conn.commit()
-        finally:
-            conn.close()
-        if not task.get("deduplicated"):
-            created.append(task)
+            if cand_utc > now_str:
+                continue
+            if tpl["last_materialized_slot"] and slot_key <= str(tpl["last_materialized_slot"]):
+                continue
+            task = enqueue_task(
+                config,
+                tpl["pipeline_id"],
+                params=params if isinstance(params, dict) else {},
+                title=f"{tpl['title']} ({slot_key})",
+                run_after=cand_utc,
+                priority=int(tpl["priority"]),
+                dedup_key=f"tpl:{tpl['template_id']}:{slot_key}",
+                source="template",
+                template_id=tpl["template_id"],
+                clock=clk,
+            )
+            conn = connect_scheduler_db(db_path)
+            try:
+                conn.execute(
+                    "UPDATE schedule_templates SET last_materialized_slot = ?, updated_at = ? WHERE template_id = ?",
+                    (slot_key, now_str, tpl["template_id"]),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+            if not task.get("deduplicated"):
+                created.append(task)
+        except Exception:
+            continue
     return created
 
 
 def recover_stale_leases(
     config: AppConfig, *, lease_timeout_min: int = 90, clock: ClockProtocol | None = None
 ) -> int:
-    """Move stuck `running` tasks whose heartbeat expired back to `waiting_retry`."""
+    """Move stuck `running` tasks whose heartbeat expired to `waiting_retry` (or `failed` if exhausted)."""
     clk = assert_scheduler_write_allowed(clock)
     db_path = scheduler_db_path(config)
     init_scheduler_db(db_path)
@@ -399,23 +419,73 @@ def recover_stale_leases(
     retry_at = format_utc_timestamp(now_dt + timedelta(minutes=5))
     conn = connect_scheduler_db(db_path)
     try:
-        cur = conn.execute(
+        conn.execute("BEGIN IMMEDIATE")
+        stale_rows = conn.execute(
             """
-            UPDATE scheduled_tasks
-               SET status = 'waiting_retry',
-                   run_after = ?,
-                   last_error_kind = 'lease_recovered',
-                   last_error = 'Recovered stale running lease after heartbeat timeout',
-                   lease_owner = NULL,
-                   heartbeat_at = NULL,
-                   updated_at = ?
+            SELECT task_id, pipeline_id, retry_count, max_retries, backoff_policy, started_at
+              FROM scheduled_tasks
              WHERE status = 'running'
                AND COALESCE(heartbeat_at, started_at, updated_at) <= ?
             """,
-            (retry_at, now_str, stale_before),
-        )
+            (stale_before,),
+        ).fetchall()
+        for r in stale_rows:
+            prev_rc = int(r["retry_count"] or 0)
+            new_rc = prev_rc + 1
+            max_r = int(r["max_retries"] or 0)
+            allow_retry = bool(BACKOFF_POLICIES.get(str(r["backoff_policy"] or "transient_standard"))) and prev_rc < max_r
+            outcome = "waiting_retry" if allow_retry else "failed"
+            msg = (
+                "Recovered stale running lease after heartbeat timeout"
+                if allow_retry
+                else "Failed after stale running lease exceeded max_retries"
+            )
+            if allow_retry:
+                conn.execute(
+                    """
+                    UPDATE scheduled_tasks
+                       SET status = 'waiting_retry',
+                           retry_count = ?,
+                           run_after = ?,
+                           last_error_kind = 'lease_recovered',
+                           last_error = ?,
+                           lease_owner = NULL,
+                           heartbeat_at = NULL,
+                           updated_at = ?
+                     WHERE task_id = ? AND status = 'running'
+                    """,
+                    (new_rc, retry_at, msg, now_str, r["task_id"]),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE scheduled_tasks
+                       SET status = 'failed',
+                           retry_count = ?,
+                           last_error_kind = 'lease_recovered',
+                           last_error = ?,
+                           lease_owner = NULL,
+                           heartbeat_at = NULL,
+                           finished_at = ?,
+                           updated_at = ?
+                     WHERE task_id = ? AND status = 'running'
+                    """,
+                    (new_rc, msg, now_str, now_str, r["task_id"]),
+                )
+            conn.execute(
+                """
+                INSERT INTO scheduler_runs (
+                    task_id, pipeline_id, attempt, started_at, finished_at,
+                    outcome, error_kind, error_summary, report_id, duration_sec
+                ) VALUES (?,?,?,?,?,?,?,?,NULL,NULL)
+                """,
+                (r["task_id"], r["pipeline_id"], new_rc, r["started_at"] or now_str, now_str, outcome, "lease_recovered", msg),
+            )
         conn.commit()
-        return cur.rowcount
+        return len(stale_rows)
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -433,21 +503,31 @@ def _mutate_task_status(
     db_path = scheduler_db_path(config)
     init_scheduler_db(db_path)
     now_str = _wall_now_str(clk)
+    ph = ",".join("?" for _ in allowed_from)
     conn = connect_scheduler_db(db_path)
     try:
-        row = conn.execute("SELECT * FROM scheduled_tasks WHERE task_id = ?", (str(task_id),)).fetchone()
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT status FROM scheduled_tasks WHERE task_id = ?", (str(task_id),)).fetchone()
         if row is None:
+            conn.rollback()
             raise PipelineNotFoundError(f"Scheduled task not found: {task_id!r}")
-        if row["status"] not in allowed_from:
-            raise PipelineError(f"Cannot transition task {task_id!r} from {row['status']!r} to {new_status!r}")
         sets = {"status": new_status, "updated_at": now_str}
         if extra_sets:
             sets.update(extra_sets)
         cols = ", ".join(f"{k} = ?" for k in sets)
-        conn.execute(f"UPDATE scheduled_tasks SET {cols} WHERE task_id = ?", (*sets.values(), str(task_id)))
+        cur = conn.execute(
+            f"UPDATE scheduled_tasks SET {cols} WHERE task_id = ? AND status IN ({ph})",
+            (*sets.values(), str(task_id), *allowed_from),
+        )
+        if cur.rowcount != 1:
+            conn.rollback()
+            raise PipelineError(f"Cannot transition task {task_id!r} from {row['status']!r} to {new_status!r}")
         conn.commit()
         updated = conn.execute("SELECT * FROM scheduled_tasks WHERE task_id = ?", (str(task_id),)).fetchone()
         return _row_to_task_dict(updated)
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 

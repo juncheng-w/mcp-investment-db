@@ -26,6 +26,8 @@ from modules.pipelines import (
     set_template_enabled,
 )
 
+from modules.pipelines.scheduler import sanitize_error_text
+
 from .api import WebUiError, WebUiNotFoundError
 
 _ALLOWED_ACTIONS: frozenset[str] = frozenset(
@@ -62,6 +64,14 @@ def dispatch_schedule_post(
             raise WebUiError(f"Invalid backoff_policy: {backoff!r}")
         raw_prio = body.get("priority", 50)
         raw_retries = body.get("max_retries", 5)
+        if isinstance(raw_retries, bool):
+            raise WebUiError("max_retries must be an integer 0..20")
+        try:
+            clean_retries = int(raw_retries)
+        except (TypeError, ValueError) as exc:
+            raise WebUiError("max_retries must be an integer 0..20") from exc
+        if not (0 <= clean_retries <= 20):
+            raise WebUiError("max_retries must be 0..20")
         try:
             spec = get_pipeline_spec(pipeline_id)
             clean_params = sanitize_params_fn(spec.id, body.get("params"))
@@ -74,14 +84,14 @@ def dispatch_schedule_post(
                 priority=raw_prio,
                 dedup_key=str(body.get("dedup_key") or "").strip() or None,
                 source="manual_ui",
-                max_retries=raw_retries,
+                max_retries=clean_retries,
                 backoff_policy=backoff,
             )
             return {"ok": True, "task": task}
         except PipelineNotFoundError as exc:
-            raise WebUiNotFoundError(str(exc)) from exc
+            raise WebUiNotFoundError(sanitize_error_text(exc)) from exc
         except (PipelineError, ValueError) as exc:
-            raise WebUiError(str(exc)) from exc
+            raise WebUiError(sanitize_error_text(exc)) from exc
 
     if path == "/api/ui/pipelines/schedule/action":
         action = str(body.get("action") or "").strip().lower()
@@ -110,9 +120,9 @@ def dispatch_schedule_post(
                 )
             return {"ok": True, "task": task}
         except PipelineNotFoundError as exc:
-            raise WebUiNotFoundError(str(exc)) from exc
+            raise WebUiNotFoundError(sanitize_error_text(exc)) from exc
         except (PipelineError, ValueError) as exc:
-            raise WebUiError(str(exc)) from exc
+            raise WebUiError(sanitize_error_text(exc)) from exc
 
     if path == "/api/ui/pipelines/schedule/template":
         template_id = str(body.get("template_id") or "").strip()
@@ -123,9 +133,9 @@ def dispatch_schedule_post(
             tpl = set_template_enabled(config.app, template_id, enabled)
             return {"ok": True, "template": tpl}
         except PipelineNotFoundError as exc:
-            raise WebUiNotFoundError(str(exc)) from exc
-        except PipelineError as exc:
-            raise WebUiError(str(exc)) from exc
+            raise WebUiNotFoundError(sanitize_error_text(exc)) from exc
+        except (PipelineError, ValueError) as exc:
+            raise WebUiError(sanitize_error_text(exc)) from exc
 
     if path == "/api/ui/pipelines/schedule/tick":
         def _worker(progress_cb: Any) -> dict[str, Any]:

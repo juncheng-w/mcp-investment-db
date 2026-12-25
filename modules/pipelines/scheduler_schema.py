@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import fcntl
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from modules.core_store import AppConfig
@@ -129,3 +132,25 @@ def init_scheduler_db(db_path: Path) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+@contextmanager
+def try_acquire_scheduler_lock(config: AppConfig) -> Iterator[bool]:
+    """Non-blocking exclusive flock shared by tick, CLI manual runs, and Web Console runs."""
+    lock_path = scheduler_lock_path(config)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    if lock_path.is_symlink():
+        raise PipelineError("scheduler.lock must not be a symlink")
+    with lock_path.open("a+", encoding="utf-8") as fh:
+        try:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+            return
+        try:
+            yield True
+        finally:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass

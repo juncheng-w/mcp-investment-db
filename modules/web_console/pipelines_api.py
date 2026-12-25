@@ -137,7 +137,11 @@ def dispatch_pipelines_post(
             raise WebUiError(str(exc)) from exc
 
         def _worker(progress_cb: Any) -> dict[str, Any]:
-            res = run_pipeline(config.app, spec.id, params=clean_params, progress_cb=progress_cb)
+            from modules.pipelines.scheduler_schema import try_acquire_scheduler_lock
+            with try_acquire_scheduler_lock(config.app) as acquired:
+                if not acquired:
+                    raise PipelineError("Another pipeline or scheduler tick is currently running; please retry shortly")
+                res = run_pipeline(config.app, spec.id, params=clean_params, progress_cb=progress_cb)
             # Strip bulky raw tracking payload from persisted jobs.json
             return {k: v for k, v in res.items() if k != "tracking_summary"}
 

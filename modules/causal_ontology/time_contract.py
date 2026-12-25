@@ -48,18 +48,23 @@ class TimeContractError(ValueError):
 
 
 def normalize_iso_date(raw: str | date | datetime, *, field_name: str = "date") -> str:
-    """Validate and normalize an ISO calendar date to `YYYY-MM-DD`."""
+    """Validate and normalize a date or ISO-8601 timestamp to UTC calendar date `YYYY-MM-DD`.
+
+    Timestamps with timezone offsets (e.g. `2026-12-25T23:05:00-05:00`) are converted to UTC
+    first so PoT cutoffs never leak future events, and trailing garbage is rejected.
+    """
     if isinstance(raw, datetime):
-        return raw.date().isoformat()
+        dt = raw.replace(tzinfo=timezone.utc) if raw.tzinfo is None else raw.astimezone(timezone.utc)
+        return dt.date().isoformat()
     if isinstance(raw, date):
         return raw.isoformat()
     text = str(raw or "").strip()
-    if len(text) >= 10 and _ISO_DATE_RE.fullmatch(text[:10]):
+    if _ISO_DATE_RE.fullmatch(text):
         try:
-            return date.fromisoformat(text[:10]).isoformat()
+            return date.fromisoformat(text).isoformat()
         except ValueError as exc:
             raise TimeContractError(f"Invalid calendar {field_name}: {raw!r}") from exc
-    raise TimeContractError(f"Expected ISO YYYY-MM-DD for {field_name}, got {raw!r}")
+    return parse_utc_timestamp(text, field_name=field_name).date().isoformat()
 
 
 def parse_utc_timestamp(raw: str | datetime, *, field_name: str = "timestamp") -> datetime:

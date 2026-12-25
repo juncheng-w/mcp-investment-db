@@ -138,45 +138,52 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "schedule":
         sc = args.sched_cmd
-        if sc == "list":
-            print(json.dumps(build_schedule_overview(config), ensure_ascii=False, indent=2))
-            return 0
-        if sc == "seed-defaults":
-            print(json.dumps({"inserted": seed_default_templates(config)}, ensure_ascii=False))
-            return 0
-        if sc == "add":
-            params = json.loads(args.params_json or "{}")
-            t = enqueue_task(
-                config,
-                args.pipeline_id,
-                params=params,
-                title=args.title,
-                run_after=args.run_after,
-                priority=args.priority,
-                dedup_key=args.dedup_key,
-                max_retries=args.max_retries,
-                source="cli",
-            )
-            print(json.dumps(t, ensure_ascii=False, indent=2))
-            return 0
-        if sc == "pause":
-            print(json.dumps(pause_task(config, args.task_id), ensure_ascii=False, indent=2))
-            return 0
-        if sc == "resume":
-            print(json.dumps(resume_task(config, args.task_id), ensure_ascii=False, indent=2))
-            return 0
-        if sc == "cancel":
-            print(json.dumps(cancel_task(config, args.task_id), ensure_ascii=False, indent=2))
-            return 0
-        if sc == "prioritize":
-            print(json.dumps(prioritize_task(config, args.task_id), ensure_ascii=False, indent=2))
-            return 0
-        if sc == "reschedule":
-            print(json.dumps(reschedule_task(config, args.task_id, args.run_after, priority=args.priority), ensure_ascii=False, indent=2))
-            return 0
-        if sc == "template-toggle":
-            print(json.dumps(set_template_enabled(config, args.template_id, args.state == "on"), ensure_ascii=False, indent=2))
-            return 0
+        try:
+            if sc == "list":
+                print(json.dumps(build_schedule_overview(config), ensure_ascii=False, indent=2))
+                return 0
+            if sc == "seed-defaults":
+                print(json.dumps({"inserted": seed_default_templates(config)}, ensure_ascii=False))
+                return 0
+            if sc == "add":
+                params = json.loads(args.params_json or "{}")
+                if not isinstance(params, dict):
+                    raise ValueError("--params-json must be a JSON object")
+                t = enqueue_task(
+                    config,
+                    args.pipeline_id,
+                    params=params,
+                    title=args.title,
+                    run_after=args.run_after,
+                    priority=args.priority,
+                    dedup_key=args.dedup_key,
+                    max_retries=args.max_retries,
+                    source="cli",
+                )
+                print(json.dumps(t, ensure_ascii=False, indent=2))
+                return 0
+            if sc == "pause":
+                print(json.dumps(pause_task(config, args.task_id), ensure_ascii=False, indent=2))
+                return 0
+            if sc == "resume":
+                print(json.dumps(resume_task(config, args.task_id), ensure_ascii=False, indent=2))
+                return 0
+            if sc == "cancel":
+                print(json.dumps(cancel_task(config, args.task_id), ensure_ascii=False, indent=2))
+                return 0
+            if sc == "prioritize":
+                print(json.dumps(prioritize_task(config, args.task_id), ensure_ascii=False, indent=2))
+                return 0
+            if sc == "reschedule":
+                print(json.dumps(reschedule_task(config, args.task_id, args.run_after, priority=args.priority), ensure_ascii=False, indent=2))
+                return 0
+            if sc == "template-toggle":
+                print(json.dumps(set_template_enabled(config, args.template_id, args.state == "on"), ensure_ascii=False, indent=2))
+                return 0
+        except (json.JSONDecodeError, ValueError, RuntimeError) as exc:
+            from .scheduler import sanitize_error_text
+            print(json.dumps({"status": "error", "error": sanitize_error_text(exc)}, ensure_ascii=False))
+            return 1
 
     if args.command == "run":
         params: dict[str, Any] = {
@@ -197,8 +204,13 @@ def main(argv: list[str] | None = None) -> int:
         result: dict[str, Any] | None = None
         run_err: str | None = None
         try:
-            with observe_llm_responses(observed.append):
-                result = run_pipeline(config, args.pipeline_id, params=params)
+            from .scheduler_schema import try_acquire_scheduler_lock
+            with try_acquire_scheduler_lock(config) as acquired:
+                if not acquired:
+                    print(json.dumps({"pipeline_id": args.pipeline_id, "status": "busy_locked", "error": "Another pipeline or scheduler tick is running"}, ensure_ascii=False))
+                    return 2
+                with observe_llm_responses(observed.append):
+                    result = run_pipeline(config, args.pipeline_id, params=params)
         except Exception as exc:
             run_err = f"{type(exc).__name__}: {exc}"
         dur_sec = time.monotonic() - t0

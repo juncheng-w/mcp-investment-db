@@ -26,6 +26,8 @@ class TimeContractTest(unittest.TestCase):
             ("event", "daily", "weekly", "monthly", "quarterly", "annual"),
         )
         self.assertEqual(normalize_iso_date("2026-12-25T23:05:00+08:00"), "2026-12-25")
+        # Negative offset crossing UTC midnight MUST convert to UTC date (anti-lookahead!)
+        self.assertEqual(normalize_iso_date("2026-12-25T23:05:00-05:00"), "2026-12-26")
         self.assertEqual(
             format_utc_timestamp("2026-12-25T23:05:00+08:00"),
             "2026-12-25T15:05:00Z",
@@ -36,6 +38,8 @@ class TimeContractTest(unittest.TestCase):
         )
         with self.assertRaises(TimeContractError):
             normalize_iso_date("2026-02-30")
+        with self.assertRaises(TimeContractError):
+            normalize_iso_date("2026-12-25garbage")
         with self.assertRaises(TimeContractError):
             parse_utc_timestamp("not-a-timestamp")
 

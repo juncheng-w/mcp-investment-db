@@ -94,6 +94,13 @@ class ScheduleApiTest(unittest.TestCase):
                     cfg,
                     jobs,
                 )
+            with self.assertRaises(WebUiError):
+                dispatch_pipelines_post(
+                    "/api/ui/pipelines/schedule/enqueue",
+                    {"pipeline_id": "cycle_eval_8cp", "max_retries": 99},
+                    cfg,
+                    jobs,
+                )
             with self.assertRaises(WebUiNotFoundError):
                 dispatch_pipelines_post(
                     "/api/ui/pipelines/schedule/action",

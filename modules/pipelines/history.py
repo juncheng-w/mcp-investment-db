@@ -80,7 +80,23 @@ def _summarize_report(spec: PipelineSpec, payload: dict[str, Any]) -> tuple[str,
         tot_n = int(payload.get("sources_total") or 0)
         ext_n = int((payload.get("extract_stats") or {}).get("extracted") or 0)
         return st, f"信源 {ok_n}/{tot_n} · 抽取 {ext_n} 条"
+    if spec.id == "cycle_eval_8cp":
+        rp = f"{payload.get('restraint_passed', 0)}/{payload.get('restraint_total', 0)}"
+        leaks = int(payload.get("leak_count") or 0)
+        ai_lbl = "AI" if payload.get("with_ai") else "0-LLM"
+        return ("ok" if leaks == 0 else "error"), f"{ai_lbl} · 克制 {rp} · 泄露 {leaks} · Top5 {payload.get('avg_top5_overlap')}"
     return "ok", ""
+
+
+def _report_json_file(run_dir: Path, prefix: str = "") -> Path:
+    rp = run_dir / "report.json"
+    if rp.is_file():
+        return rp
+    if prefix == "cycle_eval_" or run_dir.name.startswith("cycle_eval_"):
+        sp = run_dir / "summary.json"
+        if sp.is_file():
+            return sp
+    return rp
 
 
 def _scan_report_dirs(runs_dir: Path, prefix: str, *, limit: int = 10) -> list[Path]:
@@ -88,7 +104,7 @@ def _scan_report_dirs(runs_dir: Path, prefix: str, *, limit: int = 10) -> list[P
         return []
     dirs = [
         d for d in runs_dir.iterdir()
-        if d.is_dir() and d.name.startswith(prefix) and (d / "report.json").is_file()
+        if d.is_dir() and d.name.startswith(prefix) and _report_json_file(d, prefix).is_file()
     ]
     dirs.sort(key=lambda d: d.name, reverse=True)
     return dirs[:limit]
@@ -164,7 +180,7 @@ def build_pipelines_overview(
         pending_report: dict[str, Any] | None = None
 
         for d in dirs:
-            payload, err = _read_json_safe(d / "report.json")
+            payload, err = _read_json_safe(_report_json_file(d, spec.report_prefix))
             if err or payload is None:
                 warnings.append(err or f"unreadable {d.name}")
                 continue
@@ -177,7 +193,7 @@ def build_pipelines_overview(
                 applied_ids_set = {str(x) for x in (marker.get("applied_item_ids") or [])}
                 applied_all = bool(marker.get("applied_all", True))
             remaining_n = 0 if applied_all else max(0, applicable_n - len(applied_ids_set))
-            created_at = str(payload.get("created_at") or "")
+            created_at = str(payload.get("created_at") or payload.get("generated_at") or "")
             entry = {
                 "report_id": d.name,
                 "pipeline_id": spec.id,
@@ -463,6 +479,24 @@ def _project_items(spec: PipelineSpec, payload: dict[str, Any]) -> list[dict[str
                     "quote_or_summary": str(err)[:200],
                 }
             )
+    elif spec.id == "cycle_eval_8cp":
+        for cp in payload.get("checkpoints") or []:
+            if not isinstance(cp, dict):
+                continue
+            r_ok = cp.get("restraint_pass")
+            light = "green" if r_ok is True else ("red" if r_ok is False else "gray")
+            items.append(
+                {
+                    "item_id": str(cp.get("checkpoint_id") or ""),
+                    "target": str(cp.get("checkpoint_id") or ""),
+                    "rule_label": str(cp.get("polarity") or ""),
+                    "value_display": f"Top5 {cp.get('top5_overlap')}/5 · ρ={cp.get('spearman_rank_corr')}",
+                    "light": light,
+                    "gate_ok": r_ok is not False,
+                    "gate_reason": "克制 PASS" if r_ok is True else ("克制 FAIL" if r_ok is False else ""),
+                    "quote_or_summary": f"High-Conv: {', '.join(cp.get('named_high_conviction') or []) or '—'} / {', '.join(cp.get('blind_high_conviction') or []) or '—'}",
+                }
+            )
     return items
 
 
@@ -480,8 +514,18 @@ def _direction_light(direction: str) -> str:
 def load_pipeline_report_preview(config: AppConfig, report_id: str) -> dict[str, Any]:
     """Safely load and project a single run report for modal review (no absolute paths)."""
     spec = infer_pipeline_spec_from_report_id(report_id)
-    report_dir = safe_report_dir(config.runs_dir, report_id)
-    payload, err = _read_json_safe(report_dir / "report.json")
+    if spec.id == "cycle_eval_8cp":
+        root = config.runs_dir.resolve()
+        rid = str(report_id or "").strip()
+        if not rid.startswith("cycle_eval_") or ".." in rid or "/" in rid:
+            raise PipelineError(f"Invalid report_id: {report_id!r}")
+        cand = (root / rid).resolve()
+        if cand.parent != root or not cand.is_dir() or not (cand / "summary.json").is_file():
+            raise PipelineNotFoundError(f"Report directory not found: {rid}")
+        report_dir = cand
+    else:
+        report_dir = safe_report_dir(config.runs_dir, report_id)
+    payload, err = _read_json_safe(_report_json_file(report_dir, spec.report_prefix))
     if err or payload is None:
         raise PipelineError(err or f"Unable to read report {report_id}")
     marker_file = applied_marker_path(report_dir)
@@ -498,7 +542,7 @@ def load_pipeline_report_preview(config: AppConfig, report_id: str) -> dict[str,
         "report_id": report_dir.name,
         "pipeline_id": spec.id,
         "pipeline_name": spec.name,
-        "generated_at": str(payload.get("created_at") or ""),
+        "generated_at": str(payload.get("created_at") or payload.get("generated_at") or ""),
         "as_of": str(payload.get("as_of") or ""),
         "status": status,
         "summary_line": summary_line,

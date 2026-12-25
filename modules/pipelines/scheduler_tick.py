@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import fcntl
 import json
 import os
 import time
@@ -31,7 +30,13 @@ from .scheduler import (
     sanitize_error_text,
     seed_default_templates,
 )
-from .scheduler_schema import connect_scheduler_db, init_scheduler_db, scheduler_db_path, scheduler_lock_path
+from .scheduler_schema import (
+    BACKOFF_POLICIES,
+    connect_scheduler_db,
+    init_scheduler_db,
+    scheduler_db_path,
+    try_acquire_scheduler_lock,
+)
 
 
 def _touch_heartbeat(db_path, task_id: str, clock: ClockProtocol | None) -> None:
@@ -79,7 +84,9 @@ def _claim_next_due_task(db_path, now_str: str) -> dict[str, Any] | None:
             (owner, now_str, now_str, now_str, tid),
         )
         conn.commit()
-        return dict(row)
+        d = dict(row)
+        d["lease_owner"] = owner
+        return d
     except Exception:
         conn.rollback()
         raise
@@ -98,15 +105,16 @@ def _finish_task(
     outcome: str,
     error_kind: str | None = None,
     error_summary: str | None = None,
+    lease_owner: str,
     report_id: str | None = None,
     next_run_after: str | None = None,
     new_retry_count: int | None = None,
-) -> None:
+) -> bool:
     conn = connect_scheduler_db(db_path)
     try:
         clean_err = sanitize_error_text(error_summary) if error_summary else None
         if outcome == "done":
-            conn.execute(
+            cur = conn.execute(
                 """
                 UPDATE scheduled_tasks
                    SET status = 'done',
@@ -117,12 +125,12 @@ def _finish_task(
                        heartbeat_at = NULL,
                        finished_at = ?,
                        updated_at = ?
-                 WHERE task_id = ?
+                 WHERE task_id = ? AND status = 'running' AND lease_owner = ?
                 """,
-                (report_id, finished_at, finished_at, task["task_id"]),
+                (report_id, finished_at, finished_at, task["task_id"], lease_owner),
             )
         elif outcome == "waiting_retry":
-            conn.execute(
+            cur = conn.execute(
                 """
                 UPDATE scheduled_tasks
                    SET status = 'waiting_retry',
@@ -133,12 +141,12 @@ def _finish_task(
                        lease_owner = NULL,
                        heartbeat_at = NULL,
                        updated_at = ?
-                 WHERE task_id = ?
+                 WHERE task_id = ? AND status = 'running' AND lease_owner = ?
                 """,
-                (int(new_retry_count or 0), next_run_after, clean_err, error_kind, finished_at, task["task_id"]),
+                (int(new_retry_count or 0), next_run_after, clean_err, error_kind, finished_at, task["task_id"], lease_owner),
             )
         else:
-            conn.execute(
+            cur = conn.execute(
                 """
                 UPDATE scheduled_tasks
                    SET status = 'failed',
@@ -150,7 +158,7 @@ def _finish_task(
                        heartbeat_at = NULL,
                        finished_at = ?,
                        updated_at = ?
-                 WHERE task_id = ?
+                 WHERE task_id = ? AND status = 'running' AND lease_owner = ?
                 """,
                 (
                     int(new_retry_count if new_retry_count is not None else task["retry_count"]),
@@ -160,8 +168,12 @@ def _finish_task(
                     finished_at,
                     finished_at,
                     task["task_id"],
+                    lease_owner,
                 ),
             )
+        if cur.rowcount != 1:
+            conn.rollback()
+            return False
         conn.execute(
             """
             INSERT INTO scheduler_runs (
@@ -183,6 +195,7 @@ def _finish_task(
             ),
         )
         conn.commit()
+        return True
     finally:
         conn.close()
 
@@ -238,12 +251,8 @@ def run_scheduler_tick(
 ) -> dict[str, Any]:
     """Acquire non-blocking flock, materialize templates, recover stale leases, and execute due tasks."""
     clk = assert_scheduler_write_allowed(clock)
-    lock_path = scheduler_lock_path(config)
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    with lock_path.open("a+", encoding="utf-8") as lock_fh:
-        try:
-            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
+    with try_acquire_scheduler_lock(config) as acquired:
+        if not acquired:
             return {"status": "skipped_locked", "executed": [], "materialized": 0, "recovered": 0}
 
         db_path = scheduler_db_path(config)
@@ -266,6 +275,7 @@ def run_scheduler_tick(
                 break
             tid = task["task_id"]
             pid = task["pipeline_id"]
+            lease_owner = str(task.get("lease_owner") or f"pid:{os.getpid()}")
             attempt = int(task["retry_count"]) + 1
             try:
                 params = json.loads(str(task.get("params_json") or "{}"))
@@ -296,8 +306,50 @@ def run_scheduler_tick(
             fin_str = _wall_now_str(clk)
             report_id = (result or {}).get("report_id")
 
-            # Record cost ledger only for real executions (avoid polluting unit tests when runner_fn mocked)
-            cost_summary: dict[str, Any] = {}
+            # Classify outcome FIRST so transient waiting_retry never spams daily_patrol failure emails
+            succeeded = run_err is None and result is not None and result.get("status") != "error"
+            if succeeded:
+                _finish_task(
+                    db_path, task, attempt=attempt, started_at=now_str, finished_at=fin_str,
+                    duration_sec=dur, outcome="done", lease_owner=lease_owner, report_id=report_id,
+                )
+                outcome_name = "done"
+                executed.append({"task_id": tid, "pipeline_id": pid, "outcome": "done", "report_id": report_id})
+            else:
+                err_msg = run_err or "; ".join(str(e) for e in ((result or {}).get("errors") or [])[:3]) or "pipeline_error"
+                is_transient, err_kind = classify_error_for_retry(err_msg)
+                policy_name = str(task.get("backoff_policy") or "transient_standard")
+                policy_allows_retry = bool(BACKOFF_POLICIES.get(policy_name))
+                max_retries = int(task.get("max_retries") or 0)
+                prev_retries = int(task.get("retry_count") or 0)
+                if is_transient and policy_allows_retry and prev_retries < max_retries:
+                    new_rc = prev_retries + 1
+                    next_after = compute_backoff_run_after(fin_str, new_rc, policy_name)
+                    _finish_task(
+                        db_path, task, attempt=attempt, started_at=now_str, finished_at=fin_str,
+                        duration_sec=dur, outcome="waiting_retry", error_kind=err_kind,
+                        error_summary=err_msg, lease_owner=lease_owner, report_id=report_id,
+                        next_run_after=next_after, new_retry_count=new_rc,
+                    )
+                    outcome_name = "waiting_retry"
+                    executed.append({
+                        "task_id": tid, "pipeline_id": pid, "outcome": "waiting_retry",
+                        "error_kind": err_kind, "next_run_after": next_after, "retry_count": new_rc,
+                    })
+                else:
+                    new_rc = prev_retries + (1 if is_transient else 0)
+                    _finish_task(
+                        db_path, task, attempt=attempt, started_at=now_str, finished_at=fin_str,
+                        duration_sec=dur, outcome="failed", error_kind=err_kind,
+                        error_summary=err_msg, lease_owner=lease_owner, report_id=report_id, new_retry_count=new_rc,
+                    )
+                    outcome_name = "failed"
+                    executed.append({
+                        "task_id": tid, "pipeline_id": pid, "outcome": "failed",
+                        "error_kind": err_kind, "error": sanitize_error_text(err_msg),
+                    })
+
+            # Record cost ledger only for real executions; notify daily_patrol only on done or terminal failed
             if runner_fn is None:
                 final_usage = summarize_llm_responses(observed) if observed else (result or {}).get("usage")
                 cost_summary = calculate_usage_cost(final_usage, state_dir=state_dir)
@@ -308,48 +360,12 @@ def run_scheduler_tick(
                     job_id=report_id,
                     job_type=f"pipeline:{pid}",
                     tickers=tracked,
-                    status="succeeded" if (result is not None and result.get("status") != "error") else "failed",
+                    status="succeeded" if outcome_name == "done" else "failed",
                     llm_usage=final_usage,
                     duration_sec=dur,
                 )
-                if pid == "daily_patrol" and notify_daily_patrol:
+                if pid == "daily_patrol" and notify_daily_patrol and outcome_name in ("done", "failed"):
                     _notify_daily_patrol(config, result, run_err=run_err, cost_summary=cost_summary, duration_sec=dur)
-
-            if run_err is None and result is not None and result.get("status") != "error":
-                _finish_task(
-                    db_path, task, attempt=attempt, started_at=now_str, finished_at=fin_str,
-                    duration_sec=dur, outcome="done", report_id=report_id,
-                )
-                executed.append({"task_id": tid, "pipeline_id": pid, "outcome": "done", "report_id": report_id})
-                continue
-
-            err_msg = run_err or "; ".join(str(e) for e in ((result or {}).get("errors") or [])[:3]) or "pipeline_error"
-            is_transient, err_kind = classify_error_for_retry(err_msg)
-            max_retries = int(task.get("max_retries") or 0)
-            prev_retries = int(task.get("retry_count") or 0)
-            if is_transient and prev_retries < max_retries:
-                new_rc = prev_retries + 1
-                next_after = compute_backoff_run_after(fin_str, new_rc, str(task.get("backoff_policy") or "transient_standard"))
-                _finish_task(
-                    db_path, task, attempt=attempt, started_at=now_str, finished_at=fin_str,
-                    duration_sec=dur, outcome="waiting_retry", error_kind=err_kind,
-                    error_summary=err_msg, report_id=report_id, next_run_after=next_after, new_retry_count=new_rc,
-                )
-                executed.append({
-                    "task_id": tid, "pipeline_id": pid, "outcome": "waiting_retry",
-                    "error_kind": err_kind, "next_run_after": next_after, "retry_count": new_rc,
-                })
-            else:
-                new_rc = prev_retries + (1 if is_transient else 0)
-                _finish_task(
-                    db_path, task, attempt=attempt, started_at=now_str, finished_at=fin_str,
-                    duration_sec=dur, outcome="failed", error_kind=err_kind,
-                    error_summary=err_msg, report_id=report_id, new_retry_count=new_rc,
-                )
-                executed.append({
-                    "task_id": tid, "pipeline_id": pid, "outcome": "failed",
-                    "error_kind": err_kind, "error": sanitize_error_text(err_msg),
-                })
 
         return {
             "status": "ok",

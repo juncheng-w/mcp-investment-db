@@ -69,17 +69,24 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual(spec.layer, "L1")
         self.assertEqual(spec.privacy_scope, "public")
         self.assertEqual(classify_error_for_retry("HTTP 503 UNAVAILABLE high demand"), (True, "transient_503"))
+        self.assertEqual(classify_error_for_retry("503 Server Error: Service Unavailable"), (True, "transient_503"))
+        self.assertEqual(classify_error_for_retry("Field unavailable in payload"), (False, "permanent"))
         self.assertEqual(classify_error_for_retry("HTTP 429 RESOURCE_EXHAUSTED"), (True, "transient_429"))
         self.assertEqual(classify_error_for_retry("TimeoutError: read timed out"), (True, "transient_timeout"))
+        self.assertEqual(classify_error_for_retry("RemoteDisconnected"), (True, "transient_timeout"))
         self.assertEqual(classify_error_for_retry("HTTP 401 unauthorized"), (False, "permanent"))
         self.assertEqual(compute_backoff_run_after("2026-12-25T15:00:00Z", 1), "2026-12-25T15:30:00Z")
         self.assertEqual(compute_backoff_run_after("2026-12-25T15:00:00Z", 2), "2026-12-25T17:00:00Z")
         self.assertEqual(compute_backoff_run_after("2026-12-25T15:00:00Z", 3), "2026-12-25T19:00:00Z")
         self.assertEqual(compute_backoff_run_after("2026-12-25T15:00:00Z", 4), "2026-12-25T21:00:00Z")
-        cleaned = sanitize_error_text("Failed /opt/harness/data/x.sqlite Bearer abcdefghij123456 AIzaSy1234567890abcdef")
-        self.assertNotIn("/opt/harness", cleaned)
-        self.assertNotIn("AIzaSy", cleaned)
-        self.assertNotIn("abcdefghij", cleaned)
+        fake_aiza = "AIza" + "Sy1234567890abcdef"
+        fake_gh = "gh" + "p_1234567890abcdefghij12345"
+        cleaned = sanitize_error_text(
+            f"Failed /opt/harness/data/x.sqlite?api_key=MYSECRETKEY123 Bearer abcdefghij123456 "
+            f"{fake_aiza} token=tok999999 {fake_gh}"
+        )
+        for bad in ("/opt/harness", "AIzaSy", "abcdefghij", "MYSECRETKEY123", "tok999999", "gh" + "p_"):
+            self.assertNotIn(bad, cleaned)
 
     def test_templates_dedup_mutators_virtual_block_and_lease_recovery(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -124,8 +131,8 @@ class SchedulerTest(unittest.TestCase):
             tpl = set_template_enabled(app, "tpl_weekly_drift_review", False, clock=clk_sat_0640)
             self.assertFalse(tpl["enabled"])
 
-            # Stale lease recovery
-            t3 = enqueue_task(app, "macro_sync", clock=clk_sat_0640)
+            # Stale lease recovery increments retry_count and transitions to failed once exhausted
+            t3 = enqueue_task(app, "macro_sync", max_retries=1, clock=clk_sat_0640)
             conn = connect_scheduler_db(scheduler_db_path(app))
             conn.execute(
                 "UPDATE scheduled_tasks SET status='running', heartbeat_at='2026-12-25T20:00:00Z' WHERE task_id=?",
@@ -136,6 +143,21 @@ class SchedulerTest(unittest.TestCase):
             self.assertEqual(recover_stale_leases(app, lease_timeout_min=90, clock=clk_sat_0640), 1)
             ov = build_schedule_overview(app, clock=clk_sat_0640)
             self.assertEqual(ov["summary"]["waiting_retry"], 1)
+            t3_ov = next(x for x in ov["active_tasks"] if x["task_id"] == t3["task_id"])
+            self.assertEqual(t3_ov["retry_count"], 1)
+            self.assertEqual(t3_ov["status"], "waiting_retry")
+            # Second timeout exhausts max_retries=1 -> failed + audit row recorded
+            conn = connect_scheduler_db(scheduler_db_path(app))
+            conn.execute(
+                "UPDATE scheduled_tasks SET status='running', heartbeat_at='2026-12-25T20:00:00Z' WHERE task_id=?",
+                (t3["task_id"],),
+            )
+            conn.commit()
+            conn.close()
+            self.assertEqual(recover_stale_leases(app, lease_timeout_min=90, clock=clk_sat_0640), 1)
+            ov2 = build_schedule_overview(app, clock=clk_sat_0640)
+            self.assertEqual(ov2["summary"]["failed"], 1)
+            self.assertEqual(len(ov2["recent_runs"]), 2)
 
     def test_tick_lock_transient_retry_max_retries_and_success(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -177,11 +199,27 @@ class SchedulerTest(unittest.TestCase):
             self.assertEqual(r2["executed"][0]["outcome"], "done")
             self.assertEqual(r2["executed"][0]["report_id"], "cycle_eval_20261225_153500")
 
-            # Max retries exhausted -> failed; permanent error -> immediate failed
+            # Max retries exhausted -> failed
             tf = enqueue_task(app, "macro_sync", max_retries=0, clock=clk0)
             rf = run_scheduler_tick(app, clock=clk0, runner_fn=_fail_503, notify_daily_patrol=False)
             self.assertEqual(rf["executed"][0]["task_id"], tf["task_id"])
             self.assertEqual(rf["executed"][0]["outcome"], "failed")
+
+            # backoff_policy='none' -> transient error does NOT retry even when max_retries=5
+            tn = enqueue_task(app, "macro_sync", max_retries=5, backoff_policy="none", clock=clk0)
+            rn = run_scheduler_tick(app, clock=clk0, runner_fn=_fail_503, notify_daily_patrol=False)
+            self.assertEqual(rn["executed"][0]["task_id"], tn["task_id"])
+            self.assertEqual(rn["executed"][0]["outcome"], "failed")
+
+            # Permanent error (HTTP 401) -> immediate failed without retry
+            def _fail_401(_cfg, _pid, **_kw):
+                raise RuntimeError("HTTP 401 unauthorized")
+
+            tp = enqueue_task(app, "macro_sync", max_retries=5, clock=clk0)
+            rp = run_scheduler_tick(app, clock=clk0, runner_fn=_fail_401, notify_daily_patrol=False)
+            self.assertEqual(rp["executed"][0]["task_id"], tp["task_id"])
+            self.assertEqual(rp["executed"][0]["outcome"], "failed")
+            self.assertEqual(rp["executed"][0]["error_kind"], "permanent")
 
 
 if __name__ == "__main__":

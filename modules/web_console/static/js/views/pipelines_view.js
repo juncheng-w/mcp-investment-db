@@ -1,7 +1,7 @@
 // Pipelines Center view — manages scheduled daily_patrol and packaged data pipelines.
 import { apiFetch, escapeHtml, showToast } from '../api_client.js';
 import { closeReportModal, openReportModal } from './pipelines_modal.js';
-import { mountScheduleTab } from './pipelines_schedule.js';
+import { mountScheduleTab, unmountScheduleTab } from './pipelines_schedule.js';
 
 let containerEl = null;
 let pollTimer = null;
@@ -43,7 +43,10 @@ function schedulePoll() {
       } else if (lastActiveJobId) {
         lastActiveJobId = null;
         showToast('管线任务已完成，已刷新状态', 'ok');
-        await loadAndRender();
+        renderActiveJobBanner(null);
+        if (activeSubTab !== 'schedule') {
+          await loadAndRender();
+        }
       }
     } catch {
       if (containerEl && containerEl === mountRef) schedulePoll();
@@ -298,6 +301,7 @@ export const pipelinesView = {
   },
   unmount() {
     stopPolling();
+    unmountScheduleTab();
     closeReportModal();
     containerEl = null;
   },

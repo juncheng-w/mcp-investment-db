@@ -3,6 +3,10 @@ import { apiFetch, escapeHtml, showToast } from '../api_client.js';
 
 let loadSeq = 0;
 
+export function unmountScheduleTab() {
+  loadSeq += 1;
+}
+
 function fmtUtc(iso) {
   if (!iso) return '—';
   return String(iso).slice(0, 19).replace('T', ' ') + 'Z';
@@ -60,11 +64,11 @@ export async function mountScheduleTab(hostEl, { pipelinesList = [], onCountChan
   try {
     data = await apiFetch('/api/ui/pipelines/schedule');
   } catch (err) {
-    if (seq !== loadSeq) return;
+    if (seq !== loadSeq || !hostEl.isConnected) return;
     hostEl.innerHTML = `<div class="pipe-pill err">加载失败：${escapeHtml(err.message)}</div>`;
     return;
   }
-  if (seq !== loadSeq) return;
+  if (seq !== loadSeq || !hostEl.isConnected) return;
 
   const sum = data.summary || {};
   if (typeof onCountChange === 'function') onCountChange(sum.active || 0);
