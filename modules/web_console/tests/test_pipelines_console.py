@@ -60,12 +60,12 @@ def _make_server_cfg(tmp: str) -> tuple[McpServerConfig, JobManager]:
 
 
 class PipelinesConsoleApiTest(unittest.TestCase):
-    def test_get_pipelines_overview_returns_seven_cards(self) -> None:
+    def test_get_pipelines_overview_returns_eight_cards(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             cfg, jobs = _make_server_cfg(tmp)
             with mock.patch("modules.pipelines.history.diagnose_sources", return_value={"series": []}):
                 payload = dispatch_ui_get_api("/api/ui/pipelines", {}, config=cfg, jobs=jobs)
-            self.assertEqual(len(payload["pipelines"]), 7)
+            self.assertEqual(len(payload["pipelines"]), 8)
             self.assertEqual(payload["schedule"]["pipeline_id"], "daily_patrol")
             self.assertIn("intel_daily", payload["schedule"]["steps"])
 

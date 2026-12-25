@@ -96,6 +96,9 @@ def dispatch_pipelines_get(
     jobs: JobManager,
 ) -> dict[str, Any] | None:
     """Handle GET /api/ui/pipelines* endpoints; return None if route does not match."""
+    if path.startswith("/api/ui/pipelines/schedule"):
+        from .schedule_api import dispatch_schedule_get
+        return dispatch_schedule_get(path, qs, config)
     if path == "/api/ui/pipelines":
         return build_pipelines_overview(config.app, jobs=jobs.list_jobs(limit=20))
     if path == "/api/ui/pipelines/report":
@@ -118,6 +121,9 @@ def dispatch_pipelines_post(
     jobs: JobManager,
 ) -> dict[str, Any] | None:
     """Handle POST /api/ui/pipelines* endpoints; return None if route does not match."""
+    if path.startswith("/api/ui/pipelines/schedule"):
+        from .schedule_api import dispatch_schedule_post
+        return dispatch_schedule_post(path, body, config, jobs, _sanitize_run_params)
     if path == "/api/ui/pipelines/run":
         pipeline_id = str(body.get("pipeline_id") or "").strip()
         if not pipeline_id:
