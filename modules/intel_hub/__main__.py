@@ -125,7 +125,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.mode != "lab":
                 raise ValueError("--reset-lab-db is only allowed when --mode lab")
             reset_lab_db(db_path)
-        adapters = build_default_adapters()
+        adapters = build_default_adapters(sec_user_agent=cfg.sec_user_agent)
         selected = args.sources or list(adapters.keys())
         per_source: dict[str, dict[str, int | str]] = {}
         errors = 0
@@ -133,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
             if name not in adapters:
                 raise ValueError(f"Unknown adapter {name!r}; available: {', '.join(adapters)}")
             adapter = adapters[name]
-            cap = min(args.max_per_source, 20) if name in {"semiengineering_wp", "servethehome_wp", "federal_register"} else args.max_per_source
+            cap = min(args.max_per_source, 20) if name in {"semiengineering_wp", "servethehome_wp", "federal_register", "sec_form_d", "openalex"} else args.max_per_source
             try:
                 items = adapter.fetch_window(args.start, args.end, max_items=cap)
                 up = upsert_raw_items(db_path, items)
