@@ -56,9 +56,9 @@ def _write_report(cfg: AppConfig, report_id: str, payload: dict) -> Path:
 
 
 class PipelinesTest(unittest.TestCase):
-    def test_registry_has_six_pipelines_and_rejects_unknown(self) -> None:
+    def test_registry_has_seven_pipelines_and_rejects_unknown(self) -> None:
         specs = list_pipeline_specs()
-        self.assertEqual(len(specs), 6)
+        self.assertEqual(len(specs), 7)
         self.assertEqual(
             [s.id for s in specs],
             [
@@ -68,12 +68,14 @@ class PipelinesTest(unittest.TestCase):
                 "event_bridge",
                 "filing_backfill",
                 "drift_review",
+                "intel_daily",
             ],
         )
         self.assertEqual(get_pipeline_spec("daily_patrol").layer, "combo")
+        self.assertEqual(get_pipeline_spec("intel_daily").privacy_scope, "public")
         with self.assertRaises(PipelineNotFoundError):
             get_pipeline_spec("nonexistent_pipe")
-        self.assertEqual(len(PIPELINE_SPECS), 6)
+        self.assertEqual(len(PIPELINE_SPECS), 7)
 
     def test_daily_patrol_happy_path_skips_eia_and_auto_applies_events(self) -> None:
         clk = FixedClock("2026-12-24T06:30:00Z")
@@ -153,10 +155,16 @@ class PipelinesTest(unittest.TestCase):
                     "modules.pipelines.runner.apply_event_bridge_report",
                     return_value={"report_path": "/opt/secret/path.json", "inserted": 1, "reused": 0, "errors": []},
                 ) as mock_apply,
+                mock.patch(
+                    "modules.intel_hub.daily.run_intel_daily",
+                    return_value={"pipeline_id": "intel_daily", "status": "ok", "report_id": "intel_daily_x", "metrics": {"facts_extracted": 5}, "errors": []},
+                ) as mock_intel,
             ):
                 res = run_pipeline(cfg, "daily_patrol", clock=clk)
 
             self.assertEqual(res["status"], "ok")
+            self.assertEqual(len(res["steps"]), 4)
+            mock_intel.assert_called_once()
             self.assertNotIn("energy.us_spr_stocks", seen_series_ids)
             self.assertTrue(seen_series_ids)
             self.assertEqual(res["steps"][1]["metrics"]["theme_ripples"], 7)
@@ -183,6 +191,10 @@ class PipelinesTest(unittest.TestCase):
                         "matched_links": 0,
                     },
                 ) as mock_scan,
+                mock.patch(
+                    "modules.intel_hub.daily.run_intel_daily",
+                    side_effect=RuntimeError("intel source timeout"),
+                ),
             ):
                 res = run_pipeline(cfg, "daily_patrol", clock=clk)
 
@@ -191,6 +203,8 @@ class PipelinesTest(unittest.TestCase):
             mock_scan.assert_called_once()
             self.assertEqual(res["steps"][0]["status"], "error")
             self.assertIn("network down", res["steps"][0]["errors"][0])
+            self.assertEqual(res["steps"][3]["status"], "error")
+            self.assertIn("intel source timeout", res["steps"][3]["errors"][0])
 
     def test_pending_report_lifecycle_and_clear_after_apply(self) -> None:
         clk = FixedClock("2026-12-24T07:00:00Z")
@@ -365,6 +379,27 @@ class PipelinesTest(unittest.TestCase):
             tr_prev = load_pipeline_report_preview(cfg, "tracking_cycle_20261224_050000")
             self.assertEqual(len(tr_prev["items"]), 1)
             self.assertIn("传导 4", tr_prev["items"][0]["value_display"])
+
+            _write_report(
+                cfg,
+                "intel_daily_20261224_060000",
+                {
+                    "created_at": "2026-12-24T06:00:00Z",
+                    "status": "partial",
+                    "sources_ok": 7,
+                    "sources_total": 8,
+                    "extract_stats": {"extracted": 12},
+                    "top_tracks": [{"wind_slug": "compute_logic_silicon", "wind_label": "Compute", "rating_tier": "A", "net_index": 52.0, "tailwind_score": 52.0, "headwind_alert": 0.0, "source_diversity": 3, "flags": []}],
+                    "exogenous_cards": [{"wind_slug": "monetary_banking_macro", "wind_label": "Macro", "rating_tier": "Risk-Alert", "net_index": -28.0, "tailwind_score": 0.0, "headwind_alert": 40.0, "flags": []}],
+                    "errors": ["[openalex] timeout"],
+                },
+            )
+            in_prev = load_pipeline_report_preview(cfg, "intel_daily_20261224_060000")
+            self.assertEqual(in_prev["pipeline_id"], "intel_daily")
+            self.assertEqual(len(in_prev["items"]), 3)
+            self.assertEqual(in_prev["items"][0]["light"], "green")
+            self.assertEqual(in_prev["items"][1]["light"], "red")
+            self.assertEqual(in_prev["items"][2]["light"], "red")
 
     def test_apply_rejects_empty_handles_partial_and_all_failed(self) -> None:
         clk = FixedClock("2026-12-24T08:00:00Z")

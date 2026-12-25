@@ -74,6 +74,12 @@ def _summarize_report(spec: PipelineSpec, payload: dict[str, Any]) -> tuple[str,
     if spec.id == "drift_review":
         safe_n, tot = _count_applicable(spec, payload)
         return "ok", f"可安全对齐 {safe_n}/{tot} 个目标"
+    if spec.id == "intel_daily":
+        st = str(payload.get("status") or "ok")
+        ok_n = int(payload.get("sources_ok") or 0)
+        tot_n = int(payload.get("sources_total") or 0)
+        ext_n = int((payload.get("extract_stats") or {}).get("extracted") or 0)
+        return st, f"信源 {ok_n}/{tot_n} · 抽取 {ext_n} 条"
     return "ok", ""
 
 
@@ -216,7 +222,7 @@ def build_pipelines_overview(
             "enabled": True,
             "cron_label": "每日 06:30 (CST)",
             "pipeline_id": "daily_patrol",
-            "steps": ["macro_sync", "tracking_cycle", "event_bridge (自动应用)"],
+            "steps": ["macro_sync", "tracking_cycle", "event_bridge (自动应用)", "intel_daily"],
         },
         "health": {
             "macro": macro_health,
@@ -409,6 +415,54 @@ def _project_items(spec: PipelineSpec, payload: dict[str, Any]) -> list[dict[str
                         "quote_or_summary": str(iss.get("reason") or iss.get("error") or ""),
                     }
                 )
+    elif spec.id == "intel_daily":
+        for c in payload.get("top_tracks") or []:
+            if not isinstance(c, dict):
+                continue
+            tier = str(c.get("rating_tier") or "Unrated")
+            light = "green" if tier in {"S", "A", "B"} else ("red" if tier == "Risk-Alert" else ("yellow" if tier in {"C", "Watch"} else "gray"))
+            items.append(
+                {
+                    "item_id": f"track:{c.get('wind_slug') or ''}",
+                    "target": str(c.get("wind_slug") or ""),
+                    "rule_label": str(c.get("wind_label") or ""),
+                    "value_display": f"{tier} ({float(c.get('net_index') or 0.0):+.1f})",
+                    "light": light,
+                    "gate_ok": True,
+                    "gate_reason": ",".join(str(x) for x in (c.get("flags") or [])),
+                    "quote_or_summary": f"TW {c.get('tailwind_score')} / HW {c.get('headwind_alert')} / src {c.get('source_diversity')}",
+                }
+            )
+        for ex in payload.get("exogenous_cards") or []:
+            if not isinstance(ex, dict):
+                continue
+            tier = str(ex.get("rating_tier") or "Unrated")
+            light = "red" if tier == "Risk-Alert" else ("yellow" if tier in {"C", "Watch"} else "gray")
+            items.append(
+                {
+                    "item_id": f"exog:{ex.get('wind_slug') or ''}",
+                    "target": str(ex.get("wind_slug") or ""),
+                    "rule_label": f"[外生] {ex.get('wind_label') or ''}",
+                    "value_display": f"{tier} ({float(ex.get('net_index') or 0.0):+.1f})",
+                    "light": light,
+                    "gate_ok": True,
+                    "gate_reason": ",".join(str(x) for x in (ex.get("flags") or [])),
+                    "quote_or_summary": f"TW {ex.get('tailwind_score')} / HW {ex.get('headwind_alert')}",
+                }
+            )
+        for idx, err in enumerate(payload.get("errors") or []):
+            items.append(
+                {
+                    "item_id": f"err:{idx}",
+                    "target": "intel_daily",
+                    "rule_label": "采集/抽取异常",
+                    "value_display": "error",
+                    "light": "red",
+                    "gate_ok": False,
+                    "gate_reason": "partial",
+                    "quote_or_summary": str(err)[:200],
+                }
+            )
     return items
 
 

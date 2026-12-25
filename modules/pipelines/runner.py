@@ -462,6 +462,23 @@ def _run_drift_review(
     }
 
 
+def _run_intel_daily(
+    config: AppConfig, params: dict[str, Any], progress_cb: ProgressCallback | None, clock: ClockProtocol | None
+) -> dict[str, Any]:
+    from modules.intel_hub.daily import run_intel_daily
+
+    clk = ensure_clock(clock)
+    _emit(progress_cb, "intel_daily", "Running live public intel_daily pipeline")
+    return run_intel_daily(
+        config,
+        as_of_date=clk.as_of_date(),
+        with_ai=_parse_bool(params.get("with_ai"), True),
+        include_sec_form_d=_parse_bool(params.get("include_sec_form_d"), True),
+        include_openalex=_parse_bool(params.get("include_openalex"), True),
+        progress_cb=progress_cb,
+    )
+
+
 def _run_daily_patrol(
     config: AppConfig,
     params: dict[str, Any],
@@ -472,12 +489,13 @@ def _run_daily_patrol(
     include_eia = _parse_bool(params.get("include_eia"), False)
     refresh_sec = _parse_bool(params.get("refresh_sec"), True)
     with_ai = _parse_bool(params.get("with_ai"), True)
+    include_intel = _parse_bool(params.get("include_intel"), True)
 
     steps: list[dict[str, Any]] = []
     tracking_summary: dict[str, Any] | None = None
     tracking_error: str | None = None
 
-    plan: tuple[tuple[str, dict[str, Any], Callable[..., dict[str, Any]]], ...] = (
+    plan: list[tuple[str, dict[str, Any], Callable[..., dict[str, Any]]]] = [
         ("macro_sync", {"include_eia": include_eia}, _run_macro_sync),
         (
             "tracking_cycle",
@@ -485,10 +503,15 @@ def _run_daily_patrol(
             _run_tracking,
         ),
         ("event_bridge", {"use_ai": with_ai, "auto_apply": True}, _run_event_bridge),
-    )
+    ]
+    if include_intel:
+        plan.append(
+            ("intel_daily", {"with_ai": with_ai, "include_sec_form_d": True, "include_openalex": True}, _run_intel_daily)
+        )
+    total_steps = len(plan)
 
     for idx, (step_id, step_params, handler) in enumerate(plan, start=1):
-        _emit(progress_cb, step_id, f"[{idx}/3] Starting {step_id}")
+        _emit(progress_cb, step_id, f"[{idx}/{total_steps}] Starting {step_id}")
         try:
             res = handler(config, step_params, progress_cb, clk)
             if step_id == "tracking_cycle":
@@ -571,6 +594,7 @@ def run_pipeline(
         "event_bridge": _run_event_bridge,
         "filing_backfill": _run_filing_backfill,
         "drift_review": _run_drift_review,
+        "intel_daily": _run_intel_daily,
     }
     return handlers[spec.id](config, p, progress_cb, clock)
 
