@@ -13,6 +13,7 @@ from modules.core_store.manifest import atomic_write_text
 from .adapters import build_default_adapters, build_manual_item
 from .extractor import apply_extraction_report, extract_window
 from .rater import rate_window, render_rating_board_markdown
+from .rolling import compute_rolling_series, render_rolling_series_markdown
 from .schema import (
     add_emerging_alias,
     get_hub_status,
@@ -99,6 +100,18 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_elist = sub.add_parser("emerging-list", help="List emerging_theme_registry entries")
     _add_common_args(p_elist)
+
+    p_rser = sub.add_parser("rate-series", help="Compute causal multi-month EWMA rolling momentum")
+    _add_common_args(p_rser)
+    p_rser.add_argument("--start-month", required=True, help="YYYY-MM")
+    p_rser.add_argument("--end-month", required=True, help="YYYY-MM")
+    p_rser.add_argument("--alpha", type=float, default=0.65)
+    p_rser.add_argument("--alpha-sparse", type=float, default=0.30)
+    p_rser.add_argument("--gap-decay", type=float, default=0.45)
+    p_rser.add_argument("--save", action="store_true")
+    p_rser.add_argument("--out-md", default=None)
+    p_rser.add_argument("--as-of-date", default=None, help="Optional YYYY-MM-DD cutoff for partial current month")
+    p_rser.add_argument("--no-macro-bridge", action="store_true")
     return parser
 
 
@@ -207,6 +220,47 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "emerging-list":
         print(json.dumps({"entries": list_emerging_registry(db_path)}, ensure_ascii=False, indent=2))
+        return 0
+
+    if args.command == "rate-series":
+        macro_db_path = None if args.no_macro_bridge else (cfg.metrics_db_dir / "macro_series.sqlite")
+        res = compute_rolling_series(
+            db_path,
+            args.start_month,
+            args.end_month,
+            alpha=args.alpha,
+            alpha_sparse=args.alpha_sparse,
+            gap_decay=args.gap_decay,
+            save=args.save,
+            macro_db_path=macro_db_path,
+            as_of_date=args.as_of_date,
+        )
+        if args.out_md:
+            atomic_write_text(Path(args.out_md), render_rolling_series_markdown(res))
+        print(
+            json.dumps(
+                {
+                    "range": f"{res['start_month']}..{res['end_month']}",
+                    "months": len(res["months"]),
+                    "saved_rows": res["saved_rows"],
+                    "out_md": args.out_md,
+                    "stale_macro_series": res["stale_macro_series"],
+                    "top_tracks": [
+                        {
+                            "slug": r["wind_slug"],
+                            "tier": r["ewma_tier"],
+                            "ewma_net": r["ewma_net"],
+                            "delta": r["momentum_delta"],
+                            "streak": r["streak_months"],
+                            "src3m": r["rolling_sources_3m"],
+                        }
+                        for r in res["latest_tracks"][:6]
+                    ],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
         return 0
 
     return 2

@@ -24,6 +24,12 @@ from .models import (
     WindRatingCard,
 )
 from .rater import rate_window, render_rating_board_markdown
+from .rolling import (
+    compute_rolling_series,
+    iter_months,
+    render_rolling_series_markdown,
+    step_ewma_state,
+)
 from .schema import (
     add_emerging_alias,
     get_hub_status,
@@ -60,9 +66,11 @@ __all__ = [
     "WindRatingCard",
     "add_emerging_alias",
     "apply_extraction_report",
+    "compute_rolling_series",
     "extract_window",
     "get_hub_status",
     "init_intel_db",
+    "iter_months",
     "list_emerging_registry",
     "load_macro_regime_facts",
     "load_macro_regime_facts_with_meta",
@@ -70,10 +78,12 @@ __all__ = [
     "prefilter_raw_item",
     "rate_window",
     "render_rating_board_markdown",
+    "render_rolling_series_markdown",
     "reset_lab_db",
     "reset_lab_extractions",
     "resolve_intel_db_path",
     "save_rolling_wind_states",
     "set_emerging_status",
+    "step_ewma_state",
     "upsert_raw_items",
 ]
