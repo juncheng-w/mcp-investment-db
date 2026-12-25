@@ -67,6 +67,16 @@ class TestBlindEval(unittest.TestCase):
         self.assertEqual(_spearman({"a": 50.0, "b": -10.0}, {"a": 40.0, "b": -20.0}), 1.0)
         self.assertEqual(_spearman({"a": 50.0, "b": -10.0}, {"a": -20.0, "b": 40.0}), -1.0)
 
+        # Common English UI/function words MUST NOT be over-masked, URLs stripped, & corporate stems masked
+        anon2 = TextAnonymizer(2024, ["ApexCorp", "Helix Sciences"])
+        anon2.harvest_from_texts(["HN discussion: How For Years Since Comments appeared with ApexCorp."])
+        out2 = anon2.anonymize("Helix announced results. How For Years Since Comments at ApexCorp https://www.apexcorp.com/2024/secret-product")
+        for keep_word in ("How", "For", "Years", "Since", "Comments", "[URL]"):
+            self.assertIn(keep_word, out2)
+        self.assertNotIn("helix", out2.lower())
+        self.assertNotIn("apexcorp", out2.lower())
+        self.assertNotIn("secret-product", out2.lower())
+
     def test_run_blind_eval_masks_prompt_dates_guards_outdir_and_raises_on_leak(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             env = Path(tmp) / ".env"

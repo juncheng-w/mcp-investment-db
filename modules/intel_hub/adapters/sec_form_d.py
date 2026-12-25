@@ -124,6 +124,7 @@ class SecFormDAdapter:
         *,
         user_agent: str | None = None,
         min_amount_usd: float = 50_000_000.0,
+        min_sold_usd: float = 20_000_000.0,
         min_pooled_fund_usd: float = 250_000_000.0,
         max_xml_fetches: int = 36,
         slices: int = 2,
@@ -132,6 +133,7 @@ class SecFormDAdapter:
     ) -> None:
         self.user_agent = (user_agent or "").strip()
         self.min_amount_usd = float(min_amount_usd)
+        self.min_sold_usd = float(min_sold_usd)
         self.min_pooled_fund_usd = float(min_pooled_fund_usd)
         self.max_xml_fetches = int(max_xml_fetches)
         self.slices = int(slices)
@@ -198,8 +200,13 @@ class SecFormDAdapter:
                     continue
                 if parsed["industry_group"].strip().lower() in _EXCLUDED_INDUSTRIES:
                     continue
-                eff_usd = max(parsed["total_sold_usd"] or 0.0, parsed["total_offering_usd"] or 0.0)
-                if eff_usd < (self.min_pooled_fund_usd if parsed["is_pooled_fund"] else self.min_amount_usd):
+                sold_usd = parsed["total_sold_usd"] or 0.0
+                eff_usd = max(sold_usd, parsed["total_offering_usd"] or 0.0)
+                if parsed["is_pooled_fund"]:
+                    # Pooled funds must show ACTUAL committed/sold capital (drops unfunded $250M shells with $0.1M sold).
+                    if sold_usd < self.min_pooled_fund_usd:
+                        continue
+                elif eff_usd < self.min_amount_usd or sold_usd < self.min_sold_usd:
                     continue
                 form_type = "D/A" if parsed["is_amendment"] else "D"
                 name = parsed["entity_name"] or str((src.get("display_names") or ["Issuer"])[0])

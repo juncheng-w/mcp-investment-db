@@ -30,7 +30,7 @@ def build_default_adapters(*, sec_user_agent: str | None = None) -> dict[str, In
         ServeTheHomeAdapter(),
         FederalRegisterAdapter(),
         SecFormDAdapter(user_agent=sec_user_agent),
-        OpenAlexAdapter(),
+        OpenAlexAdapter(user_agent=sec_user_agent or ""),
     ]
     return {a.name: a for a in adapters}
 

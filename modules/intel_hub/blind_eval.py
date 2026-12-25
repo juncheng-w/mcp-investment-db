@@ -28,6 +28,7 @@ from .schema import load_atomic_facts_for_window, load_raw_items_for_window, ups
 
 _SHIFT_BASE_YEAR = 2088  # Leap year to preserve 02-29 inside 2017-2026 cycles.
 _YEAR_RE = re.compile(r"(?<![\d$])(19\d{2}|20[0-9]\d)(?!\d)")
+_URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 _MID_SENTENCE_PROPER_RE = re.compile(r"(?<=[a-z,;:]\s)([A-Z][a-zA-Z0-9]+(?:\s+[A-Z][a-zA-Z0-9]+){0,2})\b")
 _ANY_CAP_WORD_RE = re.compile(r"\b([A-Z][a-zA-Z]{2,})\b")
 
@@ -50,7 +51,32 @@ _ALLOW: frozenset[str] = frozenset(
         "THE", "THIS", "THAT", "THESE", "THOSE", "WITH", "FROM", "AFTER", "BEFORE", "UNDER",
         "OVER", "INTO", "WHILE", "WHEN", "WHERE", "HOWEVER", "MEANWHILE", "ALSO", "SUCH", "FIRST",
         "SECOND", "THIRD", "NEW", "KEY", "MAJOR", "HIGH", "LOW", "NEXT", "LAST", "BOTH", "ALL",
-        "ENTITY", "YEAR", "WINDOW", "ITEMS", "NONE", "COMPANY", "MARKET", "TECH", "ENERGY",
+        "ENTITY", "YEAR", "YEARS", "MONTH", "MONTHS", "DAYS", "DAY", "WEEK", "WINDOW", "ITEMS",
+        "NONE", "COMPANY", "MARKET", "MARKETS", "TECH", "ENERGY", "HOW", "FOR", "SINCE", "WHAT",
+        "WHY", "WHO", "MANY", "MUCH", "MORE", "MOST", "SOME", "ANY", "ONLY", "EVEN", "STILL",
+        "JUST", "BACK", "LIKE", "MAKE", "MADE", "ONTO", "UPON", "WITHOUT", "ABOUT", "BETWEEN",
+        "THROUGH", "DURING", "USING", "USED", "SHOW", "NEWS", "BLOG", "POST", "PAGE", "SITE",
+        "HOME", "READ", "VIEW", "TIME", "TODAY", "LIVE", "FREE", "OPEN", "FULL", "FAST", "REAL",
+        "BEST", "GOOD", "BAD", "BIG", "TOP", "END", "ONE", "TWO", "THREE", "FOUR", "FIVE",
+        "SIX", "SEVEN", "EIGHT", "NINE", "TEN", "DOES", "DID", "CAN", "MIGHT", "MUST", "SHALL",
+        "SHOULD", "WOULD", "COULD", "WILL", "HAVE", "HAS", "HAD", "BEEN", "BEING", "HERE",
+        "THERE", "THEN", "THAN", "ELSE", "VERY", "WELL", "EACH", "EVERY", "OTHER", "OUT", "OFF",
+        "NOT", "NOW", "YET", "BUT", "AND", "ARE", "WAS", "WERE", "HIS", "HER", "ITS", "OUR",
+        "YOUR", "THEIR", "GET", "GOT", "SET", "PUT", "USE", "SAID", "SAYS", "REPORTED",
+        "REVEALED", "CALLED", "NAMED", "FOUND", "HELP", "WORK", "WORKS", "LIFE", "CASE", "CASES",
+        "PART", "PARTS", "TYPE", "TYPES", "CODE", "TOOL", "TOOLS", "TEAM", "PLAN", "PLANS",
+        "DEAL", "COST", "RATE", "SIZE", "LINE", "LIST", "TEST", "TRIAL", "USER", "USERS",
+        "MODEL", "MODELS", "DEVICE", "DEVICES", "LAUNCH", "LAUNCHES", "UPDATE", "UPDATES",
+        "RELEASE", "RELEASES", "RESEARCH", "SCIENCE", "SCIENCES", "SECURITY", "PRIVACY",
+        "DIGITAL", "MOBILE", "SERVERS", "ONLINE", "SECTOR", "INDUSTRY", "PUBLIC", "PRIVATE",
+        "CAPITAL", "VENTURE", "VENTURES", "PARTNERS", "HOLDINGS", "AGENCY", "OFFICE", "DEPT",
+        "COURT", "BOARD", "SENATE", "HOUSE", "STATE", "STATES", "CITY", "COUNTY", "COUNTRY",
+        "REGION", "WORLD", "PRESIDENT", "EXECUTIVE", "CHIEF", "DIRECTOR", "FOUNDER", "OFFICER",
+        "COMMENTS", "COMMENT", "POINTS", "DISCUSSION", "REFERENCING", "ARTICLE", "ARTICLES",
+        "STORY", "STORIES", "DAILY", "ROUNDUP", "WATCH", "ALERT", "NOTE", "NOTES", "INDEX",
+        "CHECK", "GUIDE", "VIDEO", "PODCAST", "LISTEN", "INTERVIEW", "ANALYSIS", "OPINION",
+        "FEATURE", "FEATURES", "PROJECT", "PROJECTS", "PLATFORM", "SERVICE", "SERVICES",
+        "PRODUCT", "PRODUCTS", "WEB", "COM", "ORG", "GOV", "EDU", "WWW", "URL", "ASK",
     }
 )
 _GENERIC_ALIASES: tuple[str, ...] = (
@@ -58,13 +84,28 @@ _GENERIC_ALIASES: tuple[str, ...] = (
     "Wall Street", "European Commission", "United States", "European Union",
 )
 _SUFFIX_RE = re.compile(
-    r"(?:,?\s+(?:Inc\.?|Corp\.?|Corporation|Ltd\.?|Limited|PLC|N\.V\.?|S\.A\.?|Holdings|Group|Platforms|Technology|Technologies)|\.com)$",
+    r"(?:,?\s+(?:Inc\.?|Corp\.?|Corporation|Ltd\.?|Limited|PLC|N\.V\.?|S\.A\.?|Holdings|Group|"
+    r"Platforms|Technology|Technologies|Sciences?|Biosciences?|Therapeutics?|Semiconductors?|"
+    r"Pharmaceuticals?|Electronics?|Networks?)|\.com)$",
     re.IGNORECASE,
 )
 
 
 class BlindEvalLeakError(RuntimeError):
     """Raised when leak scanner detects any residual entity, ticker, or 4-digit year."""
+
+
+def _strip_corporate_stems(name: str) -> list[str]:
+    stems = [name]
+    cur = name
+    for _ in range(3):
+        nxt = _SUFFIX_RE.sub("", cur).strip(" ,.")
+        if nxt == cur:
+            break
+        cur = nxt
+        if len(cur) >= 4:
+            stems.append(cur)
+    return stems
 
 
 def _load_company_names_ro(metrics_db_path: Path | None) -> list[str]:
@@ -83,15 +124,7 @@ def _load_company_names_ro(metrics_db_path: Path | None) -> list[str]:
         if len(t) >= 2:
             names.append(t)
         if len(n) >= 3:
-            names.append(n)
-            stem = n
-            for _ in range(3):
-                nxt = _SUFFIX_RE.sub("", stem).strip(" ,.")
-                if nxt == stem:
-                    break
-                stem = nxt
-                if len(stem) >= 3:
-                    names.append(stem)
+            names.extend(_strip_corporate_stems(n))
     return names
 
 
@@ -118,13 +151,14 @@ class TextAnonymizer:
         seen_low = {k.lower() for k in self.entity_to_token}
         clean: list[str] = []
         for raw in candidates:
-            s = " ".join(str(raw or "").split()).strip(" ,;:'\"()")
-            if len(s) < 2 or s.upper() in _ALLOW or re.fullmatch(r"\d+", s):
-                continue
-            if s.startswith(("Entity_", "Year_T")) or s.lower() in seen_low:
-                continue
-            seen_low.add(s.lower())
-            clean.append(s)
+            s0 = " ".join(str(raw or "").split()).strip(" ,;:'\"()")
+            for s in _strip_corporate_stems(s0):
+                if len(s) < 2 or s.upper() in _ALLOW or re.fullmatch(r"\d+", s):
+                    continue
+                if s.startswith(("Entity_", "Year_T")) or s.lower() in seen_low:
+                    continue
+                seen_low.add(s.lower())
+                clean.append(s)
         clean.sort(key=len, reverse=True)
         idx = len(self.entity_to_token) + 1
         for ent in clean:
@@ -158,7 +192,8 @@ class TextAnonymizer:
         return "Year_T0" if delta == 0 else f"Year_T{delta:+d}"
 
     def anonymize(self, text: str) -> str:
-        out = str(text or "")
+        # Strip raw URLs first so slugified brand/product names inside links never leak context.
+        out = _URL_RE.sub("[URL]", str(text or ""))
         if self._ci_pattern is not None:
             out = self._ci_pattern.sub(lambda m: self._ci_lookup[m.group(1).lower()], out)
         if self._cs_pattern is not None:

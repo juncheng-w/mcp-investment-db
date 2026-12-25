@@ -8,6 +8,7 @@ NEVER uses `cited_by_count` anywhere in filtering or sorting to avoid look-ahead
 from __future__ import annotations
 
 import json
+import re
 import time
 import urllib.parse
 from typing import Any
@@ -22,6 +23,27 @@ DEFAULT_DOMAIN_QUERY = (
     '("phase 3" OR "phase iii" OR semiconductor OR transistor OR battery OR '
     '"solid-state" OR "foundation model" OR "language model" OR turbine OR "power grid")'
 )
+_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+# 0-Token academic-fluff title filter (purely structural paper types; zero test-set case leakage).
+_LOW_SIGNAL_TITLE_RE = re.compile(
+    r"\b(?:systematic\s+review|updated\s+review|meta-analysis|literature\s+review|review\s+article|"
+    r"a\s+review|review\s+of|review\s+on|overview\s+of|tutorial|roadmap|survey\s+of|"
+    r"feasibility\s+assessment|prediction\s+model|prediction\s+algorithm|modelling\s+framework|"
+    r"modeling\s+framework|simulation\s+study|conceptual\s+framework|editorial|commentary|"
+    r"past\s+insights|benchmarking|post-hoc)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_mailto(user_agent: str | None) -> str | None:
+    if not user_agent or ".local" in user_agent.lower():
+        return None
+    m = _EMAIL_RE.search(user_agent)
+    return m.group(0) if m else None
+
+
+def _norm_title(title: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", str(title or "").lower()).strip()
 
 
 def reconstruct_abstract(inverted_index: dict[str, list[int]] | None, *, max_chars: int = 1800) -> str:
@@ -89,6 +111,8 @@ class OpenAlexAdapter:
         per_slice = max(1, (max_items + len(sub_windows) - 1) // len(sub_windows))
         fetched_at = utc_now_iso()
         seen_ids: set[str] = set()
+        seen_titles: set[str] = set()
+        mailto = _extract_mailto(self.user_agent)
         items: list[RawIntelItem] = []
 
         for idx, (s_d, e_d) in enumerate(sub_windows):
@@ -99,15 +123,20 @@ class OpenAlexAdapter:
                 "authorships.institutions.type:company,has_abstract:true,type:article|preprint,"
                 f"title_and_abstract.search:{self.domain_query}"
             )
-            params = urllib.parse.urlencode(
-                {
-                    "filter": flt,
-                    "sort": "publication_date:desc",
-                    "per-page": str(min(max(per_slice * 2, 10), 50)),
-                }
-            )
+            q_params = {
+                "filter": flt,
+                "sort": "publication_date:desc",
+                "per-page": str(min(max(per_slice * 2, 10), 50)),
+            }
+            if mailto:
+                q_params["mailto"] = mailto
+            params = urllib.parse.urlencode(q_params)
             url = f"{OPENALEX_WORKS_URL}?{params}"
-            data = get_json(url)
+            try:
+                data = get_json(url)
+            except IntelFetchError as exc:
+                safe_msg = re.sub(r"mailto=[^&\s]+", "mailto=<redacted>", str(exc))
+                raise IntelFetchError(safe_msg) from exc
             if not isinstance(data, dict):
                 raise IntelFetchError(f"Unexpected OpenAlex payload: {type(data).__name__}")
             added = 0
@@ -122,10 +151,14 @@ class OpenAlexAdapter:
                 if item_id in seen_ids:
                     continue
                 title = " ".join(str(work.get("title") or "").split()).strip()
+                t_key = _norm_title(title)
+                if not title or t_key in seen_titles or _LOW_SIGNAL_TITLE_RE.search(title):
+                    continue
                 abstract = reconstruct_abstract(work.get("abstract_inverted_index"), max_chars=1600)
-                if not title or len(abstract) < 60:
+                if len(abstract) < 60:
                     continue
                 seen_ids.add(item_id)
+                seen_titles.add(t_key)
                 companies = _extract_company_affiliations(work)
                 if not companies:
                     continue
