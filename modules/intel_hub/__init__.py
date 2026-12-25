@@ -1,5 +1,6 @@
 """L1 blind pluggable intelligence hub, atomic-fact extractor, and orthogonal wind rater."""
 
+from .blind_eval import BlindEvalLeakError, TextAnonymizer, run_blind_eval
 from .extractor import apply_extraction_report, extract_window, prefilter_raw_item
 from .macro_bridge import load_macro_regime_facts, load_macro_regime_facts_with_meta
 from .models import (
@@ -62,7 +63,9 @@ __all__ = [
     "SOURCE_GRADES",
     "WIND_DIRECTIONS",
     "AtomicFact",
+    "BlindEvalLeakError",
     "RawIntelItem",
+    "TextAnonymizer",
     "WindRatingCard",
     "add_emerging_alias",
     "apply_extraction_report",
@@ -82,6 +85,7 @@ __all__ = [
     "reset_lab_db",
     "reset_lab_extractions",
     "resolve_intel_db_path",
+    "run_blind_eval",
     "save_rolling_wind_states",
     "set_emerging_status",
     "step_ewma_state",

@@ -11,6 +11,7 @@ from modules.core_store import load_config
 from modules.core_store.manifest import atomic_write_text
 
 from .adapters import build_default_adapters, build_manual_item
+from .blind_eval import run_blind_eval
 from .extractor import apply_extraction_report, extract_window
 from .rater import rate_window, render_rating_board_markdown
 from .rolling import compute_rolling_series, render_rolling_series_markdown
@@ -112,6 +113,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_rser.add_argument("--out-md", default=None)
     p_rser.add_argument("--as-of-date", default=None, help="Optional YYYY-MM-DD cutoff for partial current month")
     p_rser.add_argument("--no-macro-bridge", action="store_true")
+
+    p_be = sub.add_parser("blind-eval", help="Run unblinded vs entity+year anonymized dual-track consistency eval")
+    _add_common_args(p_be)
+    p_be.add_argument("--start", required=True, help="YYYY-MM-DD")
+    p_be.add_argument("--end", required=True, help="YYYY-MM-DD")
+    p_be.add_argument("--out-dir", default=None, help="Optional output directory inside runs/")
+    p_be.add_argument("--batch-size", type=int, default=8)
     return parser
 
 
@@ -261,6 +269,18 @@ def main(argv: list[str] | None = None) -> int:
                 indent=2,
             )
         )
+        return 0
+
+    if args.command == "blind-eval":
+        res = run_blind_eval(
+            cfg,
+            db_path,
+            args.start,
+            args.end,
+            out_dir=Path(args.out_dir) if args.out_dir else None,
+            batch_size=args.batch_size,
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
         return 0
 
     return 2
