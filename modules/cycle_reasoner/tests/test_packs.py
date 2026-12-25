@@ -36,8 +36,20 @@ class CycleReasonerPacksTest(unittest.TestCase):
         # NVDA 2018-12 sees crypto GPU exposure, NOT 2023 Compute & Networking scale mapping
         nv18 = [u.mapping_id for u in query_company_units_pit(units, "NVDA", "2018-12-31")]
         self.assertEqual(nv18, ["nvda_graphics_crypto_2017"])
-        nv23 = [u.mapping_id for u in query_company_units_pit(units, "NVDA", "2023-04-01")]
-        self.assertEqual(nv23, ["nvda_dc_scale_2023"])
+        nv23_units = query_company_units_pit(units, "NVDA", "2023-04-01")
+        self.assertEqual([u.mapping_id for u in nv23_units], ["nvda_dc_scale_2023"])
+        self.assertIsNone(nv23_units[0].hard_segment_ref.get("revenue_share"))
+        nv25_units = query_company_units_pit(units, "NVDA", "2025-03-31")
+        self.assertEqual([u.mapping_id for u in nv25_units], ["nvda_dc_scale_2025"])
+        self.assertEqual(nv25_units[0].hard_segment_ref.get("revenue_share"), 0.890)
+
+        # Zero pre-2025 look-ahead revenue_share anywhere in pack
+        for u in units:
+            if u.disclosed_at < "2025-01-01":
+                self.assertIsNone(
+                    u.hard_segment_ref.get("revenue_share"),
+                    f"Pre-2025 mapping {u.mapping_id} leaks revenue_share={u.hard_segment_ref.get('revenue_share')}",
+                )
 
         # OpenAI invisible before 2020-07-01, commercial only from 2022-12-01
         self.assertEqual(query_company_units_pit(units, "unlisted:OpenAI", "2018-12-31"), [])

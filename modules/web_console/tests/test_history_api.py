@@ -94,6 +94,16 @@ class HistoryConsoleApiTest(unittest.TestCase):
             self.assertFalse(ov["exists"])
             ms = dispatch_ui_get_api("/api/ui/history/macro/series", {}, config=cfg, jobs=jobs)
             self.assertFalse(ms["exists"])
+            ce_runs = dispatch_ui_get_api("/api/ui/history/cycle-eval/runs", {}, config=cfg, jobs=jobs)
+            self.assertEqual(ce_runs["runs"], [])
+            with self.assertRaises(WebUiNotFoundError):
+                dispatch_ui_get_api(
+                    "/api/ui/history/cycle-eval/detail", {"id": "cycle_eval_20260101_000000"}, config=cfg, jobs=jobs
+                )
+            with self.assertRaises(WebUiError):
+                dispatch_ui_get_api(
+                    "/api/ui/history/cycle-eval/detail", {"id": "../bad"}, config=cfg, jobs=jobs
+                )
 
     def test_post_emerging_manual_and_backfill_job_dedup(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

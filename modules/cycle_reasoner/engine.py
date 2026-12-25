@@ -34,7 +34,7 @@ from .models import VERDICT_TO_POSTURE, CandidateScore, CheckpointReasoningResul
 _NODE_KEYWORDS: dict[str, re.Pattern[str]] = {
     "frontier_model_training_compute_demand": re.compile(r"\b(train(?:ing)?|foundation model|frontier model|large language|supercomputer|llm|gpu cluster|multimodal)\b", re.I),
     "enterprise_inference_workload_demand": re.compile(r"\b(inference|copilot|enterprise adoption|api revenue|chatbot|production deployment|agentic|reasoning model)\b", re.I),
-    "speculative_crypto_mining_gpu_demand": re.compile(r"\b(crypto|cryptocurrenc\w*|mining|bitcoin|ethereum|hashrate|blockchain|ico|altcoin|gpu shortage.*min)\b", re.I),
+    "speculative_crypto_mining_gpu_demand": re.compile(r"\b(crypto|cryptocurrenc\w*|mining|bitcoin|ethereum|hashrate|blockchain|initial coin offering|altcoin)\b", re.I),
     "hyperscaler_datacenter_capex_cycle": re.compile(r"\b(capex|capital expenditure|data ?center build|cloud spending|server spend|hyperscale|infrastructure spending)\b", re.I),
     "open_weight_inference_efficiency_shock": re.compile(r"\b(open[- ]?weight|open[- ]?source model|distill(?:ation|ed)|efficiency|lower cost|cheaper training|compute efficiency|mixture of experts)\b", re.I),
     "leading_edge_logic_foundry_capacity": re.compile(r"\b(foundry|wafer|3nm|5nm|2nm|euv|lithography|chip fabricat|leading[- ]?edge)\b", re.I),
@@ -43,7 +43,7 @@ _NODE_KEYWORDS: dict[str, re.Pattern[str]] = {
     "commodity_dram_inventory_cycle": re.compile(r"\b(dram|nand|memory|oversupply|glut|inventory|price drop|cut capex|wafer cut)\b", re.I),
     "wafer_fab_inspection_metrology_tools": re.compile(r"\b(metrology|inspection|process control|wafer equipment|fab tool|semiconductor equipment)\b", re.I),
     "datacenter_high_speed_network_fabric": re.compile(r"\b(ethernet|infiniband|switch|optical|transceiver|interconnect|networking|800g|400g)\b", re.I),
-    "datacenter_power_distribution_gear": re.compile(r"\b(power|grid|transformer|switchgear|ups|electricity|nuclear|megawatt|substation)\b", re.I),
+    "datacenter_power_distribution_gear": re.compile(r"\b(power|grid|transformer|switchgear|uninterruptible power|electricity|nuclear|megawatt|substation)\b", re.I),
     "datacenter_mechanical_thermal_buildout": re.compile(r"\b(liquid cool|cooling|thermal|hvac|electrical contract|data ?center construction)\b", re.I),
     "enterprise_cloud_database_infrastructure": re.compile(r"\b(cloud|database|hosting|compute instance|region|rack|datacenter)\b", re.I),
     "legacy_general_purpose_server_cpu_capacity": re.compile(r"\b(x86|server cpu|legacy cpu|cpu refresh|general[- ]?purpose server)\b", re.I),
@@ -156,14 +156,21 @@ def run_checkpoint_reasoning(
     lookback_days: int = 90,
     track: str = "named",
     facts_override: list[dict[str, Any]] | None = None,
+    dates_already_shifted: bool = False,
+    precomputed_nodes: dict[str, NodeActivation] | None = None,
 ) -> CheckpointReasoningResult:
     """Execute pure deterministic 4-hop PoT reasoning for one historical checkpoint."""
     cutoff = checkpoint.as_of[:10]
     s_day = (date.fromisoformat(cutoff) - timedelta(days=max(1, int(lookback_days) - 1))).isoformat()
 
     if facts_override is not None:
-        # Used by blind_runner with already-anonymized & PoT-filtered facts
-        facts = [f for f in facts_override if str(f.get("published_at") or "")[:10] <= cutoff or track == "blind"]
+        if dates_already_shifted:
+            facts = list(facts_override)
+        else:
+            facts = [
+                f for f in facts_override
+                if s_day <= str(f.get("published_at") or "")[:10] <= cutoff
+            ]
     else:
         facts = list(load_atomic_facts_for_window(intel_db_path, s_day, cutoff))
         if macro_db_path is not None and macro_db_path.is_file():
@@ -172,7 +179,7 @@ def run_checkpoint_reasoning(
             )
             facts.extend(world_macro_facts)
 
-    node_map = _activate_nodes(graph, facts)
+    node_map = precomputed_nodes if precomputed_nodes is not None else _activate_nodes(graph, facts)
     active_nodes = [nid for nid, na in node_map.items() if abs(na.net_pressure) >= 5.0 or na.fact_count > 0]
     matched_units = find_exposed_companies_pit(units, active_nodes or list(graph.nodes.keys()), cutoff)
 

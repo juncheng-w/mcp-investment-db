@@ -55,20 +55,50 @@ class SynthesizerAndBlindTest(unittest.TestCase):
                 ),
             ),
         )
-        # Mismatch posture, hallucinated fact_id, advice phrase, restraint override -> all rejected
-        merged, rejected = validate_llm_verdicts(
-            res,
-            [
-                {"company_id": "Company_A", "verdict_tier": "watch_inflection", "expected_cycle_posture": "advance", "anchored_fact_ids": ["f1"], "anchored_node_ids": ["n1"], "thesis_summary": "ok"},
-                {"company_id": "Company_A", "verdict_tier": "watch_inflection", "expected_cycle_posture": "wait", "anchored_fact_ids": ["f_fake"], "anchored_node_ids": ["n1"], "thesis_summary": "ok"},
-                {"company_id": "Company_A", "verdict_tier": "watch_inflection", "expected_cycle_posture": "wait", "anchored_fact_ids": ["f1"], "anchored_node_ids": ["n1"], "thesis_summary": "Strong buy target price 500"},
-                {"company_id": "Company_A", "verdict_tier": "high_conviction_bottleneck", "expected_cycle_posture": "advance", "anchored_fact_ids": ["f1"], "anchored_node_ids": ["n1"], "thesis_summary": "Override"},
-            ],
-            allowed_fact_ids={"f1"},
-        )
-        self.assertEqual(len(rejected), 4)
-        self.assertTrue(merged[0].fallback_to_deterministic)
-        self.assertEqual(merged[0].verdict_tier, "watch_inflection")
+        # Each bad case verified individually against its exact rejection reason
+        cases = [
+            (
+                [{"company_id": "Company_A", "verdict_tier": "watch_inflection", "expected_cycle_posture": "advance", "anchored_fact_ids": ["f1"], "anchored_node_ids": ["n1"], "thesis_summary": "ok"}],
+                "posture_mismatch",
+            ),
+            (
+                [{"company_id": "Company_A", "verdict_tier": "watch_inflection", "expected_cycle_posture": "wait", "anchored_fact_ids": ["f_fake"], "anchored_node_ids": ["n1"], "thesis_summary": "ok"}],
+                "hallucinated_fact_ids",
+            ),
+            (
+                [{"company_id": "Company_A", "verdict_tier": "watch_inflection", "expected_cycle_posture": "wait", "anchored_fact_ids": ["f1"], "anchored_node_ids": ["n1"], "thesis_summary": "Strong buy target price 500"}],
+                "forbidden_investment_advice_language",
+            ),
+            (
+                [{"company_id": "Company_A", "verdict_tier": "high_conviction_bottleneck", "expected_cycle_posture": "advance", "anchored_fact_ids": ["f1"], "anchored_node_ids": ["n1"], "thesis_summary": "Override"}],
+                "attempted_restraint_override",
+            ),
+            (
+                [{"company_id": "Company_A", "verdict_tier": "watch_inflection", "expected_cycle_posture": "wait", "anchored_fact_ids": [], "anchored_node_ids": ["n1"], "thesis_summary": "ok"}],
+                "missing_anchored_fact_ids",
+            ),
+            (
+                [
+                    {"company_id": "Company_A", "verdict_tier": "watch_inflection", "expected_cycle_posture": "wait", "anchored_fact_ids": ["f1"], "anchored_node_ids": ["n1"], "thesis_summary": "ok"},
+                    {"company_id": "Company_A", "verdict_tier": "restraint_avoid", "expected_cycle_posture": "avoid", "anchored_fact_ids": ["f1"], "anchored_node_ids": ["n1"], "thesis_summary": "dup"},
+                ],
+                "duplicate_company_id",
+            ),
+            (
+                [{"company_id": "Company_Z", "verdict_tier": "watch_inflection", "expected_cycle_posture": "wait", "anchored_fact_ids": ["f1"], "anchored_node_ids": ["n1"], "thesis_summary": "unknown"}],
+                "unknown_company_id",
+            ),
+        ]
+        for payload, expected_prefix in cases:
+            merged, rejected = validate_llm_verdicts(res, payload, allowed_fact_ids={"f1"})
+            self.assertEqual(len(rejected), 1, f"Expected 1 rejection for {expected_prefix}, got {rejected}")
+            self.assertTrue(
+                str(rejected[0]["reason"]).startswith(expected_prefix),
+                f"Expected reason starting with {expected_prefix!r}, got {rejected[0]['reason']!r}",
+            )
+            if expected_prefix != "duplicate_company_id":
+                self.assertTrue(merged[0].fallback_to_deterministic)
+                self.assertEqual(merged[0].verdict_tier, "watch_inflection")
 
     def test_leak_scanner_hard_aborts(self) -> None:
         with self.assertRaises(BlindEvalLeakError):

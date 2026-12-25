@@ -188,7 +188,7 @@ def read_company_financial_signals_pit(
         }
 
     latest = series[-1]
-    lookback_idx = -5 if (series is visible_q and len(series) >= 5) else (-2 if len(series) >= 2 else None)
+    lookback_idx = -5 if (series is visible_q and len(series) >= 5) else (-2 if (series is visible_a and len(series) >= 2) else None)
     prior = series[lookback_idx] if lookback_idx is not None else None
     prev = series[-2] if len(series) >= 2 else None
 

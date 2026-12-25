@@ -3,9 +3,9 @@
 Follows docs/PROMPT_ENGINEERING.md strictly:
   - Zero real 2017-2026 company names, product names, tickers, or historical case years in prompt.
   - Paired intuitive fields (`verdict_tier` + `expected_cycle_posture`) must agree deterministically.
-  - Every anchored_fact_id and anchored_node_id must exist in the supplied PoT input sandbox.
-  - Hard-blocks buy/sell/target-price investment advice words; rejected items fall back transparently
-    to the deterministic baseline tier (`fallback_to_deterministic=True`).
+  - Every anchored_fact_id and anchored_node_id must be non-empty and exist in the PoT input sandbox.
+  - Hard-blocks EN/ZH buy/sell/target-price investment advice words; rejected items fall back
+    transparently to the deterministic baseline tier (`fallback_to_deterministic=True`).
 """
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from dataclasses import replace
 from typing import Any
 
 from modules.core_store import AppConfig
+from modules.intel_hub.clustering import effective_direction
 from modules.qualitative_curator.llm_client import LlmClient
 
 from .models import (
@@ -27,9 +28,12 @@ from .models import (
 )
 
 _FORBIDDEN_ADVICE_RE = re.compile(
-    r"\b(?:strong\s+buy|strong\s+sell|buy\s+(?:the\s+)?(?:stock|shares)|sell\s+(?:the\s+)?(?:stock|shares)|"
-    r"target\s+price|price\s+target|overweight|underweight|accumulate|short\s+sell|recommend\s+buying|"
-    r"recommend\s+selling|all[- ]in|load\s+up)\b",
+    r"(?:\b(?:strong\s+buy|strong\s+sell|buy\s+now|sell\s+now|buy\s+rating|sell\s+rating|"
+    r"buy\s+(?:the\s+)?(?:stock|shares)|sell\s+(?:the\s+)?(?:stock|shares)|"
+    r"target\s+price|price\s+target|price\s+objective|fair\s+value|overweight|underweight|"
+    r"outperform|underperform|accumulate|add\s+position|trim\s+position|go\s+long|go\s+short|"
+    r"short\s+sell|recommend\s+buying|recommend\s+selling|all[- ]in|load\s+up)\b|"
+    r"买入|卖出|目标价|加仓|减仓|强烈推荐|抄底|做空)",
     re.IGNORECASE,
 )
 
@@ -55,8 +59,8 @@ Output JSON schema:
       "company_id": "<exact input company_id>",
       "verdict_tier": "{tiers_txt}",
       "expected_cycle_posture": "{postures_txt}",
-      "anchored_fact_ids": ["<exact input fact_id>"],
-      "anchored_node_ids": ["<exact input node_id>"],
+      "anchored_fact_ids": ["<at least one exact input fact_id>"],
+      "anchored_node_ids": ["<at least one exact input node_id>"],
       "thesis_summary": "<1 concise neutral factual sentence, <= 240 chars, NO buy/sell/target-price language>"
     }}
   ]
@@ -64,9 +68,28 @@ Output JSON schema:
 
 Rules:
 1. Return one entry per candidate entity using its EXACT `company_id`.
-2. Cite ONLY `fact_id` and `node_id` values present in the input packet; never invent IDs.
+2. Cite non-empty `fact_id` and `node_id` values present in the input packet; never invent IDs.
 3. Respect restraint flags (inventory glut, speculative-only demand, missing filings) — do NOT override a restraint trigger into `high_conviction_bottleneck`.
 4. Zero hindsight: judge solely from the supplied snapshot."""
+
+
+def _select_facts_for_prompt(
+    result: CheckpointReasoningResult,
+    facts_context: list[dict[str, Any]],
+    limit: int = 40,
+) -> list[dict[str, Any]]:
+    anchored: set[str] = set()
+    for c in result.candidates:
+        anchored.update(c.anchored_fact_ids)
+    mat_rank = {"industry_moving": 0, "company_material": 1, "micro_noise": 2}
+    ordered = sorted(
+        facts_context,
+        key=lambda f: (
+            0 if str(f.get("fact_id") or "") in anchored else 1,
+            mat_rank.get(str(f.get("materiality_tier") or "company_material"), 1),
+        ),
+    )
+    return ordered[:limit]
 
 
 def _build_user_prompt(
@@ -108,17 +131,22 @@ def _build_user_prompt(
         }
         for c in result.candidates
     ]
+    chosen_facts = _select_facts_for_prompt(result, facts_context, limit=40)
     facts_slim = [
         {
             "fact_id": str(f.get("fact_id") or ""),
             "wind_slug": str(f.get("wind_slug") or ""),
-            "direction": str(f.get("direction_for_wind") or ""),
+            "direction": effective_direction(f),
             "materiality": str(f.get("materiality_tier") or ""),
             "text": str(f.get("one_line_fact") or "")[:220],
         }
-        for f in facts_context[:40]
+        for f in chosen_facts
     ]
-    header = "Evaluation Window: RELATIVE_WINDOW (Q-1 to Q0)" if blind_mode else f"Evaluation Window: {result.window_start} to {result.window_end}"
+    header = (
+        "Evaluation Window: RELATIVE_WINDOW (Q-1 to Q0)"
+        if blind_mode
+        else f"Evaluation Window: {result.window_start} to {result.window_end}"
+    )
     return (
         f"{header}\n"
         f"Epistemic Filter: {result.epistemic_filter}\n\n"
@@ -136,7 +164,9 @@ def validate_llm_verdicts(
 ) -> tuple[tuple[CandidateScore, ...], tuple[dict[str, Any], ...]]:
     """Deterministically validate LLM verdicts and fall back to baseline on any violation."""
     allowed_node_ids = {n.node_id for n in result.node_activations}
+    known_companies = {c.company_id for c in result.candidates}
     by_company: dict[str, dict[str, Any]] = {}
+    seen_companies: set[str] = set()
     rejected: list[dict[str, Any]] = []
 
     for entry in raw_verdicts:
@@ -144,6 +174,14 @@ def validate_llm_verdicts(
             rejected.append({"reason": "non_object_entry"})
             continue
         cid = str(entry.get("company_id") or "").strip()
+        if cid not in known_companies:
+            rejected.append({"company_id": cid, "reason": "unknown_company_id"})
+            continue
+        if cid in seen_companies:
+            rejected.append({"company_id": cid, "reason": "duplicate_company_id"})
+            continue
+        seen_companies.add(cid)
+
         tier = str(entry.get("verdict_tier") or "").strip()
         posture = str(entry.get("expected_cycle_posture") or "").strip()
         summary = str(entry.get("thesis_summary") or "").strip()
@@ -155,6 +193,12 @@ def validate_llm_verdicts(
             continue
         if VERDICT_TO_POSTURE[tier] != posture:
             rejected.append({"company_id": cid, "reason": f"posture_mismatch:{tier}!={posture}"})
+            continue
+        if allowed_fact_ids and not fids:
+            rejected.append({"company_id": cid, "reason": "missing_anchored_fact_ids"})
+            continue
+        if not nids:
+            rejected.append({"company_id": cid, "reason": "missing_anchored_node_ids"})
             continue
         bad_fids = [f for f in fids if f not in allowed_fact_ids]
         if bad_fids:
@@ -181,7 +225,6 @@ def validate_llm_verdicts(
         if hit is None:
             merged.append(cand)
             continue
-        # Never allow LLM to override a deterministic restraint trigger into high_conviction_bottleneck
         if hit["verdict_tier"] == "high_conviction_bottleneck" and cand.restraint_reasons:
             rejected.append({"company_id": cand.company_id, "reason": "attempted_restraint_override"})
             merged.append(cand)
@@ -190,8 +233,8 @@ def validate_llm_verdicts(
             cand,
             verdict_tier=hit["verdict_tier"],
             expected_cycle_posture=hit["expected_cycle_posture"],
-            anchored_fact_ids=hit["anchored_fact_ids"] or cand.anchored_fact_ids,
-            mounted_node_ids=hit["anchored_node_ids"] or cand.mounted_node_ids,
+            anchored_fact_ids=hit["anchored_fact_ids"],
+            mounted_node_ids=hit["anchored_node_ids"],
             thesis_summary=hit["thesis_summary"] or cand.thesis_summary,
             fallback_to_deterministic=False,
         ))

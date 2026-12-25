@@ -75,9 +75,12 @@ class CycleReasonerEngineTest(unittest.TestCase):
             )
             conn.execute("INSERT INTO lab_period_first_filed VALUES ('NVDA','quarterly',?,?,'10-Q','Revenues')", (pe, fd))
 
-        # MU in severe DRAM inventory glut in 2022-Q3
+        # MU in severe DRAM inventory glut in 2022-Q3 (5 visible quarters so YoY compares 2022-Q4 vs 2021-Q4)
         for fy, fp, pe, fd, rev, gm, dio in (
             (2021, "Q4", "2021-09-02", "2021-10-08", 8.3e9, 0.47, 94),
+            (2022, "Q1", "2021-12-02", "2021-12-22", 7.7e9, 0.46, 100),
+            (2022, "Q2", "2022-03-03", "2022-03-30", 7.8e9, 0.47, 108),
+            (2022, "Q3", "2022-06-02", "2022-06-30", 8.6e9, 0.47, 109),
             (2022, "Q4", "2022-09-01", "2022-09-29", 6.6e9, 0.39, 139),
         ):
             conn.execute(
@@ -85,7 +88,16 @@ class CycleReasonerEngineTest(unittest.TestCase):
                 (fy, fp, pe, fd, rev, gm, dio),
             )
             conn.execute("INSERT INTO lab_period_first_filed VALUES ('MU','quarterly',?,?,'10-Q','Revenues')", (pe, fd))
-        # Ensure MU has 5 quarters? Actually prior uses -2 when <5, so 2 rows compare 2022-Q4 vs 2021-Q4!
+        # Company with only 2 quarterly filings must NOT mislabel QoQ as YoY
+        for fy, fp, pe, fd, rev, gm, dio in (
+            (2022, "Q1", "2022-03-31", "2022-04-28", 5.0e9, 0.50, 80),
+            (2022, "Q2", "2022-06-30", "2022-07-28", 6.0e9, 0.52, 75),
+        ):
+            conn.execute(
+                "INSERT INTO financial_periods (ticker, period_type, fiscal_year, fiscal_period, period_end_date, filing_date, source, revenue, gross_margin, dio, roic, capex_to_dep, updated_at) VALUES ('AMD','quarterly',?,?,?,?,'sec_xbrl',?,?,?,0.15,1.2,'2026-01-01')",
+                (fy, fp, pe, fd, rev, gm, dio),
+            )
+            conn.execute("INSERT INTO lab_period_first_filed VALUES ('AMD','quarterly',?,?,'10-Q','Revenues')", (pe, fd))
         # TSM annual-only & INTC high early CapEx/Dep caveats
         conn.execute(
             "INSERT INTO financial_periods (ticker, period_type, fiscal_year, fiscal_period, period_end_date, filing_date, source, revenue, gross_margin, dio, roic, capex_to_dep, updated_at) VALUES ('TSM','annual',2022,'FY','2022-12-31','2023-04-20','sec_xbrl',75e9,0.59,80,0.32,2.1,'2026-01-01')"
@@ -166,6 +178,11 @@ class CycleReasonerEngineTest(unittest.TestCase):
             # Future filing leakage check: NVDA 2023-04-01 MUST NOT see 2023-05-29 filing!
             nv_apr = read_company_financial_signals_pit(lab.metrics_db_path, "NVDA", "2023-04-01")
             self.assertLessEqual(nv_apr["latest_filing_date"], "2023-04-01")
+
+            # 2 quarterly filings must return revenue_yoy=None (never mislabel QoQ as YoY)
+            amd_2q = read_company_financial_signals_pit(lab.metrics_db_path, "AMD", "2022-09-30")
+            self.assertEqual(amd_2q["financial_status"], "ok_quarterly")
+            self.assertIsNone(amd_2q["revenue_yoy"])
 
 
 if __name__ == "__main__":
