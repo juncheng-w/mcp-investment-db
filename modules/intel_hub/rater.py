@@ -329,10 +329,15 @@ def rate_window(
     epistemic_filter: str = "all",
 ) -> dict[str, Any]:
     """Compute orthogonal rating tables for era-neutral tracks, exogenous radars & emerging signals."""
+    eff_filter = str(epistemic_filter or "all").strip().lower()
+    if save and eff_filter != "all":
+        raise ValueError(
+            f"Refusing to overwrite persisted wind_snapshots with epistemic_filter={eff_filter!r}; use save=False"
+        )
     s_day, e_day = start_date[:10], end_date[:10]
     facts = load_atomic_facts_for_window(db_path, s_day, e_day)
     macro_facts, macro_meta = load_macro_regime_facts_with_meta(
-        macro_db_path, s_day, e_day, epistemic_filter=epistemic_filter
+        macro_db_path, s_day, e_day, epistemic_filter=eff_filter
     )
     alias_map, dismissed_tags = load_emerging_alias_map(db_path)
     all_facts = facts + macro_facts

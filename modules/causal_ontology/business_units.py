@@ -21,14 +21,17 @@ from .vocab import EXPOSURE_ROLES
 
 _LISTED_ID_RE = re.compile(r"^[A-Z0-9][A-Z0-9.\-]{0,11}$")
 _UNLISTED_ID_RE = re.compile(r"^unlisted:[A-Za-z0-9_.\-]{2,64}$")
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def _validate_iso(raw: str, field_name: str) -> str:
-    val = str(raw or "").strip()[:10]
+    val = str(raw or "").strip()
+    if not _ISO_DATE_RE.fullmatch(val):
+        raise OntologyValidationError(f"Invalid {field_name}={raw!r}; expected strict YYYY-MM-DD")
     try:
         date.fromisoformat(val)
     except ValueError as exc:
-        raise OntologyValidationError(f"Invalid {field_name}={raw!r}; expected YYYY-MM-DD") from exc
+        raise OntologyValidationError(f"Invalid {field_name}={raw!r}; expected valid YYYY-MM-DD") from exc
     return val
 
 
@@ -102,8 +105,12 @@ def validate_business_unit_mapping(
                 )
 
     if unit.hard_segment_ref is not None:
+        if not isinstance(unit.hard_segment_ref, dict):
+            raise OntologyValidationError(f"Mapping {unit.mapping_id!r} hard_segment_ref must be an object")
         share = unit.hard_segment_ref.get("revenue_share")
         if share is not None:
+            if isinstance(share, bool):
+                raise OntologyValidationError(f"Mapping {unit.mapping_id!r} revenue_share cannot be bool")
             try:
                 share_f = float(share)
             except (TypeError, ValueError) as exc:

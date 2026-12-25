@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -29,14 +30,9 @@ VALID_EPISTEMIC_FILTERS: tuple[str, ...] = ("all", "world_only")
 _LOOKBACK_MIN_DAYS = 84
 _LOOKBACK_MAX_DAYS = 150
 
-_SERIES_DOMAINS_CACHE: dict[str, str] | None = None
-
-
+@lru_cache(maxsize=1)
 def _get_series_domains() -> dict[str, str]:
-    global _SERIES_DOMAINS_CACHE
-    if _SERIES_DOMAINS_CACHE is None:
-        _SERIES_DOMAINS_CACHE = {cid: defn.epistemic_domain for cid, defn in load_catalog().items()}
-    return _SERIES_DOMAINS_CACHE
+    return {cid: defn.epistemic_domain for cid, defn in load_catalog().items()}
 
 
 def _validate_filter(epistemic_filter: str) -> str:
@@ -218,12 +214,15 @@ def _build_rates_signal(
         return None
     parts: list[str] = []
     origin_ids: list[str] = []
+    entities: list[str] = []
     if u10_now is not None:
         origin_ids.append("rates.ust_10y")
+        entities.append("US Treasury 10Y")
         delta = f" ({u10_d90 * 10000:+.0f}bps)" if u10_d90 is not None else ""
         parts.append(f"10Y UST {u10_now * 100:.2f}%{delta}")
     if real_now is not None:
         origin_ids.append("rates.ust_real_10y")
+        entities.append("TIPS Real Yields")
         delta = f" ({real_d90 * 10000:+.0f}bps)" if real_d90 is not None else ""
         parts.append(f"10Y real {real_now * 100:.2f}%{delta}")
     metrics_txt = ", ".join(parts)
@@ -248,7 +247,7 @@ def _build_rates_signal(
             novelty_tier="breakthrough",
             affected_tracks=["cloud_network_infra", "fintech_financial_infra", "digital_assets_ledgers"],
             event_key=f"{ym}_l0_real_rate_tightening",
-            entities=["US Treasury", "Real Yields"],
+            entities=entities,
             origin_series_ids=origin_ids,
         )
     if is_easing:
@@ -264,7 +263,7 @@ def _build_rates_signal(
             novelty_tier="material_update",
             affected_tracks=["cloud_network_infra", "fintech_financial_infra"],
             event_key=f"{ym}_l0_rate_easing",
-            entities=["US Treasury", "Real Yields"],
+            entities=entities,
             origin_series_ids=origin_ids,
         )
     return _make_macro_fact(
@@ -279,7 +278,7 @@ def _build_rates_signal(
         novelty_tier="routine",
         affected_tracks=[],
         event_key=f"{ym}_l0_rates_neutral",
-        entities=["US Treasury", "Real Yields"],
+        entities=entities,
         origin_series_ids=origin_ids,
     )
 
@@ -295,14 +294,18 @@ def _build_market_risk_signal(
         return None
     parts: list[str] = []
     origin_ids: list[str] = []
+    entities: list[str] = []
     if vix_now is not None:
         origin_ids.append("index.vix")
+        entities.append("VIX")
         parts.append(f"VIX {vix_now:.1f}")
     if ndx_ret_90d is not None:
         origin_ids.append("index.ndx")
+        entities.append("NDX")
         parts.append(f"NDX 90d {ndx_ret_90d * 100:+.1f}%")
     if hy_oas_now is not None:
         origin_ids.append("credit.us_hy_oas")
+        entities.append("HY OAS")
         parts.append(f"HY OAS {hy_oas_now * 100:.2f}%")
     metrics_txt = ", ".join(parts)
 
@@ -334,7 +337,7 @@ def _build_market_risk_signal(
             novelty_tier="material_update",
             affected_tracks=["cloud_network_infra", "fintech_financial_infra", "consumer_internet_media"],
             event_key=f"{ym}_l0_market_risk_stress",
-            entities=["VIX", "NDX", "HY OAS"],
+            entities=entities,
             origin_series_ids=origin_ids,
         )
     if is_calm_risk_on:
@@ -350,7 +353,7 @@ def _build_market_risk_signal(
             novelty_tier="material_update",
             affected_tracks=["cloud_network_infra", "consumer_internet_media"],
             event_key=f"{ym}_l0_market_risk_on",
-            entities=["VIX", "NDX"],
+            entities=entities,
             origin_series_ids=origin_ids,
         )
     return _make_macro_fact(
@@ -365,7 +368,7 @@ def _build_market_risk_signal(
         novelty_tier="routine",
         affected_tracks=[],
         event_key=f"{ym}_l0_market_risk_neutral",
-        entities=["VIX", "NDX"],
+        entities=entities,
         origin_series_ids=origin_ids,
     )
 

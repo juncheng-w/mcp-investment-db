@@ -635,6 +635,18 @@ class TestIntelHubV313(unittest.TestCase):
             )
             self.assertEqual(res_wo["macro_facts_injected"], 1)
             self.assertEqual(res_wo["macro_epistemic_breakdown"], {"world": 1, "market": 0})
+            with self.assertRaises(ValueError):
+                rate_window(db, "2022-09-01", "2022-09-30", save=True, macro_db_path=macro_db, epistemic_filter="world_only")
+
+            from modules.intel_hub.rolling import compute_rolling_series
+            roll_wo = compute_rolling_series(
+                db, "2022-09", "2022-09", save=False, macro_db_path=macro_db, epistemic_filter=" WORLD_ONLY "
+            )
+            self.assertEqual(roll_wo["epistemic_filter"], "world_only")
+            with self.assertRaises(ValueError):
+                compute_rolling_series(
+                    db, "2022-09", "2022-09", save=True, macro_db_path=macro_db, epistemic_filter="world_only"
+                )
 
 
 if __name__ == "__main__":

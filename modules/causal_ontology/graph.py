@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
@@ -22,37 +23,51 @@ from .models import OntologyValidationError
 from .vocab import CAUSAL_UPSTREAM_ALLOWED_DOMAINS, EDGE_RELATIONS, NODE_KINDS
 
 _NODE_ID_RE = re.compile(r"^[a-z][a-z0-9_]{2,80}$")
+_DOTTED_ACRONYM_RE = re.compile(r"(?<![a-z0-9])(?:[a-z]\.){2,}[a-z]?\.?(?![a-z0-9])", re.IGNORECASE)
 
 DEFAULT_FORBIDDEN_COMPANY_TOKENS: tuple[str, ...] = (
     "nvda", "nvidia",
-    "tsm", "tsmc", "taiwan semiconductor",
+    "tsmc", "taiwan semiconductor",
     "amd", "advanced micro devices",
     "intc", "intel",
     "avgo", "broadcom",
-    "mu", "micron",
+    "micron",
     "googl", "goog", "google", "alphabet",
     "msft", "microsoft",
     "orcl", "oracle",
-    "klac", "kla",
-    "etn", "eaton",
-    "fix", "comfort systems",
+    "klac",
+    "eaton",
+    "comfort systems",
     "asml",
     "aapl", "apple",
     "amzn", "amazon",
-    "meta",
-    "openai", "anthropic", "sk hynix", "hynix", "samsung",
+    "openai", "anthropic", "sk hynix", "skhynix", "hynix", "samsung",
 )
+
+# Short tickers that collide with ordinary lowercase English words ('fix', 'mu', 'meta', 'etn', 'tsm').
+_CASE_SENSITIVE_SHORT_TICKERS: tuple[str, ...] = ("FIX", "MU", "ETN", "TSM", "KLA", "META")
+_SUBSTRING_BRAND_TOKENS: frozenset[str] = frozenset({
+    "nvidia", "nvda", "tsmc", "google", "alphabet", "microsoft",
+    "broadcom", "anthropic", "openai", "skhynix", "hynix", "samsung", "asml",
+})
+
+
+def _strip_invisible(raw: str) -> str:
+    nfkc = unicodedata.normalize("NFKC", str(raw or ""))
+    return "".join(ch for ch in nfkc if unicodedata.category(ch) != "Cf")
 
 
 def _normalize_text(raw: str) -> str:
-    return re.sub(r"[^a-z0-9]+", " ", str(raw or "").lower()).strip()
+    cleaned = _strip_invisible(raw).lower()
+    cleaned = _DOTTED_ACRONYM_RE.sub(lambda m: m.group(0).replace(".", ""), cleaned)
+    return re.sub(r"[^a-z0-9]+", " ", cleaned).strip()
 
 
-def _compile_forbidden_patterns(extra_tokens: Iterable[str] | None = None) -> list[tuple[str, re.Pattern[str]]]:
-    tokens = list(DEFAULT_FORBIDDEN_COMPANY_TOKENS)
-    if extra_tokens:
-        tokens.extend(extra_tokens)
-    patterns: list[tuple[str, re.Pattern[str]]] = []
+def _compile_forbidden_patterns(
+    extra_tokens: Iterable[str] | None = None,
+) -> tuple[list[tuple[str, re.Pattern[str]]], list[tuple[str, re.Pattern[str]]]]:
+    tokens = list(DEFAULT_FORBIDDEN_COMPANY_TOKENS) + list(extra_tokens or ())
+    ci_pats: list[tuple[str, re.Pattern[str]]] = []
     seen: set[str] = set()
     for raw in tokens:
         norm = _normalize_text(raw)
@@ -60,8 +75,13 @@ def _compile_forbidden_patterns(extra_tokens: Iterable[str] | None = None) -> li
             continue
         seen.add(norm)
         escaped = re.escape(norm)
-        patterns.append((norm, re.compile(rf"(?<![a-z0-9]){escaped}(?:s)?(?![a-z0-9])")))
-    return patterns
+        pat_str = escaped if norm in _SUBSTRING_BRAND_TOKENS else rf"(?<![a-z0-9]){escaped}(?:s|\d+)?(?![a-z0-9])"
+        ci_pats.append((norm, re.compile(pat_str)))
+    cs_pats = [
+        (t, re.compile(rf"(?<![A-Za-z0-9]){re.escape(t)}(?![A-Za-z0-9])"))
+        for t in _CASE_SENSITIVE_SHORT_TICKERS
+    ]
+    return ci_pats, cs_pats
 
 
 @dataclass(frozen=True)
@@ -121,21 +141,26 @@ class CausalGraph:
         }
 
 
-def _check_node_anonymity(node: PhysicalNode, patterns: list[tuple[str, re.Pattern[str]]]) -> None:
-    fields = (
-        ("node_id", node.node_id),
-        ("label", node.label),
-        ("description", node.description),
-    )
+def _check_text_anonymity(
+    owner: str,
+    fields: Iterable[tuple[str, str]],
+    compiled: tuple[list[tuple[str, re.Pattern[str]]], list[tuple[str, re.Pattern[str]]]],
+) -> None:
+    ci_pats, cs_pats = compiled
     for fname, raw in fields:
+        stripped = _strip_invisible(raw)
         norm = _normalize_text(raw)
         if not norm:
             continue
-        for token, pat in patterns:
+        for token, pat in ci_pats:
             if pat.search(norm):
                 raise OntologyValidationError(
-                    f"PhysicalNode {node.node_id!r} field {fname!r} violates anonymous guard: "
-                    f"forbidden company/ticker token {token!r}"
+                    f"{owner} field {fname!r} violates anonymous guard: forbidden token {token!r}"
+                )
+        for token, pat in cs_pats:
+            if pat.search(stripped):
+                raise OntologyValidationError(
+                    f"{owner} field {fname!r} violates anonymous guard: forbidden ticker {token!r}"
                 )
 
 
@@ -171,9 +196,18 @@ def validate_causal_graph(
         if not str(node.label or "").strip():
             raise OntologyValidationError(f"PhysicalNode {nid!r} label must be non-empty")
 
-        _check_node_anonymity(node, patterns)
+        _check_text_anonymity(
+            f"PhysicalNode {node.node_id!r}",
+            (("node_id", node.node_id), ("label", node.label), ("unit", node.unit), ("description", node.description)),
+            patterns,
+        )
 
-        if macro_series_domains is not None:
+        if node.bound_series_ids:
+            if macro_series_domains is None:
+                raise OntologyValidationError(
+                    f"PhysicalNode {nid!r} binds series_ids {list(node.bound_series_ids)} "
+                    "but macro_series_domains was not provided for world-only verification"
+                )
             for sid in node.bound_series_ids:
                 if sid not in macro_series_domains:
                     raise OntologyValidationError(
@@ -187,6 +221,7 @@ def validate_causal_graph(
                     )
 
     edge_ids: set[str] = set()
+    edge_keys: set[tuple[str, str, str]] = set()
     indegree: dict[str, int] = {nid: 0 for nid in graph.nodes}
     adj: dict[str, list[str]] = defaultdict(list)
 
@@ -204,10 +239,19 @@ def validate_causal_graph(
             raise OntologyValidationError(
                 f"CausalEdge {edge.edge_id!r} invalid relation={edge.relation!r}; expected {EDGE_RELATIONS}"
             )
-        if edge.polarity not in (-1, 1):
+        ekey = (edge.from_node_id, edge.to_node_id, edge.relation)
+        if ekey in edge_keys:
+            raise OntologyValidationError(f"Duplicate parallel CausalEdge rejected: {ekey}")
+        edge_keys.add(ekey)
+        if isinstance(edge.polarity, bool) or edge.polarity not in (-1, 1):
             raise OntologyValidationError(f"CausalEdge {edge.edge_id!r} polarity must be -1 or 1")
-        if edge.typical_lag_quarters < 0:
-            raise OntologyValidationError(f"CausalEdge {edge.edge_id!r} typical_lag_quarters must be >= 0")
+        if isinstance(edge.typical_lag_quarters, bool) or not isinstance(edge.typical_lag_quarters, int) or edge.typical_lag_quarters < 0:
+            raise OntologyValidationError(f"CausalEdge {edge.edge_id!r} typical_lag_quarters must be non-negative int")
+        _check_text_anonymity(
+            f"CausalEdge {edge.edge_id!r}",
+            (("edge_id", edge.edge_id), ("mechanism_note", edge.mechanism_note)),
+            patterns,
+        )
         adj[edge.from_node_id].append(edge.to_node_id)
         indegree[edge.to_node_id] += 1
 
@@ -238,8 +282,14 @@ def load_causal_graph(
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise OntologyValidationError("CausalGraph JSON root must be an object")
+    raw_nodes = raw.get("nodes")
+    raw_edges = raw.get("edges") or []
+    if not isinstance(raw_nodes, list) or not isinstance(raw_edges, list):
+        raise OntologyValidationError("CausalGraph JSON 'nodes' and 'edges' must be arrays")
     nodes: dict[str, PhysicalNode] = {}
-    for item in raw.get("nodes") or []:
+    for item in raw_nodes:
+        if not isinstance(item, dict):
+            raise OntologyValidationError("Each PhysicalNode entry must be an object")
         nid = str(item.get("node_id") or "").strip()
         if nid in nodes:
             raise OntologyValidationError(f"Duplicate node_id in graph pack: {nid!r}")
@@ -256,18 +306,26 @@ def load_causal_graph(
             ),
             description=str(item.get("description") or "").strip(),
         )
-    edges = tuple(
-        CausalEdge(
+    edge_list: list[CausalEdge] = []
+    for e in raw_edges:
+        if not isinstance(e, dict):
+            raise OntologyValidationError("Each CausalEdge entry must be an object")
+        pol = e.get("polarity", 1)
+        lag = e.get("typical_lag_quarters", 0)
+        if isinstance(pol, bool) or not isinstance(pol, int):
+            raise OntologyValidationError(f"CausalEdge polarity must be integer -1 or 1, got {pol!r}")
+        if isinstance(lag, bool) or not isinstance(lag, int):
+            raise OntologyValidationError(f"CausalEdge typical_lag_quarters must be integer, got {lag!r}")
+        edge_list.append(CausalEdge(
             edge_id=str(e.get("edge_id") or "").strip(),
             from_node_id=str(e.get("from_node_id") or "").strip(),
             to_node_id=str(e.get("to_node_id") or "").strip(),
             relation=str(e.get("relation") or "").strip(),
-            polarity=int(e.get("polarity", 1)),
-            typical_lag_quarters=int(e.get("typical_lag_quarters", 0)),
+            polarity=pol,
+            typical_lag_quarters=lag,
             mechanism_note=str(e.get("mechanism_note") or "").strip(),
-        )
-        for e in (raw.get("edges") or [])
-    )
+        ))
+    edges = tuple(edge_list)
     graph = CausalGraph(
         graph_id=str(raw.get("graph_id") or "").strip(),
         schema_version=str(raw.get("schema_version") or "1.0.0").strip(),

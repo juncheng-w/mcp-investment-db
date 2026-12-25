@@ -63,8 +63,13 @@ def _parse_series_entry(raw: dict[str, Any]) -> SeriesDefinition:
     if not derivation_stage:
         raise MacroIngestError(f"Catalog series {cid!r} missing required 'derivation_stage'")
     computation_site = str(raw.get("computation_site") or ("local" if derived else "external")).strip().lower()
-    data_shape = str(raw.get("data_shape") or "scalar_ts").strip().lower()
-    tradable = bool(raw.get("tradable", False))
+    data_shape = str(raw.get("data_shape") or "").strip().lower()
+    if not data_shape:
+        raise MacroIngestError(f"Catalog series {cid!r} missing required 'data_shape'")
+    raw_tradable = raw.get("tradable", False)
+    if not isinstance(raw_tradable, bool):
+        raise MacroIngestError(f"Catalog series {cid!r} 'tradable' must be a boolean, got {raw_tradable!r}")
+    tradable = raw_tradable
     instrument_kind = str(raw["instrument_kind"]).strip().lower() if raw.get("instrument_kind") else None
     methodology_ref = str(raw["methodology_ref"]).strip() if raw.get("methodology_ref") else None
     formula_version = str(raw["formula_version"]).strip() if raw.get("formula_version") else None
@@ -73,7 +78,12 @@ def _parse_series_entry(raw: dict[str, Any]) -> SeriesDefinition:
         defaults = derive_temporal_requirements(epistemic_domain)
     except ValueError as exc:
         raise MacroIngestError(f"Catalog series {cid!r}: {exc}") from exc
-    requires_vintage = bool(raw.get("requires_vintage", defaults["requires_vintage"]))
+    raw_req_vintage = raw.get("requires_vintage", defaults["requires_vintage"])
+    if not isinstance(raw_req_vintage, bool):
+        raise MacroIngestError(
+            f"Catalog series {cid!r} 'requires_vintage' must be a boolean, got {raw_req_vintage!r}"
+        )
+    requires_vintage = raw_req_vintage
     calendar_kind = str(raw.get("calendar") or defaults["calendar"]).strip().lower()
 
     return SeriesDefinition(
@@ -118,6 +128,12 @@ def _derived_input_ids(defn: SeriesDefinition) -> tuple[str, ...]:
 def validate_catalog_ontology(catalog: dict[str, SeriesDefinition]) -> None:
     """Validate every SeriesDefinition against RFC-009 invariants and auto-propagate domains."""
     for cid, defn in catalog.items():
+        is_local_derived = defn.derivation_stage in {"derived", "system_metric"} and defn.computation_site == "local"
+        if defn.is_derived != is_local_derived:
+            raise MacroIngestError(
+                f"Series {cid!r} has mismatched 'derived' spec ({defn.is_derived}) vs "
+                f"derivation_stage={defn.derivation_stage!r}/computation_site={defn.computation_site!r}"
+            )
         inputs = _derived_input_ids(defn)
         input_domains: list[str] | None = None
         if defn.is_derived:

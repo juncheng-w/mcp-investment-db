@@ -190,6 +190,35 @@ class OntologyCoreTest(unittest.TestCase):
         with self.assertRaises(OntologyValidationError):
             validate_epistemic_descriptor(bad_world_tr)
 
+        # 7. local derived without input_domains is rejected
+        with self.assertRaises(OntologyValidationError):
+            validate_epistemic_descriptor(bad_dom)
+
+        # 8. calendar mismatch rejected
+        bad_cal = EpistemicDescriptor(
+            epistemic_domain="world",
+            derivation_stage="observed",
+            data_shape="scalar_ts",
+            computation_site="external",
+            tradable=False,
+            temporal=TemporalPolicy(requires_vintage=True, calendar="market_trading"),
+        )
+        with self.assertRaises(OntologyValidationError):
+            validate_epistemic_descriptor(bad_cal)
+
+        # 9. observed cannot carry local formula lineage
+        bad_obs_lineage = EpistemicDescriptor(
+            epistemic_domain="world",
+            derivation_stage="observed",
+            data_shape="scalar_ts",
+            computation_site="external",
+            tradable=False,
+            temporal=TemporalPolicy(requires_vintage=True, calendar="macro_release"),
+            lineage=LineageSpec(inputs=("macro.x",)),
+        )
+        with self.assertRaises(OntologyValidationError):
+            validate_epistemic_descriptor(bad_obs_lineage)
+
     def test_bridge_provenance_and_ohlcv_contract(self) -> None:
         domains = {"macro.pce": "world", "index.vix": "market"}
         p_w = build_bridge_provenance(domains, ["macro.pce"])

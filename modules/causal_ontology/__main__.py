@@ -9,6 +9,8 @@ from pathlib import Path
 from modules.macro_ingestor.registry import load_catalog
 
 from .business_units import (
+    _is_visible_pit,
+    _validate_iso,
     find_exposed_companies_pit,
     load_business_units,
     query_company_units_pit,
@@ -62,7 +64,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.node:
             hits = find_exposed_companies_pit(units, [args.node], args.as_of)
         else:
-            hits = [u for u in units if u.disclosed_at <= args.as_of and u.effective_from <= args.as_of and (u.effective_to is None or u.effective_to >= args.as_of)]
+            cutoff = _validate_iso(args.as_of, "as_of")
+            hits = [u for u in units if _is_visible_pit(u, cutoff)]
         print(json.dumps({"as_of": args.as_of, "count": len(hits), "units": [u.to_dict() for u in hits]}, ensure_ascii=False, indent=2))
         return 0
 

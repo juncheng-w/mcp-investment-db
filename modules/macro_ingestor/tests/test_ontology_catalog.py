@@ -57,6 +57,7 @@ class MacroOntologyCatalogTest(unittest.TestCase):
                             "epistemic_domain": "world",
                             "derivation_stage": "observed",
                             "computation_site": "external",
+                            "data_shape": "scalar_ts",
                             "providers": [{"provider": "fred_csv", "ref": {"series_id": "CPI"}, "scale": 1.0}],
                         },
                         {
@@ -69,6 +70,7 @@ class MacroOntologyCatalogTest(unittest.TestCase):
                             "epistemic_domain": "market",
                             "derivation_stage": "observed",
                             "computation_site": "external",
+                            "data_shape": "scalar_ts",
                             "tradable": True,
                             "instrument_kind": "index",
                             "providers": [{"provider": "yahoo_v8", "ref": {"symbol": "^GSPC"}, "scale": 1.0}],
@@ -83,6 +85,7 @@ class MacroOntologyCatalogTest(unittest.TestCase):
                             "epistemic_domain": "world",
                             "derivation_stage": "derived",
                             "computation_site": "local",
+                            "data_shape": "scalar_ts",
                             "formula_version": "ratio_v1",
                             "derived": {"kind": "ratio", "numerator": "index.spx", "denominator": "macro.cpi"},
                         },
@@ -126,6 +129,52 @@ class MacroOntologyCatalogTest(unittest.TestCase):
             self.assertEqual(pts["series"]["derivation_stage"], "derived")
             self.assertEqual(pts["series"]["computation_site"], "external")
             self.assertFalse(pts["series"]["tradable"])
+
+            # Verify upsert_catalog persists ontology fields into SQLite definition_json
+            import sqlite3
+            from modules.macro_ingestor.schema import upsert_catalog
+            db_path = app.metrics_db_dir / "macro_series.sqlite"
+            conn = sqlite3.connect(str(db_path))
+            upsert_catalog(conn, list(load_catalog().values()), "2026-12-25T00:00:00Z")
+            conn.commit()
+            raw_def = conn.execute(
+                "SELECT definition_json FROM series_catalog WHERE canonical_id = 'commodity.brent_spot'"
+            ).fetchone()[0]
+            conn.close()
+            parsed_def = json.loads(raw_def)
+            self.assertEqual(parsed_def["epistemic_domain"], "market")
+            self.assertEqual(parsed_def["instrument_kind"], "futures")
+            self.assertTrue(parsed_def["tradable"])
+
+    def test_mislabeled_local_derived_and_string_bool_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "bad_site.json"
+            p.write_text(json.dumps({"series": [
+                {
+                    "canonical_id": "macro.a", "title": "A", "category": "macro", "unit": "idx",
+                    "frequency": "monthly", "freshness_days": 45, "epistemic_domain": "world",
+                    "derivation_stage": "observed", "computation_site": "external", "data_shape": "scalar_ts",
+                    "providers": [{"provider": "fred_csv", "ref": {"series_id": "A"}, "scale": 1.0}],
+                },
+                {
+                    "canonical_id": "macro.a_yoy", "title": "A YoY", "category": "macro", "unit": "ratio",
+                    "frequency": "monthly", "freshness_days": 45, "epistemic_domain": "world",
+                    "derivation_stage": "derived", "computation_site": "external", "data_shape": "scalar_ts",
+                    "methodology_ref": "fake", "derived": {"kind": "yoy_pct", "source": "macro.a", "lag_months": 12},
+                },
+            ]}), encoding="utf-8")
+            with self.assertRaises(MacroIngestError):
+                load_catalog(p)
+
+            p_bool = Path(tmp) / "bad_bool.json"
+            p_bool.write_text(json.dumps({"series": [{
+                "canonical_id": "index.x", "title": "X", "category": "index", "unit": "pts",
+                "frequency": "daily", "freshness_days": 7, "epistemic_domain": "market",
+                "derivation_stage": "observed", "computation_site": "external", "data_shape": "scalar_ts",
+                "tradable": "false", "providers": [{"provider": "yahoo_v8", "ref": {"symbol": "^X"}, "scale": 1.0}],
+            }]}), encoding="utf-8")
+            with self.assertRaises(MacroIngestError):
+                load_catalog(p_bool)
 
 
 if __name__ == "__main__":

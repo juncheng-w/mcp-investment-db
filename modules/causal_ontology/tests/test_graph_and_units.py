@@ -68,12 +68,32 @@ class GraphAndBusinessUnitsTest(unittest.TestCase):
             )
             with self.assertRaises(OntologyValidationError):
                 validate_causal_graph(g, macro_series_domains=domains)
+        # Missing macro_series_domains when bound_series_ids non-empty MUST fail
+        with self.assertRaises(OntologyValidationError):
+            validate_causal_graph(
+                CausalGraph("bad_none", "1.0.0", {"cap_node": PhysicalNode("cap_node", "capacity", "Cap", bound_series_ids=("index.vix",))}, ())
+            )
 
-    def test_anonymous_guard_blocks_company_names_and_tickers(self) -> None:
-        for bad_label in ("NVIDIA GPU Demand", "NVDA accelerator line", "OpenAI cluster buildout", "sk_hynix HBM"):
+    def test_anonymous_guard_blocks_obfuscation_and_avoids_false_positives(self) -> None:
+        for bad_label in (
+            "NVIDIA GPU Demand", "NVDA accelerator line", "OpenAI cluster buildout",
+            "sk_hynix HBM", "N\u200bVDA chip", "\uff2e\uff36\uff24\uff21 wafer", "N.V.D.A. node",
+            "skhynix packaging", "googlecloud infra", "nvidia2 server", "FIX backlog",
+        ):
             g = CausalGraph("anon_fail", "1.0.0", {"cap_node": PhysicalNode("cap_node", "capacity", bad_label)}, ())
-            with self.assertRaises(OntologyValidationError):
+            with self.assertRaises(OntologyValidationError, msg=f"Should block: {bad_label!r}"):
                 validate_causal_graph(g)
+        # Edge mechanism_note scanned too
+        g_edge = CausalGraph(
+            "anon_edge", "1.0.0",
+            {"node_alpha": PhysicalNode("node_alpha", "capacity", "Alpha"), "node_beta": PhysicalNode("node_beta", "capacity", "Beta")},
+            (CausalEdge("e1", "node_alpha", "node_beta", "constrains", mechanism_note="Relies on NVDA allocation"),),
+        )
+        with self.assertRaises(OntologyValidationError):
+            validate_causal_graph(g_edge)
+        # Ordinary English words must NOT trigger false positives
+        for ok_label in ("fix supply bottleneck", "meta analysis of yields", "mu factor scaling"):
+            validate_causal_graph(CausalGraph("ok", "1.0.0", {"cap_node": PhysicalNode("cap_node", "capacity", ok_label)}, ()))
 
     def test_dag_gate_blocks_self_loop_and_cycles(self) -> None:
         n1 = PhysicalNode("node_alpha", "capacity", "Node Alpha")
@@ -154,6 +174,17 @@ class GraphAndBusinessUnitsTest(unittest.TestCase):
         with self.assertRaises(OntologyValidationError):
             validate_business_unit_mapping(
                 BusinessUnitMapping("m_bad2", "NVDA", "x", "X", "2023-01-01", "2023-02-01", ("advanced_packaging_capacity",), "beneficiary_bottleneck", hard_segment_ref={"revenue_share": 1.5}),
+                graph=g,
+            )
+        # Reject bool revenue_share & trailing garbage dates
+        with self.assertRaises(OntologyValidationError):
+            validate_business_unit_mapping(
+                BusinessUnitMapping("m_bad3", "NVDA", "x", "X", "2023-01-01", "2023-02-01", ("advanced_packaging_capacity",), "beneficiary_bottleneck", hard_segment_ref={"revenue_share": True}),
+                graph=g,
+            )
+        with self.assertRaises(OntologyValidationError):
+            validate_business_unit_mapping(
+                BusinessUnitMapping("m_bad4", "NVDA", "x", "X", "2023-01-01garbage", "2023-02-01", ("advanced_packaging_capacity",), "beneficiary_bottleneck"),
                 graph=g,
             )
 
