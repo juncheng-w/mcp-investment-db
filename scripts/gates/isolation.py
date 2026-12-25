@@ -23,7 +23,7 @@ L0_CORE_MODULES: frozenset[str] = frozenset(
 L0_NO_OWNER_NOTES_MODULES: frozenset[str] = frozenset(
     {"sec_ingestor", "market_ingestor", "metrics_engine", "virtual_clock", "macro_ingestor", "cycle_lab"}
 )
-L1_BLIND_MODULES: frozenset[str] = frozenset({"qualitative_curator", "delta_monitor"})
+L1_BLIND_MODULES: frozenset[str] = frozenset({"qualitative_curator", "delta_monitor", "intel_hub"})
 
 L0_FORBIDDEN_IMPORTS: frozenset[str] = frozenset(
     {
