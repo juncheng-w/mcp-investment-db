@@ -54,6 +54,8 @@ class TestBlindEval(unittest.TestCase):
         self.assertIn("Year_T0", masked)
         self.assertIn("Year_T+1", masked)
         self.assertEqual(anon.scan_for_leaks(masked), [])
+        # Decimal financial ratios must NOT false-positive as years
+        self.assertEqual(anon.scan_for_leaks('{"revenue_yoy": 0.2068, "roic": 0.1938}'), [])
         self.assertTrue(any("ticker:MU" in x for x in anon.scan_for_leaks("Still mentions MU.")))
         self.assertTrue(any("year:2088" in x for x in anon.scan_for_leaks("Leaked shift year 2088.")))
         self.assertEqual(anon.shift_iso_date("2024-02-29"), "2088-02-29")  # leap day preserved!

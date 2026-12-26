@@ -21,6 +21,17 @@ def main(argv: list[str] | None = None) -> int:
     p_eval = sub.add_parser("eval-8cp", help="Run 8-checkpoint Named + Blind dual-track eval")
     p_eval.add_argument("--intel-db", default=None, help="Path to intel_hub_v33.sqlite")
     p_eval.add_argument("--with-ai", action="store_true", help="Enable L1 public LLM verdict synthesis")
+    p_eval.add_argument(
+        "--independent-blind",
+        action="store_true",
+        help="Strip deterministic baseline tier/posture/scores from LLM prompt (implies --with-ai)",
+    )
+    p_eval.add_argument(
+        "--tier",
+        default="auditor",
+        choices=["auditor", "extractor", "triage"],
+        help="LLM routing tier for synthesis (default: auditor)",
+    )
     p_eval.add_argument("--lookback-days", type=int, default=90, help="PoT lookback window in days")
 
     args = parser.parse_args(argv)
@@ -39,11 +50,17 @@ def main(argv: list[str] | None = None) -> int:
             intel_db_path=intel_db,
             metrics_db_path=metrics_db,
             macro_db_path=macro_db if macro_db.is_file() else None,
-            with_ai=bool(args.with_ai),
+            with_ai=bool(args.with_ai or args.independent_blind),
+            independent_blind=bool(args.independent_blind),
+            llm_tier=str(args.tier),
             lookback_days=max(7, min(180, int(args.lookback_days))),
         )
         print(json.dumps({
             "run_id": summary["run_id"],
+            "eval_mode": summary["eval_mode"],
+            "baseline_anchored": summary["baseline_anchored"],
+            "spearman_interpretation": summary["spearman_interpretation"],
+            "llm_tier": summary["llm_tier"],
             "with_ai": summary["with_ai"],
             "prod_data_untouched": summary["prod_data_untouched"],
             "leak_count": summary["leak_count"],

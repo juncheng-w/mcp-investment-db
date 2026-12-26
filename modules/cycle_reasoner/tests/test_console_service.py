@@ -52,6 +52,29 @@ class CycleReasonerConsoleServiceTest(unittest.TestCase):
             runs = list_cycle_eval_runs(app)
             self.assertEqual(len(runs), 1)
             self.assertNotIn("/opt/harness", json.dumps(runs))
+            # Legacy summary.json without eval_mode falls back gracefully
+            self.assertEqual(runs[0]["eval_mode"], "llm_refinement")
+            self.assertTrue(runs[0]["baseline_anchored"])
+            self.assertEqual(runs[0]["spearman_interpretation"], "deterministic_composite_score_identity")
+
+            # Legacy 0-LLM summary.json maps to plumbing_check_0llm and computes avg_tier_agreement
+            rdir0 = app.runs_dir / "cycle_eval_20261224_120000"
+            rdir0.mkdir(parents=True)
+            (rdir0 / "summary.json").write_text(json.dumps({
+                "run_id": rdir0.name,
+                "with_ai": False,
+                "prod_data_untouched": True,
+                "leak_count": 0,
+                "checkpoints": [
+                    {"verdict_tier_agreement": 0.75},
+                    {"verdict_tier_agreement": 0.85},
+                ],
+            }), encoding="utf-8")
+            runs2 = list_cycle_eval_runs(app)
+            legacy_0 = next(r for r in runs2 if r["run_id"] == rdir0.name)
+            self.assertEqual(legacy_0["eval_mode"], "plumbing_check_0llm")
+            self.assertEqual(legacy_0["spearman_interpretation"], "deterministic_composite_score_identity")
+            self.assertEqual(legacy_0["avg_tier_agreement"], 0.8)
 
             detail = get_cycle_eval_detail(app, rdir.name)
             dumped = json.dumps(detail)

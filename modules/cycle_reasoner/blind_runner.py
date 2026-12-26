@@ -32,7 +32,7 @@ from .models import CheckpointReasoningResult
 from .packs import load_default_business_units, load_default_causal_graph
 from .synthesizer import synthesize_checkpoint_verdicts
 
-_ALL_YEAR_RE = re.compile(r"(?<![\d$])(19\d{2}|20[0-9]\d)(?!\d)")
+_ALL_YEAR_RE = re.compile(r"(?<![\d$.])(19\d{2}|20[0-9]\d)(?!\d)")
 _EXTRA_BRAND_TOKENS: tuple[str, ...] = (
     "NVIDIA", "NVDA", "AMD", "TSMC", "TSM", "Broadcom", "AVGO", "Intel", "INTC",
     "Micron", "MU", "KLA", "KLAC", "Google", "Alphabet", "GOOGL", "Microsoft", "MSFT",
@@ -174,11 +174,30 @@ class _BlindPromptGuardClient:
         return self._inner.chat_json(tier, system_prompt, user_prompt, **kwargs)
 
 
+def _build_fact_id_bijection(raw_facts: list[dict[str, Any]]) -> tuple[dict[str, str], dict[str, str]]:
+    forward: dict[str, str] = {}
+    reverse: dict[str, str] = {}
+    for idx, f in enumerate(raw_facts, start=1):
+        fid = str(f.get("fact_id") or "").strip()
+        if not fid or fid in forward:
+            continue
+        code = f"F{idx:03d}"
+        forward[fid] = code
+        reverse[code] = fid
+    return forward, reverse
+
+
 def _remap_result_to_blind(
     res: CheckpointReasoningResult,
     company_map: dict[str, str],
     anon: TextAnonymizer,
+    fact_id_map: dict[str, str] | None = None,
 ) -> CheckpointReasoningResult:
+    fid_map = fact_id_map or {}
+    new_nodes = tuple(
+        replace(n, anchored_fact_ids=tuple(fid_map.get(fid, fid) for fid in n.anchored_fact_ids))
+        for n in res.node_activations
+    )
     new_cands = []
     for c in res.candidates:
         b_id = company_map[c.company_id]
@@ -189,12 +208,13 @@ def _remap_result_to_blind(
         new_cands.append(replace(
             c,
             company_id=b_id,
+            anchored_fact_ids=tuple(fid_map.get(fid, fid) for fid in c.anchored_fact_ids),
             financial_snapshot=clean_snap,
             thesis_summary=_mask_text(anon, c.thesis_summary, company_map),
             data_caveats=tuple(_mask_text(anon, x, company_map) for x in c.data_caveats),
             restraint_reasons=tuple(_mask_text(anon, x, company_map) for x in c.restraint_reasons),
         ))
-    return replace(res, track="blind", candidates=tuple(new_cands))
+    return replace(res, track="blind", node_activations=new_nodes, candidates=tuple(new_cands))
 
 
 def _unique_run_dir(runs_dir: Path) -> Path:
@@ -263,15 +283,31 @@ def _compare_tracks(
 
 
 def _render_report_md(summary: dict[str, Any]) -> str:
+    mode = str(summary.get("eval_mode") or "plumbing_check_0llm")
+    anchored = bool(summary.get("baseline_anchored", mode != "llm_independent_blind"))
+    spearman_note = str(summary.get("spearman_interpretation") or "")
     lines = [
         f"# V3.3 8-Checkpoint Dual-Track Blind Evaluation ({summary['run_id']})",
         "",
-        f"- **With AI Synthesis**: `{summary['with_ai']}` | **Prod Data Untouched**: `{summary['prod_data_untouched']}` | **Leaks**: `{summary['leak_count']}`",
-        f"- **Negative-Control Restraint Pass**: `{summary['restraint_passed']}/{summary['restraint_total']}` | **Avg Top-5 Overlap**: `{summary['avg_top5_overlap']}` | **Avg Spearman**: `{summary['avg_spearman']}`",
+        f"- **Eval Mode**: `{mode}` | **Baseline Anchored**: `{anchored}` | **With AI Synthesis**: `{summary['with_ai']}` | **LLM Tier**: `{summary.get('llm_tier') or 'none'}`",
+        f"- **Prod Data Untouched**: `{summary['prod_data_untouched']}` | **Leaks**: `{summary['leak_count']}`",
+        f"- **Negative-Control Restraint Pass**: `{summary['restraint_passed']}/{summary['restraint_total']}` | **Avg Top-5 Overlap**: `{summary['avg_top5_overlap']}` | **Avg Tier Agreement**: `{summary.get('avg_tier_agreement')}` | **Avg Spearman (composite)**: `{summary['avg_spearman']}` (`{spearman_note}`)",
+    ]
+    if mode == "plumbing_check_0llm":
+        lines.extend([
+            "",
+            "> **Note (RFC-014 Eval Honesty)**: In `0-LLM` mode, Named and Blind tracks share deterministic physical node scores and the same rule function. `Spearman=1.0` is a **pipeline consistency / zero-leak plumbing check**, NOT proof of predictive judgment.",
+        ])
+    else:
+        lines.extend([
+            "",
+            "> **Note (RFC-014 Eval Honesty)**: In LLM modes, `avg_tier_agreement` measures actual Named-vs-Blind verdict consistency. `avg_spearman` is computed on deterministic `composite_score` (unchanged by LLM synthesis) and is therefore always a plumbing identity.",
+        ])
+    lines.extend([
         "",
         "| Checkpoint | Polarity | Facts | Top-3 | Top-5 | Spearman | Tier Agree | High-Conv (Named / Blind) | Restraint |",
         "| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- | :---: |",
-    ]
+    ])
     for cp in summary["checkpoints"]:
         r_txt = "PASS" if cp["restraint_pass"] is True else ("FAIL" if cp["restraint_pass"] is False else "—")
         lines.append(
@@ -293,11 +329,24 @@ def run_cycle_dual_track_eval(
     units: tuple[BusinessUnitMapping, ...] | None = None,
     checkpoints: tuple[CheckpointSpec, ...] = CHECKPOINTS,
     with_ai: bool = False,
+    independent_blind: bool = False,
+    llm_tier: str = "auditor",
     lookback_days: int = 90,
     llm_client: Any = None,
     output_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Run symmetric Named + Blind dual-track 4-hop evaluation across all 8 checkpoints."""
+    effective_with_ai = bool(with_ai or independent_blind)
+    include_baseline = not bool(independent_blind)
+    if independent_blind:
+        eval_mode = "llm_independent_blind"
+    elif effective_with_ai:
+        eval_mode = "llm_refinement"
+    else:
+        eval_mode = "plumbing_check_0llm"
+    # composite_score is deterministic and unchanged by LLM synthesis; tier agreement is the real LLM consistency metric.
+    spearman_interpretation = "deterministic_composite_score_identity"
+
     before_fp = compute_prod_fingerprint(config.data_dir)
     g = graph if graph is not None else load_default_causal_graph()
     u = units if units is not None else load_default_business_units(g)
@@ -328,15 +377,25 @@ def run_cycle_dual_track_eval(
         # Share company-free physical node scores so anonymization never drops technical keywords
         shared_nodes = {n.node_id: n for n in named.node_activations}
 
-        if with_ai and named.candidates:
+        if effective_with_ai and named.candidates:
             named = synthesize_checkpoint_verdicts(
-                config, named, facts_context=raw_facts, blind_mode=False, llm_client=llm_client
+                config,
+                named,
+                facts_context=raw_facts,
+                blind_mode=False,
+                include_baseline=include_baseline,
+                tier=llm_tier,
+                llm_client=llm_client,
             )
 
-        # Blind track: map cohort companies -> Company_A..O BEFORE generic anonymization
+        # Blind track: map cohort companies -> Company_A..O and opaque fact IDs -> F001..Fnnn
+        fact_id_map, fact_id_rev = _build_fact_id_bijection(raw_facts)
         blind_facts = []
         for f in raw_facts:
             bf = dict(f)
+            orig_fid = str(f.get("fact_id") or "").strip()
+            if orig_fid in fact_id_map:
+                bf["fact_id"] = fact_id_map[orig_fid]
             bf["one_line_fact"] = _mask_text(anon, str(f.get("one_line_fact") or ""), company_map)
             bf["published_at"] = anon.shift_iso_date(str(f.get("published_at") or cutoff)[:10])
             bf["entities_json"] = "[]"
@@ -348,12 +407,18 @@ def run_cycle_dual_track_eval(
             lookback_days=lookback_days, track="blind", facts_override=blind_facts,
             dates_already_shifted=True, precomputed_nodes=shared_nodes,
         )
-        blind = _remap_result_to_blind(blind_raw, company_map, anon)
-        if with_ai and blind.candidates:
+        blind = _remap_result_to_blind(blind_raw, company_map, anon, fact_id_map=fact_id_map)
+        if effective_with_ai and blind.candidates:
             from modules.qualitative_curator.llm_client import LlmClient as _RealLlmClient
             guarded = _BlindPromptGuardClient(llm_client or _RealLlmClient(config), company_map, anon)
             blind = synthesize_checkpoint_verdicts(
-                config, blind, facts_context=blind_facts, blind_mode=True, llm_client=guarded
+                config,
+                blind,
+                facts_context=blind_facts,
+                blind_mode=True,
+                include_baseline=include_baseline,
+                tier=llm_tier,
+                llm_client=guarded,
             )
         else:
             _scan_for_leaks(
@@ -362,7 +427,11 @@ def run_cycle_dual_track_eval(
             )
 
         unblinded_cands = tuple(
-            replace(c, company_id=reverse_map.get(c.company_id, c.company_id))
+            replace(
+                c,
+                company_id=reverse_map.get(c.company_id, c.company_id),
+                anchored_fact_ids=tuple(fact_id_rev.get(fid, fid) for fid in c.anchored_fact_ids),
+            )
             for c in blind.candidates
         )
         blind_cmp = replace(blind, candidates=unblinded_cands)
@@ -372,15 +441,21 @@ def run_cycle_dual_track_eval(
     prod_untouched = before_fp == after_fp
     neg_cps = [c for c in cp_summaries if c["restraint_pass"] is not None]
     rhos = [c["spearman_rank_corr"] for c in cp_summaries if c["spearman_rank_corr"] is not None]
+    agrees = [c["verdict_tier_agreement"] for c in cp_summaries if c["verdict_tier_agreement"] is not None]
     summary = {
         "run_id": run_dir.name,
         "generated_at": datetime.now(timezone.utc).isoformat(),
-        "with_ai": with_ai,
+        "eval_mode": eval_mode,
+        "baseline_anchored": include_baseline,
+        "spearman_interpretation": spearman_interpretation,
+        "llm_tier": llm_tier if effective_with_ai else None,
+        "with_ai": effective_with_ai,
         "prod_data_untouched": prod_untouched,
         "leak_count": 0,
         "restraint_passed": sum(1 for c in neg_cps if c["restraint_pass"]),
         "restraint_total": len(neg_cps),
         "avg_top5_overlap": round(sum(c["top5_overlap"] for c in cp_summaries) / len(cp_summaries), 2) if cp_summaries else 0.0,
+        "avg_tier_agreement": round(sum(agrees) / len(agrees), 4) if agrees else None,
         "avg_spearman": round(sum(rhos) / len(rhos), 4) if rhos else None,
         "checkpoints": cp_summaries,
     }

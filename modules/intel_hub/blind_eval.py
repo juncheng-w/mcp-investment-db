@@ -27,7 +27,7 @@ from .rater import rate_window
 from .schema import load_atomic_facts_for_window, load_raw_items_for_window, upsert_raw_items
 
 _SHIFT_BASE_YEAR = 2088  # Leap year to preserve 02-29 inside 2017-2026 cycles.
-_YEAR_RE = re.compile(r"(?<![\d$])(19\d{2}|20[0-9]\d)(?!\d)")
+_YEAR_RE = re.compile(r"(?<![\d$.])(19\d{2}|20[0-9]\d)(?!\d)")
 _URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 _MID_SENTENCE_PROPER_RE = re.compile(r"(?<=[a-z,;:]\s)([A-Z][a-zA-Z0-9]+(?:\s+[A-Z][a-zA-Z0-9]+){0,2})\b")
 _ANY_CAP_WORD_RE = re.compile(r"\b([A-Z][a-zA-Z]{2,})\b")

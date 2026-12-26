@@ -28,9 +28,11 @@ class _FakeLlm:
     def __init__(self, payload):
         self._payload = payload
         self.calls = 0
+        self.user_prompts: list[str] = []
 
     def chat_json(self, tier, sys_prompt, user_prompt, max_tokens=8192, privacy_scope="public"):
         self.calls += 1
+        self.user_prompts.append(user_prompt)
         assert privacy_scope == "public"
         return self._payload, type("Resp", (), {"model_tag": "fake"})()
 
@@ -106,6 +108,11 @@ class SynthesizerAndBlindTest(unittest.TestCase):
         with self.assertRaises(BlindEvalLeakError):
             _scan_for_leaks("NVIDIA packaging tight", {"NVDA": "Company_A"})
         _scan_for_leaks("In Year_T0 Company_A saw tight packaging", {"NVDA": "Company_A"})
+        # Decimal financial ratios (e.g. revenue_yoy=0.2068, roic=0.1938) must NOT false-positive as years
+        _scan_for_leaks('{"revenue_yoy": 0.2068, "roic": 0.1938}', {"NVDA": "Company_A"})
+        # Macro fact IDs embedding years MUST be blocked if unmasked
+        with self.assertRaises(BlindEvalLeakError):
+            _scan_for_leaks('{"fact_id": "macro_world_inflation_2017-12"}', {"NVDA": "Company_A"})
 
     def test_dual_track_eval_end_to_end_with_fake_llm(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -170,8 +177,55 @@ class SynthesizerAndBlindTest(unittest.TestCase):
             )
             self.assertTrue(summary["prod_data_untouched"])
             self.assertEqual(summary["leak_count"], 0)
+            self.assertEqual(summary["eval_mode"], "llm_refinement")
+            self.assertTrue(summary["baseline_anchored"])
+            self.assertEqual(summary["spearman_interpretation"], "deterministic_composite_score_identity")
+            self.assertEqual(summary["avg_tier_agreement"], 1.0)
             self.assertEqual(summary["checkpoints"][0]["top5_overlap"], 5)
             self.assertEqual(fake_llm.calls, 2)
+            # Default llm_refinement keeps baseline fields
+            self.assertIn("baseline_tier", fake_llm.user_prompts[0])
+
+            # Independent blind mode strips all baseline tiers/scores and keeps zero-leak guard
+            indep_llm = _FakeLlm({"verdicts": []})
+            indep_summary = run_cycle_dual_track_eval(
+                app,
+                intel_db_path=intel_db,
+                metrics_db_path=lab.metrics_db_path,
+                checkpoints=(CheckpointSpec("2023-06", "2023-06-01", "inflection", "positive_test", ""),),
+                independent_blind=True,
+                llm_tier="extractor",
+                llm_client=indep_llm,
+            )
+            self.assertEqual(indep_summary["eval_mode"], "llm_independent_blind")
+            self.assertFalse(indep_summary["baseline_anchored"])
+            self.assertEqual(indep_summary["llm_tier"], "extractor")
+            self.assertTrue(indep_summary["with_ai"])
+            self.assertEqual(indep_llm.calls, 2)
+            for up in indep_llm.user_prompts:
+                for forbidden_key in (
+                    "baseline_tier",
+                    "baseline_posture",
+                    "composite_score",
+                    "bottleneck_purity_score",
+                    "financial_score",
+                ):
+                    self.assertNotIn(forbidden_key, up)
+
+            # 0-LLM mode is explicitly tagged as plumbing identity check
+            plumb_summary = run_cycle_dual_track_eval(
+                app,
+                intel_db_path=intel_db,
+                metrics_db_path=lab.metrics_db_path,
+                checkpoints=(CheckpointSpec("2023-06", "2023-06-01", "inflection", "positive_test", ""),),
+                with_ai=False,
+            )
+            self.assertEqual(plumb_summary["eval_mode"], "plumbing_check_0llm")
+            self.assertTrue(plumb_summary["baseline_anchored"])
+            self.assertEqual(plumb_summary["spearman_interpretation"], "deterministic_composite_score_identity")
+            self.assertIsNone(plumb_summary["llm_tier"])
+            md_text = (app.runs_dir / plumb_summary["run_id"] / "report.md").read_text(encoding="utf-8")
+            self.assertIn("plumbing check", md_text)
 
     def test_foundation_label_word_does_not_false_positive_leak_scanner(self) -> None:
         from modules.cycle_reasoner.blind_runner import _build_anonymizer, _scan_for_leaks
@@ -191,6 +245,14 @@ class SynthesizerAndBlindTest(unittest.TestCase):
             {"NVDA": "Company_A"},
             anon=anon,
         )
+
+    def test_independent_blind_prompt_guard_still_blocks_leaks(self) -> None:
+        from modules.cycle_reasoner.blind_runner import _BlindPromptGuardClient
+        fake = _FakeLlm({"verdicts": []})
+        guarded = _BlindPromptGuardClient(fake, {"NVDA": "Company_A"}, type("A", (), {"scan_for_leaks": lambda self, t: []})())
+        with self.assertRaises(BlindEvalLeakError):
+            guarded.chat_json("auditor", "sys", "NVIDIA GPU demand in 2023", privacy_scope="public")
+        self.assertEqual(fake.calls, 0)
 
 
 if __name__ == "__main__":

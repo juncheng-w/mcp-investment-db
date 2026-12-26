@@ -56,10 +56,30 @@ def list_cycle_eval_runs(config: AppConfig) -> list[dict[str, Any]]:
             continue
         if not isinstance(raw, dict):
             continue
+        with_ai = bool(raw.get("with_ai", False))
+        eval_mode = str(raw.get("eval_mode") or ("llm_refinement" if with_ai else "plumbing_check_0llm"))
+        baseline_anchored = bool(raw.get("baseline_anchored", eval_mode != "llm_independent_blind"))
+        spearman_interp = str(
+            raw.get("spearman_interpretation") or "deterministic_composite_score_identity"
+        )
+        agrees = [
+            float(cp["verdict_tier_agreement"])
+            for cp in (raw.get("checkpoints") or [])
+            if isinstance(cp, dict) and cp.get("verdict_tier_agreement") is not None
+        ]
+        avg_tier_agree = (
+            raw.get("avg_tier_agreement")
+            if raw.get("avg_tier_agreement") is not None
+            else (round(sum(agrees) / len(agrees), 4) if agrees else None)
+        )
         out.append({
             "run_id": entry.name,
             "generated_at": raw.get("generated_at"),
-            "with_ai": bool(raw.get("with_ai", False)),
+            "with_ai": with_ai,
+            "eval_mode": eval_mode,
+            "baseline_anchored": baseline_anchored,
+            "spearman_interpretation": spearman_interp,
+            "avg_tier_agreement": avg_tier_agree,
             "prod_data_untouched": bool(raw.get("prod_data_untouched", False)),
             "leak_count": int(raw.get("leak_count") or 0),
             "restraint_passed": raw.get("restraint_passed"),
