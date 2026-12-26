@@ -440,56 +440,51 @@ def dispatch_ui_get_api(path: str, qs: dict[str, str], *, config: McpServerConfi
     if path == "/api/ui/forward-ledger/report":
         from .forward_ledger_api import handle_get_forward_ledger_report
         return handle_get_forward_ledger_report(config, qs)
+    if path.startswith("/api/ui/cards"):
+        from .cards_api import dispatch_cards_get
+        if (res := dispatch_cards_get(path, qs, config)) is not None:
+            return res
     if path.startswith("/api/ui/cockpit"):
         from .cockpit_api import dispatch_cockpit_get
-        ck_res = dispatch_cockpit_get(path, qs, config)
-        if ck_res is not None:
-            return ck_res
+        if (res := dispatch_cockpit_get(path, qs, config)) is not None:
+            return res
     if path.startswith("/api/ui/pipelines"):
         from .pipelines_api import dispatch_pipelines_get
-        pipe_res = dispatch_pipelines_get(path, qs, config, jobs)
-        if pipe_res is not None:
-            return pipe_res
+        if (res := dispatch_pipelines_get(path, qs, config, jobs)) is not None:
+            return res
     if path.startswith("/api/ui/history"):
         from .history_api import dispatch_history_get
-        hist_res = dispatch_history_get(path, qs, config, jobs)
-        if hist_res is not None:
-            return hist_res
+        if (res := dispatch_history_get(path, qs, config, jobs)) is not None:
+            return res
     from .entity_api import dispatch_entity_get
-    ent_res = dispatch_entity_get(path, qs, config)
-    if ent_res is not None:
-        return ent_res
+    if (res := dispatch_entity_get(path, qs, config)) is not None:
+        return res
     raise WebUiNotFoundError(f"Unknown endpoint: {path}")
 
 
-def dispatch_ui_post_api(
-    path: str,
-    body: dict[str, Any],
-    *,
-    config: McpServerConfig,
-    jobs: JobManager,
-) -> dict[str, Any]:
+def dispatch_ui_post_api(path: str, body: dict[str, Any], *, config: McpServerConfig, jobs: JobManager) -> dict[str, Any]:
     """Unified dispatcher for authenticated + CSRF-checked POST /api/ui/* endpoints."""
-    if path == "/api/ui/policy/update":
-        return handle_policy_update(config, body)
-    if path == "/api/ui/policy/batch":
-        return handle_policy_batch(config, body)
-    if path == "/api/ui/policy/sync":
-        return handle_policy_sync(config)
-    if path == "/api/ui/tracking/run":
-        return handle_dispatch_tracking(config, jobs, body)
+    simple = {
+        "/api/ui/policy/update": lambda: handle_policy_update(config, body),
+        "/api/ui/policy/batch": lambda: handle_policy_batch(config, body),
+        "/api/ui/policy/sync": lambda: handle_policy_sync(config),
+        "/api/ui/tracking/run": lambda: handle_dispatch_tracking(config, jobs, body),
+    }
+    if path in simple:
+        return simple[path]()
+    if path.startswith("/api/ui/cards"):
+        from .cards_api import dispatch_cards_post
+        if (res := dispatch_cards_post(path, body, config)) is not None:
+            return res
     if path.startswith("/api/ui/pipelines"):
         from .pipelines_api import dispatch_pipelines_post
-        pipe_res = dispatch_pipelines_post(path, body, config, jobs)
-        if pipe_res is not None:
-            return pipe_res
+        if (res := dispatch_pipelines_post(path, body, config, jobs)) is not None:
+            return res
     if path.startswith("/api/ui/history"):
         from .history_api import dispatch_history_post
-        hist_res = dispatch_history_post(path, body, config, jobs)
-        if hist_res is not None:
-            return hist_res
+        if (res := dispatch_history_post(path, body, config, jobs)) is not None:
+            return res
     from .entity_api import dispatch_entity_post
-    ent_res = dispatch_entity_post(path, body, config)
-    if ent_res is not None:
-        return ent_res
+    if (res := dispatch_entity_post(path, body, config)) is not None:
+        return res
     raise WebUiNotFoundError(f"Unknown endpoint: {path}")
