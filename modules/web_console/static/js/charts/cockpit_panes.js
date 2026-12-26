@@ -1,49 +1,20 @@
-// Pure 3-pane synchronized renderer for Cycle Cockpit (RFC-012):
-// Top pane: offline TradingView lightweight-charts (OHLCV or PoT line + optional fundamental step overlay).
-// Middle & Bottom panes: native SVG synced to chart.timeScale() coordinates & crosshair.
-// Strictly ZERO fetch() calls and explicit destroy() cleanup.
+// Pure multi-pane synchronized renderer for Cycle Cockpit (RFC-013):
+// Top panes: offline KLineChart v9.8.12 (main candles/area + MA/EMA + external overlays + independent VOL & PoT sub-panes).
+// Middle & Bottom panes: native SVG synced with 0px offset to candle_pane main plot bounds.
+// Strictly ZERO fetch() calls and explicit klinecharts.dispose() cleanup.
 
-const SVG_NS = 'http://www.w3.org/2000/svg';
+import { ensureKlinePluginsRegistered } from './cockpit_kline_plugins.js';
+import {
+  alignPointsToBars,
+  buildChartStyles,
+  mapSeriesToTimestamp,
+  parseDateMs,
+  renderRegimeSvg,
+  renderTimelineSvg,
+  updateSvgCursorLines,
+} from './cockpit_svg_panes.js';
 
-const TONE_COLOR = {
-  positive: 'rgba(16, 185, 129, 0.34)',
-  neutral: 'rgba(100, 116, 139, 0.28)',
-  contested: 'rgba(245, 158, 11, 0.36)',
-  restraint: 'rgba(239, 68, 68, 0.34)',
-};
-
-const TONE_STROKE = {
-  positive: '#10b981',
-  neutral: '#64748b',
-  contested: '#f59e0b',
-  restraint: '#ef4444',
-};
-
-const LIGHT_COLOR = {
-  green: 'rgba(16, 185, 129, 0.50)',
-  yellow: 'rgba(245, 158, 11, 0.50)',
-  red: 'rgba(239, 68, 68, 0.50)',
-  gray: 'rgba(100, 116, 139, 0.40)',
-};
-
-function elSvg(tag, attrs = {}, text = null) {
-  const node = document.createElementNS(SVG_NS, tag);
-  for (const [k, v] of Object.entries(attrs)) {
-    if (v !== null && v !== undefined) node.setAttribute(k, String(v));
-  }
-  if (text !== null) node.textContent = String(text);
-  return node;
-}
-
-function parseDateMs(iso) {
-  const t = Date.parse(`${String(iso || '').slice(0, 10)}T00:00:00Z`);
-  return Number.isFinite(t) ? t : null;
-}
-
-function truncText(str, maxChars) {
-  const s = String(str || '');
-  return s.length > maxChars ? `${s.slice(0, Math.max(1, maxChars - 1))}…` : s;
-}
+const POT_COLORS = ['#a78bfa', '#38bdf8'];
 
 export class CockpitPanes {
   constructor({ priceHost, regimeSvg, timelineSvg, onSelectItem = null }) {
@@ -53,301 +24,395 @@ export class CockpitPanes {
     this.onSelectItem = onSelectItem;
     this.chart = null;
     this.payload = null;
+    this._kBars = [];
     this.logScale = false;
+    this.showVolume = false;
+    this.showOverlays = true;
+    this.maConfig = { type: 'none', periods: [] };
     this.cursorX = null;
     this._resizeObserver = null;
-    this._initChart();
+    this._renderRaf = 0;
   }
 
-  _initChart() {
-    const lwc = window.LightweightCharts;
+  _scheduleSvgRender() {
+    if (this._renderRaf) return;
+    this._renderRaf = requestAnimationFrame(() => {
+      this._renderRaf = 0;
+      this._renderLinkedSvgs();
+    });
+  }
+
+  _disposeChart() {
+    if (this._renderRaf) {
+      cancelAnimationFrame(this._renderRaf);
+      this._renderRaf = 0;
+    }
+    if (this._resizeObserver) {
+      this._resizeObserver.disconnect();
+      this._resizeObserver = null;
+    }
+    if (this.chart && window.klinecharts && this.priceHost) {
+      try { window.klinecharts.dispose(this.priceHost); } catch {}
+    }
+    this.chart = null;
+  }
+
+  _initChart(isLine) {
+    const kc = window.klinecharts;
     if (!this.priceHost) return;
-    if (!lwc) {
-      this.priceHost.innerHTML = '<div class="pipe-muted" style="padding:18px">离线图表库 lightweight-charts 未加载</div>';
+    if (!kc) {
+      this.priceHost.innerHTML = '<div class="pipe-muted" style="padding:18px">离线图表库 KLineCharts 未加载</div>';
       return;
     }
+    ensureKlinePluginsRegistered(kc);
     this.priceHost.innerHTML = '';
-    const width = Math.max(320, this.priceHost.clientWidth || 720);
-    const height = Math.max(240, this.priceHost.clientHeight || 310);
-    this.chart = lwc.createChart(this.priceHost, {
-      width,
-      height,
-      layout: {
-        background: { type: 'solid', color: '#0f172a' },
-        textColor: '#cbd5e1',
-        fontSize: 11,
-      },
-      grid: {
-        vertLines: { color: 'rgba(148, 163, 184, 0.10)' },
-        horzLines: { color: 'rgba(148, 163, 184, 0.10)' },
-      },
-      rightPriceScale: { borderColor: 'rgba(148, 163, 184, 0.22)' },
-      leftPriceScale: { visible: false, borderColor: 'rgba(148, 163, 184, 0.22)' },
-      timeScale: { borderColor: 'rgba(148, 163, 184, 0.22)', timeVisible: false },
-      crosshair: { mode: 0 },
+    this.priceHost.style.background = '#0f172a';
+    this.chart = kc.init(this.priceHost, {
+      locale: 'zh-CN',
+      styles: buildChartStyles(isLine, this.logScale),
     });
+    if (!this.chart) return;
 
-    this.chart.timeScale().subscribeVisibleLogicalRangeChange(() => this._renderLinkedSvgs());
-    this.chart.subscribeCrosshairMove((param) => {
-      this.cursorX = param && param.point && Number.isFinite(param.point.x) ? param.point.x : null;
-      this._updateCursorLines();
+    this.chart.subscribeAction('onScroll', () => this._scheduleSvgRender());
+    this.chart.subscribeAction('onZoom', () => this._scheduleSvgRender());
+    this.chart.subscribeAction('onVisibleRangeChange', () => this._scheduleSvgRender());
+    this.chart.subscribeAction('onCrosshairChange', (data) => {
+      const plot = this._getPlotBounds();
+      if (!data || !Number.isFinite(data.x)) {
+        this.cursorX = null;
+      } else {
+        const snapped = Number.isFinite(data.realX) ? data.realX : data.x;
+        this.cursorX = plot.left + snapped;
+      }
+      updateSvgCursorLines([this.regimeSvg, this.timelineSvg], this.cursorX, plot);
     });
 
     if (typeof ResizeObserver === 'function') {
       this._resizeObserver = new ResizeObserver(() => {
-        if (!this.chart || !this.priceHost) return;
-        const w = Math.max(320, this.priceHost.clientWidth || 720);
-        const h = Math.max(240, this.priceHost.clientHeight || 310);
-        this.chart.applyOptions({ width: w, height: h });
-        this._renderLinkedSvgs();
+        if (!this.chart) return;
+        this.chart.resize();
+        this._scheduleSvgRender();
       });
       this._resizeObserver.observe(this.priceHost);
     }
   }
 
+  _hasNonPositiveBars() {
+    return this._kBars.some((b) => !(b.low > 0 && b.high > 0 && b.close > 0));
+  }
+
+  _computeSubPaneCount() {
+    const p = this.payload?.pane_price || {};
+    const ov = this.payload?.pane_overlays || {};
+    const funds = Array.isArray(p.fundamental_overlays)
+      ? p.fundamental_overlays.filter((f) => Array.isArray(f.points) && f.points.length > 0)
+      : [];
+    const customSubs = this.showOverlays
+      ? (ov.custom_series || []).filter((s) => s.pane !== 'main')
+      : [];
+    const hasVol = this.showVolume && p.series_kind === 'ohlcv';
+    return (hasVol ? 1 : 0) + funds.length + customSubs.length;
+  }
+
+  _rebuildAll() {
+    this._disposeChart();
+    if (!this.payload) {
+      this._renderLinkedSvgs();
+      return;
+    }
+    const p = this.payload.pane_price || {};
+    const bars = Array.isArray(p.bars) ? p.bars : [];
+    const isLine = p.series_kind !== 'ohlcv';
+    const subCount = this._computeSubPaneCount();
+    const totalH = 310 + subCount * 108;
+    if (this.priceHost) this.priceHost.style.height = `${totalH}px`;
+
+    this._initChart(isLine);
+    if (!this.chart) return;
+
+    this._kBars = bars
+      .map((b) => {
+        const ts = parseDateMs(b.time);
+        if (ts === null) return null;
+        if (isLine) {
+          const val = Number(b.value);
+          if (!Number.isFinite(val)) return null;
+          return { timestamp: ts, open: val, high: val, low: val, close: val };
+        }
+        const row = {
+          timestamp: ts,
+          open: Number(b.open),
+          high: Number(b.high),
+          low: Number(b.low),
+          close: Number(b.close),
+        };
+        if (b.volume !== null && b.volume !== undefined && Number.isFinite(Number(b.volume))) {
+          row.volume = Number(b.volume);
+        }
+        return row;
+      })
+      .filter(Boolean);
+
+    if (this.logScale && this._hasNonPositiveBars()) {
+      this.logScale = false;
+      this.chart.setStyles({ yAxis: { type: 'normal' } });
+    }
+    this.chart.setPriceVolumePrecision(2, 0);
+    this.chart.applyNewData(this._kBars);
+    this._applyMainMa();
+
+    if (this.showVolume && !isLine) {
+      this.chart.createIndicator('VOL', false, { id: 'vol_pane', height: 78, minHeight: 54, dragEnabled: true });
+    }
+
+    const funds = Array.isArray(p.fundamental_overlays) ? p.fundamental_overlays : [];
+    funds.forEach((f, idx) => {
+      const pts = Array.isArray(f.points) ? f.points : [];
+      if (!pts.length) return;
+      this.chart.createIndicator(
+        {
+          name: 'POT_FUNDAMENTAL',
+          shortName: f.label || f.metric || 'PoT',
+          precision: 1,
+          extendData: {
+            label: f.label || f.metric,
+            unit: f.unit || 'raw',
+            zeroLine: Boolean(f.zero_line),
+            color: POT_COLORS[idx % POT_COLORS.length],
+            byTs: mapSeriesToTimestamp(pts),
+          },
+        },
+        false,
+        { id: `pot_pane_${idx}`, height: 112, minHeight: 72, dragEnabled: true }
+      );
+    });
+
+    this._applyExternalOverlays();
+    this.fitAll();
+  }
+
+  _applyMainMa() {
+    if (!this.chart) return;
+    try { this.chart.removeIndicator('candle_pane', 'MA'); } catch {}
+    try { this.chart.removeIndicator('candle_pane', 'EMA'); } catch {}
+    const { type, periods } = this.maConfig || { type: 'none', periods: [] };
+    if ((type === 'MA' || type === 'EMA') && Array.isArray(periods) && periods.length) {
+      this.chart.createIndicator({ name: type, calcParams: periods }, true, { id: 'candle_pane' });
+    }
+  }
+
+  _resolveBarAnchor(isoDate, isEnd) {
+    const n = this._kBars.length;
+    if (!n) return null;
+    if (!isoDate) {
+      const idx = isEnd ? n - 1 : 0;
+      return { dataIndex: idx, timestamp: this._kBars[idx].timestamp };
+    }
+    const targetMs = parseDateMs(isoDate);
+    if (targetMs === null) {
+      const idx = isEnd ? n - 1 : 0;
+      return { dataIndex: idx, timestamp: this._kBars[idx].timestamp };
+    }
+    if (targetMs <= this._kBars[0].timestamp) return { dataIndex: 0, timestamp: this._kBars[0].timestamp };
+    if (targetMs >= this._kBars[n - 1].timestamp) return { dataIndex: n - 1, timestamp: this._kBars[n - 1].timestamp };
+    let lo = 0;
+    let hi = n - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (this._kBars[mid].timestamp <= targetMs) lo = mid; else hi = mid;
+    }
+    const idx = isEnd ? lo : (this._kBars[lo].timestamp === targetMs ? lo : hi);
+    return { dataIndex: Math.min(n - 1, idx), timestamp: this._kBars[Math.min(n - 1, idx)].timestamp };
+  }
+
+  _applyExternalOverlays() {
+    if (!this.chart || !this.showOverlays || !this._kBars.length) return;
+    const ov = this.payload?.pane_overlays || {};
+    const customList = Array.isArray(ov.custom_series) ? ov.custom_series : [];
+    customList.forEach((s, idx) => {
+      const byTs = alignPointsToBars(this._kBars, s.points);
+      const isMain = s.pane === 'main' && s.unit === 'price';
+      this.chart.createIndicator(
+        {
+          name: 'EXT_CUSTOM_SERIES',
+          shortName: s.label || s.series_id,
+          precision: 2,
+          extendData: {
+            label: s.label || s.series_id,
+            unit: s.unit || 'raw',
+            lineType: s.line_type || 'solid',
+            color: s.color || '#38bdf8',
+            sourceSystem: s.source_system || '',
+            byTs,
+          },
+        },
+        isMain,
+        isMain ? { id: 'candle_pane' } : { id: `ext_pane_${idx}`, height: 100, minHeight: 68, dragEnabled: true }
+      );
+    });
+
+    (ov.price_levels || []).forEach((lvl) => {
+      const bounded = Boolean(lvl.start_date || lvl.end_date);
+      const a1 = this._resolveBarAnchor(lvl.start_date, false);
+      const a2 = this._resolveBarAnchor(lvl.end_date, true);
+      const points = bounded
+        ? [{ dataIndex: a1.dataIndex, timestamp: a1.timestamp, value: Number(lvl.price) }, { dataIndex: a2.dataIndex, timestamp: a2.timestamp, value: Number(lvl.price) }]
+        : [{ dataIndex: a2.dataIndex, timestamp: a2.timestamp, value: Number(lvl.price) }];
+      this.chart.createOverlay({
+        name: 'EXT_PRICE_LEVEL',
+        id: `lvl_${lvl.overlay_id}`,
+        lock: true,
+        points,
+        extendData: {
+          label: lvl.label,
+          kind: lvl.kind,
+          price: lvl.price,
+          lineStyle: lvl.line_style,
+          color: lvl.color,
+          bounded,
+        },
+        onClick: () => this.onSelectItem?.({ kind: 'price_level', data: lvl }),
+      }, 'candle_pane');
+    });
+
+    (ov.price_zones || []).forEach((z) => {
+      const bounded = Boolean(z.start_date || z.end_date);
+      const a1 = this._resolveBarAnchor(z.start_date, false);
+      const a2 = this._resolveBarAnchor(z.end_date, true);
+      this.chart.createOverlay({
+        name: 'EXT_PRICE_ZONE',
+        id: `zone_${z.overlay_id}`,
+        lock: true,
+        points: [
+          { dataIndex: a1.dataIndex, timestamp: a1.timestamp, value: Number(z.price_high) },
+          { dataIndex: a2.dataIndex, timestamp: a2.timestamp, value: Number(z.price_low) },
+        ],
+        extendData: {
+          label: z.label,
+          kind: z.kind,
+          priceLow: z.price_low,
+          priceHigh: z.price_high,
+          color: z.color,
+          bounded,
+        },
+        onClick: () => this.onSelectItem?.({ kind: 'price_zone', data: z }),
+      }, 'candle_pane');
+    });
+  }
+
   setLogScale(enabled) {
-    this.logScale = Boolean(enabled);
-    if (!this.chart || !window.LightweightCharts) return;
-    const mode = this.logScale
-      ? window.LightweightCharts.PriceScaleMode.Logarithmic
-      : window.LightweightCharts.PriceScaleMode.Normal;
-    this.chart.priceScale('right').applyOptions({ mode });
+    const wantsLog = Boolean(enabled);
+    this.logScale = wantsLog && !this._hasNonPositiveBars();
+    if (!this.chart) return false;
+    this.chart.setStyles({ yAxis: { type: this.logScale ? 'log' : 'normal' } });
+    this._scheduleSvgRender();
+    return this.logScale;
+  }
+
+  setMaConfig(cfg) {
+    this.maConfig = cfg || { type: 'none', periods: [] };
+    this._applyMainMa();
+  }
+
+  setShowVolume(enabled) {
+    this.showVolume = Boolean(enabled);
+    if (this.payload) this._rebuildAll();
+  }
+
+  setShowOverlays(enabled) {
+    this.showOverlays = Boolean(enabled);
+    if (this.payload) this._rebuildAll();
+  }
+
+  fitAll() {
+    if (!this.chart) return;
+    const plot = this._getPlotBounds();
+    const count = this._kBars.length;
+    if (count > 0) {
+      const usableW = Math.max(120, plot.width - 18);
+      const barSpace = Math.max(1, Math.min(28, usableW / Math.max(1, count)));
+      this.chart.setBarSpace(barSpace);
+      this.chart.setOffsetRightDistance(10);
+      this.chart.scrollToRealTime(0);
+    }
+    this._scheduleSvgRender();
   }
 
   setData(payload) {
     this.payload = payload;
-    this._rebuildPriceSeries();
-    this._renderLinkedSvgs();
+    this._rebuildAll();
   }
 
-  _rebuildPriceSeries() {
-    if (!this.priceHost) return;
-    if (this.chart) {
-      try { this.chart.remove(); } catch {}
-      this.chart = null;
-    }
-    if (this._resizeObserver) {
-      this._resizeObserver.disconnect();
-      this._resizeObserver = null;
-    }
-    this._initChart();
-    if (!this.chart || !this.payload) return;
-
-    const p = this.payload.pane_price || {};
-    const bars = Array.isArray(p.bars) ? p.bars : [];
-    const lwc = window.LightweightCharts;
-    if (p.series_kind === 'ohlcv' && bars.length) {
-      const candle = this.chart.addCandlestickSeries({
-        upColor: '#10b981',
-        downColor: '#ef4444',
-        borderVisible: false,
-        wickUpColor: '#10b981',
-        wickDownColor: '#ef4444',
-      });
-      candle.setData(bars.map((b) => ({
-        time: b.time,
-        open: b.open,
-        high: b.high,
-        low: b.low,
-        close: b.close,
-      })));
-    } else if (bars.length) {
-      const line = this.chart.addLineSeries({ color: '#38bdf8', lineWidth: 2 });
-      line.setData(bars.map((b) => ({ time: b.time, value: b.value })));
-    }
-
-    const overlay = p.fundamental_overlay;
-    if (overlay && Array.isArray(overlay.points)) {
-      const pts = overlay.points.filter((pt) => pt.value !== null && pt.value !== undefined && Number.isFinite(Number(pt.value)));
-      if (pts.length) {
-        this.chart.priceScale('left').applyOptions({ visible: true });
-        const ovSeries = this.chart.addLineSeries({
-          priceScaleId: 'left',
-          color: '#a78bfa',
-          lineWidth: 2,
-          lineType: lwc ? lwc.LineType.WithSteps : 1,
-        });
-        ovSeries.setData(pts.map((pt) => ({ time: pt.time, value: Number(pt.value) })));
+  _getPlotBounds() {
+    const containerW = Math.max(320, this.priceHost?.clientWidth || 720);
+    if (this.chart && typeof this.chart.getSize === 'function') {
+      const sz = this.chart.getSize('candle_pane', 'main');
+      if (sz && Number.isFinite(sz.width) && sz.width > 0) {
+        const left = Number.isFinite(sz.left) ? sz.left : 0;
+        return { containerW, left, width: sz.width, right: left + sz.width };
       }
     }
-    this.setLogScale(this.logScale);
-    this.chart.timeScale().fitContent();
+    const rightPad = 62;
+    return { containerW, left: 0, width: Math.max(120, containerW - rightPad), right: Math.max(120, containerW - rightPad) };
   }
 
-  _dateToX(isoDate, width) {
+  _idxToPlotX(idx) {
     if (!this.chart) return null;
-    const dStr = String(isoDate || '').slice(0, 10);
-    if (!dStr) return null;
-    const ts = this.chart.timeScale();
-    const direct = ts.timeToCoordinate(dStr);
-    if (direct !== null && Number.isFinite(direct)) return direct;
+    const px = this.chart.convertToPixel({ dataIndex: idx }, { paneId: 'candle_pane' });
+    return (px && Number.isFinite(px.x)) ? px.x : null;
+  }
 
-    const bars = (this.payload?.pane_price?.bars) || [];
-    if (!bars.length) return null;
-    const targetMs = parseDateMs(dStr);
+  _dateToX(isoDate, plot) {
+    if (!this.chart || !this._kBars.length) return null;
+    const targetMs = parseDateMs(isoDate);
     if (targetMs === null) return null;
-    if (bars.length === 1) {
-      const onlyX = ts.logicalToCoordinate(0);
-      return (onlyX !== null && Number.isFinite(onlyX)) ? onlyX : Math.round(width / 2);
+    const n = this._kBars.length;
+    if (n === 1) {
+      const only = this._idxToPlotX(0);
+      return only !== null ? plot.left + only : plot.left + Math.round(plot.width / 2);
     }
-
-    // Binary search nearest bar index <= dStr for exact visible-range logical coordinate interpolation
-    let lo = 0;
-    let hi = bars.length - 1;
-    const firstMs = parseDateMs(bars[0].time);
-    const lastMs = parseDateMs(bars[bars.length - 1].time);
-    if (firstMs === null || lastMs === null || lastMs <= firstMs) return null;
+    const firstMs = this._kBars[0].timestamp;
+    const lastMs = this._kBars[n - 1].timestamp;
     if (targetMs <= firstMs) {
-      const x0 = ts.logicalToCoordinate(0);
-      const x1 = ts.logicalToCoordinate(1);
+      const x0 = this._idxToPlotX(0);
+      const x1 = this._idxToPlotX(1);
       const step = (x0 !== null && x1 !== null && x1 > x0) ? (x1 - x0) : 6;
-      return x0 !== null ? x0 - ((firstMs - targetMs) / Math.max(86400000, parseDateMs(bars[1].time) - firstMs)) * step : 0;
+      const dt = Math.max(86400000, this._kBars[1].timestamp - firstMs);
+      return x0 !== null ? plot.left + x0 - ((firstMs - targetMs) / dt) * step : plot.left;
     }
     if (targetMs >= lastMs) {
-      const xl = ts.logicalToCoordinate(bars.length - 1);
-      const xp = ts.logicalToCoordinate(bars.length - 2);
+      const xl = this._idxToPlotX(n - 1);
+      const xp = this._idxToPlotX(n - 2);
       const step = (xl !== null && xp !== null && xl > xp) ? (xl - xp) : 6;
-      const dtTail = Math.max(86400000, lastMs - parseDateMs(bars[bars.length - 2].time));
-      return xl !== null ? xl + ((targetMs - lastMs) / dtTail) * step : Math.max(10, width - 64);
+      const dt = Math.max(86400000, lastMs - this._kBars[n - 2].timestamp);
+      return xl !== null ? plot.left + xl + ((targetMs - lastMs) / dt) * step : plot.right;
     }
+    let lo = 0;
+    let hi = n - 1;
     while (lo + 1 < hi) {
       const mid = (lo + hi) >> 1;
-      const ms = parseDateMs(bars[mid].time);
-      if (ms !== null && ms <= targetMs) lo = mid; else hi = mid;
+      if (this._kBars[mid].timestamp <= targetMs) lo = mid; else hi = mid;
     }
-    const msLo = parseDateMs(bars[lo].time);
-    const msHi = parseDateMs(bars[hi].time);
-    const xLo = ts.logicalToCoordinate(lo);
-    const xHi = ts.logicalToCoordinate(hi);
-    if (xLo === null || xHi === null || msLo === null || msHi === null || msHi <= msLo) return null;
-    return xLo + ((targetMs - msLo) / (msHi - msLo)) * (xHi - xLo);
+    const msLo = this._kBars[lo].timestamp;
+    const msHi = this._kBars[hi].timestamp;
+    const xLo = this._idxToPlotX(lo);
+    const xHi = this._idxToPlotX(hi);
+    if (xLo === null || xHi === null || msHi <= msLo) return null;
+    const ratio = (targetMs - msLo) / (msHi - msLo);
+    return plot.left + xLo + ratio * (xHi - xLo);
   }
 
   _renderLinkedSvgs() {
-    this._renderRegimeSvg();
-    this._renderTimelineSvg();
-    this._updateCursorLines();
-  }
-
-  _renderRegimeSvg() {
-    const svg = this.regimeSvg;
-    if (!svg) return;
-    const width = Math.max(320, this.priceHost?.clientWidth || 720);
-    const height = 74;
-    svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-    svg.setAttribute('height', String(height));
-    svg.innerHTML = '';
-    svg.appendChild(elSvg('rect', { x: 0, y: 0, width, height, fill: '#0f172a' }));
-
-    const bands = (this.payload?.pane_regime?.bands) || [];
-    if (!bands.length) {
-      svg.appendChild(elSvg('text', { x: 12, y: 40, fill: '#64748b', 'font-size': 11 }, '当前模式/截点暂无主导因子色带'));
-      return;
-    }
-
-    for (const band of bands) {
-      const x1 = this._dateToX(band.start, width);
-      const x2 = this._dateToX(band.end, width);
-      if (x1 === null || x2 === null) continue;
-      const lx = Math.max(0, Math.min(x1, x2));
-      const rx = Math.min(width, Math.max(x1, x2));
-      const bw = Math.max(4, rx - lx);
-      if (rx < 0 || lx > width) continue;
-      const g = elSvg('g', { class: 'ck-svg-item' });
-      g.appendChild(elSvg('rect', {
-        x: lx, y: 12, width: bw, height: 48, rx: 4,
-        fill: TONE_COLOR[band.tone] || TONE_COLOR.neutral,
-        stroke: TONE_STROKE[band.tone] || TONE_STROKE.neutral,
-        'stroke-width': 1,
-      }));
-      if (bw >= 44) {
-        g.appendChild(elSvg('text', { x: lx + 6, y: 31, fill: '#f8fafc', 'font-size': 10, 'font-weight': 600 }, truncText(band.primary_label || band.checkpoint_id, Math.floor(bw / 6.5))));
-        g.appendChild(elSvg('text', { x: lx + 6, y: 48, fill: '#cbd5e1', 'font-size': 9 }, truncText(`[${band.epistemic_domain || 'world'}] ${band.verdict_tier || ''}`, Math.floor(bw / 5.5))));
-      }
-      g.addEventListener('click', () => this.onSelectItem?.({ kind: 'regime_band', data: band }));
-      svg.appendChild(g);
-    }
-    svg.appendChild(elSvg('line', { class: 'ck-cursor-line', x1: -10, y1: 0, x2: -10, y2: height, stroke: '#94a3b8', 'stroke-dasharray': '3,3', 'stroke-width': 1, opacity: 0 }));
-  }
-
-  _renderTimelineSvg() {
-    const svg = this.timelineSvg;
-    if (!svg) return;
-    const width = Math.max(320, this.priceHost?.clientWidth || 720);
-    const bunits = (this.payload?.pane_timeline?.business_units) || [];
-    const claims = (this.payload?.pane_timeline?.claims) || [];
-    const pulses = (this.payload?.pane_timeline?.event_pulses) || [];
-    const lanes = bunits.length ? bunits : claims;
-    const rowH = 22;
-    const topPad = 24;
-    const height = Math.max(82, topPad + Math.max(1, lanes.slice(0, 6).length) * rowH + 14);
-    svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-    svg.setAttribute('height', String(height));
-    svg.innerHTML = '';
-    svg.appendChild(elSvg('rect', { x: 0, y: 0, width, height, fill: '#0f172a' }));
-
-    // Event pulses along top track
-    for (const ev of pulses) {
-      const ex = this._dateToX(ev.date, width);
-      if (ex === null || ex < 0 || ex > width) continue;
-      const color = ev.direction === 'tailwind' ? '#10b981' : (ev.direction === 'headwind' ? '#ef4444' : '#38bdf8');
-      const d = elSvg('circle', { class: 'ck-svg-item', cx: ex, cy: 11, r: 4.5, fill: color, stroke: '#0f172a', 'stroke-width': 1 });
-      d.addEventListener('click', () => this.onSelectItem?.({ kind: 'event_pulse', data: ev }));
-      svg.appendChild(d);
-    }
-
-    if (!lanes.length) {
-      svg.appendChild(elSvg('text', { x: 12, y: 52, fill: '#64748b', 'font-size': 11 }, '当前对象暂无业务版图 / 预期甘特条'));
-    } else {
-      lanes.slice(0, 6).forEach((item, idx) => {
-        const x1 = this._dateToX(item.start, width);
-        const x2 = this._dateToX(item.end, width);
-        if (x1 === null || x2 === null) return;
-        const lx = Math.max(0, Math.min(x1, x2));
-        const rx = Math.min(width, Math.max(x1, x2));
-        const bw = Math.max(6, rx - lx);
-        if (rx < 0 || lx > width) return;
-        const y = topPad + idx * rowH;
-        const isClaim = Boolean(item.claim_id);
-        const fill = isClaim ? (LIGHT_COLOR[item.light] || LIGHT_COLOR.gray) : 'rgba(56, 189, 248, 0.34)';
-        const stroke = isClaim ? '#cbd5e1' : '#38bdf8';
-        const g = elSvg('g', { class: 'ck-svg-item' });
-        g.appendChild(elSvg('rect', { x: lx, y, width: bw, height: 16, rx: 3, fill, stroke, 'stroke-width': 1 }));
-        if (bw >= 40) {
-          const txt = isClaim ? item.label : item.unit_label;
-          g.appendChild(elSvg('text', { x: lx + 5, y: y + 11.5, fill: '#f1f5f9', 'font-size': 9.5 }, truncText(txt, Math.floor(bw / 5.8))));
-        }
-        g.addEventListener('click', () => this.onSelectItem?.({ kind: isClaim ? 'claim' : 'business_unit', data: item }));
-        svg.appendChild(g);
-      });
-    }
-    svg.appendChild(elSvg('line', { class: 'ck-cursor-line', x1: -10, y1: 0, x2: -10, y2: height, stroke: '#94a3b8', 'stroke-dasharray': '3,3', 'stroke-width': 1, opacity: 0 }));
-  }
-
-  _updateCursorLines() {
-    for (const svg of [this.regimeSvg, this.timelineSvg]) {
-      if (!svg) continue;
-      const line = svg.querySelector('.ck-cursor-line');
-      if (!line) continue;
-      if (this.cursorX === null) {
-        line.setAttribute('opacity', '0');
-      } else {
-        line.setAttribute('x1', String(this.cursorX));
-        line.setAttribute('x2', String(this.cursorX));
-        line.setAttribute('opacity', '0.85');
-      }
-    }
+    const plot = this._getPlotBounds();
+    const fn = (d, p) => this._dateToX(d, p);
+    renderRegimeSvg(this.regimeSvg, this.payload, plot, fn, this.onSelectItem);
+    renderTimelineSvg(this.timelineSvg, this.payload, plot, fn, this.onSelectItem);
+    updateSvgCursorLines([this.regimeSvg, this.timelineSvg], this.cursorX, plot);
   }
 
   destroy() {
-    if (this._resizeObserver) {
-      this._resizeObserver.disconnect();
-      this._resizeObserver = null;
-    }
-    if (this.chart) {
-      try { this.chart.remove(); } catch {}
-      this.chart = null;
-    }
+    this._disposeChart();
     this.payload = null;
+    this._kBars = [];
   }
 }

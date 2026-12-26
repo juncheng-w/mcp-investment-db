@@ -1,5 +1,5 @@
 // Time Studio wrapper view (RFC-012): hosts the Time Lens with 2 clean subviews:
-//   - cockpit: V3.4 3-pane Cycle Cockpit (lightweight-charts K-line + Regime Band + Units/Gantt)
+//   - cockpit: V3.4 multi-pane Cycle Cockpit (KLineCharts K-line + Regime Band + Units/Gantt)
 //   - logic:   Legacy V2.0 Bitemporal Logic Horizon (preserved untouched!)
 // Keeps route id='horizon' for 100% backward compatibility with existing #horizon links.
 import { navigateTo } from '../app.js';
@@ -20,8 +20,8 @@ export const timeStudioView = {
     const requested = params.subview === 'logic' ? 'logic' : 'cockpit';
     root.innerHTML = `
       <div class="time-studio-tabs">
-        <button class="btn ${requested === 'cockpit' ? 'primary' : ''}" type="button" data-ts-sub="cockpit">周期复盘 (三舱 K 线)</button>
-        <button class="btn ${requested === 'logic' ? 'primary' : ''}" type="button" data-ts-sub="logic">逻辑时空图 (Horizon)</button>
+        <button class="btn ${requested === 'cockpit' ? 'btn-primary' : ''}" type="button" data-ts-sub="cockpit">周期复盘 (三舱 K 线)</button>
+        <button class="btn ${requested === 'logic' ? 'btn-primary' : ''}" type="button" data-ts-sub="logic">逻辑时空图 (Horizon)</button>
       </div>
       <div id="time-studio-subhost"></div>
     `;

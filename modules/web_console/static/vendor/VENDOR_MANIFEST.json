@@ -1,11 +1,11 @@
 {
-  "name": "lightweight-charts",
-  "version": "4.2.3",
+  "name": "klinecharts",
+  "version": "9.8.12",
   "license": "Apache-2.0",
-  "file": "lightweight-charts.standalone.production.js",
-  "bytes": 163684,
-  "sha256": "c7dda807d662a95b3d257119ed315cec669e3bdf5aaece75c480a39307f23540",
-  "source": "unpkg:lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js",
+  "file": "klinecharts.min.js",
+  "bytes": 205462,
+  "sha256": "a8c3ba3a681e8a5a09eff69dd7727efdac7e50ccb0e8e025230c5fbadf8c0147",
+  "source": "unpkg:klinecharts@9.8.12/dist/umd/klinecharts.min.js",
   "network_apis": {
     "fetch": false,
     "xhr": false,

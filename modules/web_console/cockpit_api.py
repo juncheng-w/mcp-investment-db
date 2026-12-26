@@ -47,6 +47,18 @@ def dispatch_cockpit_get(
         symbol = str(qs.get("symbol") or ("NVDA" if instrument_type == "equity" else "index.ndx")).strip()
         granularity = str(qs.get("granularity") or "weekly").strip().lower()
         fundamental_metric = str(qs.get("fundamental_metric") or "revenue_yoy").strip().lower()
+        raw_metrics = qs.get("fundamental_metrics")
+        fundamental_metrics: list[str] | None = None
+        if raw_metrics is not None:
+            raw_txt = str(raw_metrics).strip()
+            fundamental_metrics = [x.strip().lower() for x in raw_txt.split(",") if x.strip()] if raw_txt else []
+        raw_ov = str(qs.get("include_overlays") if "include_overlays" in qs else "true").strip().lower()
+        if raw_ov in ("true", "1", "yes"):
+            include_overlays = True
+        elif raw_ov in ("false", "0", "no"):
+            include_overlays = False
+        else:
+            raise WebUiError(f"Invalid include_overlays value: {raw_ov!r}")
         as_of = str(qs.get("as_of") or "").strip() or None
         eval_run_id = str(qs.get("eval_run_id") or "").strip() or None
         try:
@@ -57,6 +69,8 @@ def dispatch_cockpit_get(
                 symbol=symbol,
                 granularity=granularity,
                 fundamental_metric=fundamental_metric,
+                fundamental_metrics=fundamental_metrics,
+                include_overlays=include_overlays,
                 as_of=as_of,
                 eval_run_id=eval_run_id,
             )
