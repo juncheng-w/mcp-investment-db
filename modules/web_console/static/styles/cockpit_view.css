@@ -8,15 +8,60 @@
 
 .ck-toolbar {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
+  gap: 8px;
   padding: 10px 14px;
   background: var(--card, #131b2c);
   border: 1px solid var(--border, #25324a);
   border-radius: 10px;
   margin-bottom: 10px;
+}
+
+.ck-toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.ck-toolbar-sub {
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+}
+
+.ck-chk {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  cursor: pointer;
+}
+
+.ck-ma-inp {
+  width: 92px;
+  background: var(--bg, #0b1120);
+  color: var(--text, #e2e8f0);
+  border: 1px solid var(--border, #25324a);
+  border-radius: 6px;
+  padding: 3px 6px;
+  font-size: 12px;
+}
+
+.ck-hint-pill {
+  font-size: 10px;
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.40);
+  border-radius: 999px;
+  padding: 2px 7px;
+}
+
+.ck-disclaimer {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--muted, #94a3b8);
+  border-top: 1px dashed rgba(148, 163, 184, 0.25);
+  padding-top: 6px;
 }
 
 .ck-group {

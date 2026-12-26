@@ -1,5 +1,5 @@
 // Time Studio wrapper view (RFC-012): hosts the Time Lens with 2 clean subviews:
-//   - cockpit: V3.4 3-pane Cycle Cockpit (lightweight-charts K-line + Regime Band + Units/Gantt)
+//   - cockpit: V3.4 multi-pane Cycle Cockpit (KLineCharts K-line + Regime Band + Units/Gantt)
 //   - logic:   Legacy V2.0 Bitemporal Logic Horizon (preserved untouched!)
 // Keeps route id='horizon' for 100% backward compatibility with existing #horizon links.
 import { navigateTo } from '../app.js';
