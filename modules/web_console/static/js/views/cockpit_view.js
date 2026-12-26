@@ -1,0 +1,278 @@
+// V3.4 Cycle Cockpit 3-pane workspace view (RFC-012): Lab/Live switch, OHLCV + PoT overlay, evidence drawer.
+import { apiFetch, escapeHtml, showToast } from '../api_client.js';
+import { CockpitPanes } from '../charts/cockpit_panes.js';
+
+let hostEl = null;
+let panes = null;
+let loadSeq = 0;
+let catalogCache = {};
+let state = {
+  mode: 'lab',
+  instrument_type: 'equity',
+  symbol: 'NVDA',
+  granularity: 'weekly',
+  fundamental_metric: 'revenue_yoy',
+  as_of: '',
+  logScale: false,
+};
+
+function renderDrawer(item) {
+  const drawer = hostEl?.querySelector('#ck-drawer');
+  const ws = hostEl?.querySelector('#ck-workspace');
+  if (!drawer || !ws) return;
+  if (!item) {
+    drawer.innerHTML = '<h4>证据溯源抽屉</h4><div class="pipe-muted">点击中舱主导色带、底舱业务版图/预期条或顶部事件圆点查看 PoT 详情。</div>';
+    return;
+  }
+  const d = item.data || {};
+  let html = '';
+  if (item.kind === 'regime_band') {
+    html = `
+      <h4>主导色带 · ${escapeHtml(d.checkpoint_id || '')}</h4>
+      <div class="ck-kv">
+        <span class="k">区间</span><span>${escapeHtml(d.start)} → ${escapeHtml(d.end)}</span>
+        <span class="k">认识论域</span><span>${escapeHtml(d.epistemic_domain || 'world')}</span>
+        <span class="k">研究档位</span><span>${escapeHtml(d.verdict_tier || '—')}</span>
+        <span class="k">主因子</span><span>${escapeHtml(d.primary_factor || '—')}</span>
+        <span class="k">次因子/领跑</span><span>${escapeHtml(d.secondary_factor || '—')}</span>
+      </div>
+      <div>${escapeHtml(d.summary || '')}</div>
+    `;
+  } else if (item.kind === 'business_unit') {
+    const share = d.revenue_share != null ? `${(Number(d.revenue_share) * 100).toFixed(1)}%` : '未披露 (null)';
+    const nodes = (d.mounted_node_ids || []).map((n) => `<li><code>${escapeHtml(n)}</code></li>`).join('');
+    html = `
+      <h4>业务单元 · ${escapeHtml(d.unit_label || '')}</h4>
+      <div class="ck-kv">
+        <span class="k">映射 ID</span><span><code>${escapeHtml(d.mapping_id || '')}</code></span>
+        <span class="k">暴露角色</span><span>${escapeHtml(d.exposure_role || '')}</span>
+        <span class="k">生效区间</span><span>${escapeHtml(d.start)} → ${escapeHtml(d.end)}</span>
+        <span class="k">首报披露日</span><span>${escapeHtml(d.disclosed_at || '—')}</span>
+        <span class="k">分部占比</span><span>${escapeHtml(share)}</span>
+      </div>
+      <div><strong>挂载物理节点</strong><ul style="margin:4px 0 0 16px;padding:0">${nodes || '<li>—</li>'}</ul></div>
+    `;
+  } else if (item.kind === 'claim') {
+    html = `
+      <h4>预期条款 · ${escapeHtml(d.label || '')}</h4>
+      <div class="ck-kv">
+        <span class="k">生命周期</span><span>${escapeHtml(d.lifecycle_mode || '—')}</span>
+        <span class="k">状态/灯色</span><span>${escapeHtml(d.status || '')} / ${escapeHtml(d.light || '')}</span>
+        <span class="k">时间窗</span><span>${escapeHtml(d.start)} → ${escapeHtml(d.end)}</span>
+      </div>
+    `;
+  } else {
+    html = `
+      <h4>事件节点 · ${escapeHtml(d.title || '')}</h4>
+      <div class="ck-kv">
+        <span class="k">日期</span><span>${escapeHtml(d.date || '—')}</span>
+        <span class="k">类型</span><span>${escapeHtml(d.kind || '')}</span>
+        <span class="k">方向</span><span>${escapeHtml(d.direction || 'neutral')}</span>
+      </div>
+      <div>${escapeHtml(d.summary || '')}</div>
+    `;
+  }
+  if (state.instrument_type === 'equity') {
+    html += `<div style="margin-top:10px"><a class="btn" href="#entity/company/${encodeURIComponent(state.symbol)}">跳转卡片工作台 (${escapeHtml(state.symbol)})</a></div>`;
+  }
+  drawer.innerHTML = html;
+}
+
+async function fetchCatalog(mode) {
+  if (catalogCache[mode]) return catalogCache[mode];
+  const cat = await apiFetch(`/api/ui/cockpit/catalog?mode=${encodeURIComponent(mode)}`);
+  catalogCache[mode] = cat;
+  return cat;
+}
+
+function buildSymbolOptions(cat) {
+  const eqOpts = (cat.equities || []).map((e) => {
+    const val = `equity:${e.symbol}`;
+    const sel = state.instrument_type === 'equity' && state.symbol === e.symbol ? 'selected' : '';
+    return `<option value="${escapeHtml(val)}" ${sel}>[股] ${escapeHtml(e.label)}</option>`;
+  }).join('');
+  const macroOpts = (cat.macro_series || []).map((m) => {
+    const val = `macro_series:${m.symbol}`;
+    const sel = state.instrument_type === 'macro_series' && state.symbol === m.symbol ? 'selected' : '';
+    return `<option value="${escapeHtml(val)}" ${sel}>[${escapeHtml(m.epistemic_domain)}] ${escapeHtml(m.label)}</option>`;
+  }).join('');
+  return `<optgroup label="个股">${eqOpts}</optgroup><optgroup label="宽基 / 宏观序列">${macroOpts}</optgroup>`;
+}
+
+async function loadSeries() {
+  if (!hostEl) return;
+  const seq = ++loadSeq;
+  const metaSlot = hostEl.querySelector('#ck-meta-line');
+  if (metaSlot) metaSlot.textContent = '正在加载三舱 PoT 投影...';
+  const qs = new URLSearchParams({
+    mode: state.mode,
+    instrument_type: state.instrument_type,
+    symbol: state.symbol,
+    granularity: state.granularity,
+    fundamental_metric: state.instrument_type === 'equity' ? state.fundamental_metric : 'none',
+  });
+  if (state.as_of) qs.set('as_of', state.as_of);
+
+  let payload;
+  try {
+    payload = await apiFetch(`/api/ui/cockpit/series?${qs.toString()}`);
+  } catch (err) {
+    if (seq !== loadSeq || !hostEl?.isConnected) return;
+    if (metaSlot) metaSlot.textContent = `加载失败：${err.message}`;
+    showToast(`复盘舱加载失败：${err.message}`, 'err');
+    return;
+  }
+  if (seq !== loadSeq || !hostEl?.isConnected) return;
+  if (panes) panes.setData(payload);
+  const m = payload.meta || {};
+  const rng = Array.isArray(m.date_range) && m.date_range.length === 2 ? `${m.date_range[0]} → ${m.date_range[1]}` : '无数据';
+  if (metaSlot) {
+    metaSlot.textContent = `${m.label || state.symbol} · 域: ${m.epistemic_domain} · 复权: ${m.adjustment_policy} · ${rng} · ${payload.pane_price?.bars?.length || 0} 根`;
+  }
+  const cavSlot = hostEl.querySelector('#ck-caveats');
+  if (cavSlot) {
+    cavSlot.textContent = (m.data_caveats || []).length ? `数据注释：${m.data_caveats.join('；')}` : '';
+  }
+  const rpTitle = hostEl.querySelector('#ck-regime-label');
+  if (rpTitle) {
+    rpTitle.textContent = state.mode === 'lab'
+      ? '中舱 · 物理瓶颈主导色带 (Lab · world_only)'
+      : '中舱 · 实盘滚动风向月带 (Live · intel_hub)';
+  }
+  const tlTitle = hostEl.querySelector('#ck-tl-label');
+  if (tlTitle) {
+    tlTitle.textContent = state.mode === 'lab'
+      ? '底舱 · PoT 逻辑业务版图 + 检查点脉冲 (Lab)'
+      : '底舱 · 逻辑预期甘特 + 提交节点 (Live)';
+  }
+  renderDrawer(null);
+}
+
+async function renderShell() {
+  if (!hostEl) return;
+  const seq = ++loadSeq;
+  let cat;
+  try {
+    cat = await fetchCatalog(state.mode);
+  } catch (err) {
+    if (seq !== loadSeq || !hostEl?.isConnected) return;
+    hostEl.innerHTML = `<div class="pipe-pill err">无法加载目录：${escapeHtml(err.message)}</div>`;
+    return;
+  }
+  if (seq !== loadSeq || !hostEl?.isConnected) return;
+
+  hostEl.innerHTML = `
+    <div class="ck-toolbar">
+      <div class="ck-group">
+        <button class="btn ${state.mode === 'lab' ? 'primary' : ''}" type="button" data-ck-mode="lab">2017–2026 试验场 (Lab)</button>
+        <button class="btn ${state.mode === 'live' ? 'primary' : ''}" type="button" data-ck-mode="live">2026 生产实盘 (Live)</button>
+        <select id="ck-symbol-sel">${buildSymbolOptions(cat)}</select>
+      </div>
+      <div class="ck-group">
+        <button class="btn ${state.granularity === 'daily' ? 'primary' : ''}" type="button" data-ck-gran="daily">日线</button>
+        <button class="btn ${state.granularity === 'weekly' ? 'primary' : ''}" type="button" data-ck-gran="weekly">周线</button>
+        <button class="btn ${state.granularity === 'monthly' ? 'primary' : ''}" type="button" data-ck-gran="monthly">月线</button>
+        <label style="display:flex;gap:4px;align-items:center"><input type="checkbox" id="ck-log-chk" ${state.logScale ? 'checked' : ''} />对数</label>
+        <select id="ck-fund-sel" ${state.instrument_type === 'equity' ? '' : 'disabled'}>
+          <option value="revenue_yoy" ${state.fundamental_metric === 'revenue_yoy' ? 'selected' : ''}>PoT 营收YoY</option>
+          <option value="gross_margin" ${state.fundamental_metric === 'gross_margin' ? 'selected' : ''}>PoT 毛利率</option>
+          <option value="dio" ${state.fundamental_metric === 'dio' ? 'selected' : ''}>PoT DIO库存</option>
+          <option value="roic" ${state.fundamental_metric === 'roic' ? 'selected' : ''}>PoT ROIC</option>
+          <option value="none" ${state.fundamental_metric === 'none' ? 'selected' : ''}>不叠加基本面</option>
+        </select>
+        <label>截点</label>
+        <input type="date" id="ck-asof-inp" value="${escapeHtml(state.as_of)}" />
+        <button class="btn" type="button" id="ck-reset-btn">重置</button>
+      </div>
+    </div>
+    <div class="ck-workspace" id="ck-workspace">
+      <div class="ck-panes-card">
+        <div class="ck-pane-hdr">
+          <span id="ck-meta-line">初始化中...</span>
+          <span>左轴: PoT 基本面阶梯 · 右轴: 价格/指数 (离线 lightweight-charts)</span>
+        </div>
+        <div class="ck-price-chart" id="ck-price-host"></div>
+        <div class="ck-pane-hdr"><span id="ck-regime-label">中舱 · 主导因子色带</span><span>与顶舱实时同轴联动</span></div>
+        <svg class="ck-svg-pane" id="ck-regime-svg"></svg>
+        <div class="ck-pane-hdr"><span id="ck-tl-label">底舱 · 业务版图 / 预期甘特</span><span>点击条目展开证据</span></div>
+        <svg class="ck-svg-pane" id="ck-timeline-svg"></svg>
+        <div class="ck-caveats" id="ck-caveats"></div>
+      </div>
+      <aside class="ck-drawer" id="ck-drawer"></aside>
+    </div>
+  `;
+
+  if (panes) panes.destroy();
+  panes = new CockpitPanes({
+    priceHost: hostEl.querySelector('#ck-price-host'),
+    regimeSvg: hostEl.querySelector('#ck-regime-svg'),
+    timelineSvg: hostEl.querySelector('#ck-timeline-svg'),
+    onSelectItem: (item) => renderDrawer(item),
+  });
+
+  hostEl.querySelectorAll('[data-ck-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.mode = btn.dataset.ckMode;
+      renderShell().catch(() => {});
+    });
+  });
+  hostEl.querySelectorAll('[data-ck-gran]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.granularity = btn.dataset.ckGran;
+      hostEl.querySelectorAll('[data-ck-gran]').forEach((b) => b.classList.toggle('primary', b.dataset.ckGran === state.granularity));
+      loadSeries().catch(() => {});
+    });
+  });
+  hostEl.querySelector('#ck-symbol-sel')?.addEventListener('change', (e) => {
+    const val = String(e.target.value || '');
+    const sep = val.indexOf(':');
+    if (sep > 0) {
+      state.instrument_type = val.slice(0, sep);
+      state.symbol = val.slice(sep + 1);
+      const fundSel = hostEl.querySelector('#ck-fund-sel');
+      if (fundSel) fundSel.disabled = state.instrument_type !== 'equity';
+      loadSeries().catch(() => {});
+    }
+  });
+  hostEl.querySelector('#ck-log-chk')?.addEventListener('change', (e) => {
+    state.logScale = Boolean(e.target.checked);
+    panes?.setLogScale(state.logScale);
+  });
+  hostEl.querySelector('#ck-fund-sel')?.addEventListener('change', (e) => {
+    state.fundamental_metric = e.target.value;
+    loadSeries().catch(() => {});
+  });
+  hostEl.querySelector('#ck-asof-inp')?.addEventListener('change', (e) => {
+    state.as_of = e.target.value || '';
+    loadSeries().catch(() => {});
+  });
+  hostEl.querySelector('#ck-reset-btn')?.addEventListener('click', () => {
+    state.as_of = '';
+    const inp = hostEl.querySelector('#ck-asof-inp');
+    if (inp) inp.value = '';
+    loadSeries().catch(() => {});
+  });
+
+  await loadSeries();
+}
+
+export const cockpitView = {
+  mount(root, params = {}) {
+    hostEl = root;
+    const q = params.query || {};
+    if (q.mode === 'lab' || q.mode === 'live') state.mode = q.mode;
+    if (q.instrument_type === 'equity' || q.instrument_type === 'macro_series') state.instrument_type = q.instrument_type;
+    if (q.symbol) state.symbol = q.symbol;
+    if (['daily', 'weekly', 'monthly'].includes(q.granularity)) state.granularity = q.granularity;
+    if (q.as_of) state.as_of = q.as_of;
+    renderShell().catch(() => {});
+  },
+  unmount() {
+    loadSeq += 1;
+    if (panes) {
+      panes.destroy();
+      panes = null;
+    }
+    hostEl = null;
+  },
+};
