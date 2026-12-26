@@ -38,11 +38,23 @@ from .ohlcv import (
     load_equity_daily_bars,
     load_macro_series_points,
 )
+from .overlays import (
+    CockpitOverlayRegistry,
+    default_overlay_registry,
+    empty_overlays_payload,
+)
 
 _ALLOWED_MODES: frozenset[str] = frozenset({"lab", "live"})
 _ALLOWED_TYPES: frozenset[str] = frozenset({"equity", "macro_series"})
 _ALLOWED_GRANULARITIES: tuple[str, ...] = ("daily", "weekly", "monthly")
 _ALLOWED_METRICS: frozenset[str] = frozenset({"none", "revenue_yoy", "gross_margin", "dio", "roic"})
+_METRIC_SPECS: dict[str, dict[str, Any]] = {
+    "revenue_yoy": {"label": "PoT 营收YoY", "unit": "percent", "zero_line": True},
+    "gross_margin": {"label": "PoT 毛利率", "unit": "percent", "zero_line": False},
+    "roic": {"label": "PoT ROIC", "unit": "percent", "zero_line": True},
+    "dio": {"label": "PoT DIO库存", "unit": "days", "zero_line": False},
+}
+_MAX_FUNDAMENTAL_PANES = 2
 _ABS_PATH_RE = re.compile(r"(?:/[A-Za-z0-9_.\-]+){2,}")
 
 def _map_claim_light(health_status: str | None, rule_verdict: str | None) -> str:
@@ -253,7 +265,16 @@ def _load_fundamental_overlay(
         }
         for pt in aligned
     ]
-    return {"metric": metric, "granularity": gran, "alignment_policy": "locf_pit", "points": points}, caveats
+    spec = _METRIC_SPECS[metric]
+    return {
+        "metric": metric,
+        "label": spec["label"],
+        "unit": spec["unit"],
+        "zero_line": spec["zero_line"],
+        "granularity": gran,
+        "alignment_policy": "locf_pit",
+        "points": points,
+    }, caveats
 
 
 def _load_rolling_wind_series(intel_db: Path, *, as_of: str | None) -> list[dict[str, Any]]:
@@ -450,6 +471,29 @@ def _build_live_regime_and_timeline(
     )
 
 
+def _resolve_fundamental_metrics(
+    fundamental_metric: str,
+    fundamental_metrics: list[str] | tuple[str, ...] | None,
+) -> list[str]:
+    if fundamental_metrics is None:
+        fm = str(fundamental_metric or "revenue_yoy").strip().lower()
+        if fm not in _ALLOWED_METRICS:
+            raise CockpitError(f"Invalid fundamental_metric: {fundamental_metric!r}")
+        return [] if fm == "none" else [fm]
+    out: list[str] = []
+    for raw in fundamental_metrics:
+        m = str(raw or "").strip().lower()
+        if not m or m == "none":
+            continue
+        if m not in _ALLOWED_METRICS:
+            raise CockpitError(f"Invalid fundamental_metric: {raw!r}")
+        if m not in out:
+            out.append(m)
+    if len(out) > _MAX_FUNDAMENTAL_PANES:
+        raise CockpitError(f"At most {_MAX_FUNDAMENTAL_PANES} fundamental_metrics are allowed; got {len(out)}")
+    return out
+
+
 def build_cockpit_series(
     config: AppConfig,
     *,
@@ -458,22 +502,23 @@ def build_cockpit_series(
     symbol: str = "NVDA",
     granularity: str = "weekly",
     fundamental_metric: str = "revenue_yoy",
+    fundamental_metrics: list[str] | tuple[str, ...] | None = None,
+    include_overlays: bool = True,
+    overlay_registry: CockpitOverlayRegistry | None = None,
     as_of: str | None = None,
     eval_run_id: str | None = None,
 ) -> dict[str, Any]:
-    """Assemble synchronized 3-pane Cycle Cockpit JSON payload (pure read-only, zero path leaks)."""
+    """Assemble synchronized multi-pane Cycle Cockpit JSON payload (pure read-only, zero path leaks)."""
     m = str(mode or "lab").strip().lower()
     it = str(instrument_type or "equity").strip().lower()
     g = str(granularity or "weekly").strip().lower()
-    fm = str(fundamental_metric or "revenue_yoy").strip().lower()
     if m not in _ALLOWED_MODES:
         raise CockpitError(f"Invalid mode: {mode!r}")
     if it not in _ALLOWED_TYPES:
         raise CockpitError(f"Invalid instrument_type: {instrument_type!r}")
     if g not in _ALLOWED_GRANULARITIES:
         raise CockpitError(f"Invalid granularity: {granularity!r}")
-    if fm not in _ALLOWED_METRICS:
-        raise CockpitError(f"Invalid fundamental_metric: {fundamental_metric!r}")
+    resolved_metrics = _resolve_fundamental_metrics(fundamental_metric, fundamental_metrics)
     cutoff_arg = normalize_iso_date(as_of, field_name="as_of") if as_of else None
 
     raw_vault, metrics_db, intel_db = _mode_paths(config, m)
@@ -488,13 +533,25 @@ def build_cockpit_series(
         target_dates = [str(b["time"]) for b in bars]
         latest_date = target_dates[-1] if target_dates else (cutoff_arg or date.today().isoformat())
         effective_cutoff = cutoff_arg or latest_date
-        fund_overlay, caveats = _load_fundamental_overlay(
-            metrics_db, sym, target_dates, metric=fm, mode=m, as_of=effective_cutoff
-        )
+        fund_overlays: list[dict[str, Any]] = []
+        if not resolved_metrics:
+            _, base_cavs = _load_fundamental_overlay(
+                metrics_db, sym, target_dates, metric="none", mode=m, as_of=effective_cutoff
+            )
+            caveats.extend(base_cavs)
+        else:
+            for met in resolved_metrics:
+                ov, ov_cavs = _load_fundamental_overlay(
+                    metrics_db, sym, target_dates, metric=met, mode=m, as_of=effective_cutoff
+                )
+                if ov is not None:
+                    fund_overlays.append(ov)
+                caveats.extend(ov_cavs)
         pane_price: dict[str, Any] = {
             "series_kind": "ohlcv",
             "bars": bars,
-            "fundamental_overlay": fund_overlay,
+            "fundamental_overlay": fund_overlays[0] if fund_overlays else None,
+            "fundamental_overlays": fund_overlays,
         }
         meta_domain = "market"
         meta_label = f"{sym} ({'Lab 2017–2026' if m == 'lab' else 'Live'})"
@@ -508,7 +565,7 @@ def build_cockpit_series(
         target_dates = [str(p["time"]) for p in pts]
         effective_cutoff = cutoff_arg or (target_dates[-1] if target_dates else date.today().isoformat())
         spec = cat_map[sym]
-        pane_price = {"series_kind": "line", "bars": pts, "fundamental_overlay": None}
+        pane_price = {"series_kind": "line", "bars": pts, "fundamental_overlay": None, "fundamental_overlays": []}
         adj_policy = "none"
         meta_domain = str(getattr(spec, "epistemic_domain", None) or "world")
         meta_label = f"{sym} · {getattr(spec, 'name', sym)}"
@@ -517,12 +574,24 @@ def build_cockpit_series(
         pane_regime, pane_timeline = _build_lab_regime_and_timeline(
             config, intel_db, sym, is_equity=(it == "equity"), cutoff=effective_cutoff, eval_run_id=eval_run_id
         )
+        overlay_cutoff = effective_cutoff
     else:
         live_cutoff = cutoff_arg or max(effective_cutoff, date.today().isoformat())
         pane_regime, pane_timeline = _build_live_regime_and_timeline(
             config, intel_db, sym, is_equity=(it == "equity"), cutoff=live_cutoff
         )
+        overlay_cutoff = live_cutoff
 
+    if include_overlays:
+        reg = overlay_registry if overlay_registry is not None else default_overlay_registry()
+        pane_overlays, ov_cavs = reg.collect(
+            config, mode=m, instrument_type=it, symbol=sym, as_of=overlay_cutoff
+        )
+        caveats.extend(ov_cavs)
+    else:
+        pane_overlays = empty_overlays_payload()
+
+    dedup_caveats = list(dict.fromkeys(c for c in caveats if c))
     return _sanitize_obj({
         "meta": {
             "mode": m,
@@ -534,10 +603,11 @@ def build_cockpit_series(
             "adjustment_policy": adj_policy,
             "as_of": effective_cutoff,
             "date_range": [target_dates[0], target_dates[-1]] if target_dates else [],
-            "data_caveats": caveats,
+            "data_caveats": dedup_caveats,
             "checkpoints_available": [c.checkpoint_id for c in CHECKPOINTS] if m == "lab" else [],
         },
         "pane_price": pane_price,
         "pane_regime": pane_regime,
         "pane_timeline": pane_timeline,
+        "pane_overlays": pane_overlays,
     })
