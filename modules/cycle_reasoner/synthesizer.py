@@ -97,6 +97,7 @@ def _build_user_prompt(
     *,
     facts_context: list[dict[str, Any]],
     blind_mode: bool,
+    include_baseline: bool = True,
 ) -> str:
     top_nodes = [
         {
@@ -110,14 +111,10 @@ def _build_user_prompt(
         }
         for n in result.node_activations[:12]
     ]
-    cands = [
-        {
+    cands: list[dict[str, Any]] = []
+    for c in result.candidates:
+        item: dict[str, Any] = {
             "company_id": c.company_id,
-            "baseline_tier": c.verdict_tier,
-            "baseline_posture": c.expected_cycle_posture,
-            "composite_score": c.composite_score,
-            "bottleneck_purity_score": c.bottleneck_purity_score,
-            "financial_score": c.financial_score,
             "exposure_roles": list(c.exposure_roles),
             "mounted_node_ids": list(c.mounted_node_ids),
             "anchored_fact_ids": list(c.anchored_fact_ids),
@@ -129,8 +126,13 @@ def _build_user_prompt(
             "is_inventory_glut": c.financial_snapshot.get("is_inventory_glut"),
             "restraint_reasons": list(c.restraint_reasons),
         }
-        for c in result.candidates
-    ]
+        if include_baseline:
+            item["baseline_tier"] = c.verdict_tier
+            item["baseline_posture"] = c.expected_cycle_posture
+            item["composite_score"] = c.composite_score
+            item["bottleneck_purity_score"] = c.bottleneck_purity_score
+            item["financial_score"] = c.financial_score
+        cands.append(item)
     chosen_facts = _select_facts_for_prompt(result, facts_context, limit=40)
     facts_slim = [
         {
@@ -247,6 +249,7 @@ def synthesize_checkpoint_verdicts(
     *,
     facts_context: list[dict[str, Any]],
     blind_mode: bool = False,
+    include_baseline: bool = True,
     tier: str = "auditor",
     llm_client: LlmClient | None = None,
 ) -> CheckpointReasoningResult:
@@ -255,9 +258,14 @@ def synthesize_checkpoint_verdicts(
         return result
     client = llm_client or LlmClient(config)
     sys_prompt = build_synthesizer_system_prompt()
-    user_prompt = _build_user_prompt(result, facts_context=facts_context, blind_mode=blind_mode)
+    user_prompt = _build_user_prompt(
+        result,
+        facts_context=facts_context,
+        blind_mode=blind_mode,
+        include_baseline=include_baseline,
+    )
     parsed, _resp = client.chat_json(
-        tier, sys_prompt, user_prompt, max_tokens=8192, privacy_scope="public"
+        tier, sys_prompt, user_prompt, max_tokens=32768, privacy_scope="public"
     )
     raw_verdicts = parsed.get("verdicts") if isinstance(parsed, dict) and isinstance(parsed.get("verdicts"), list) else []
     allowed_fids = {str(f.get("fact_id") or "") for f in facts_context if f.get("fact_id")}

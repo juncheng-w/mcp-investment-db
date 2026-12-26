@@ -163,6 +163,7 @@ PIPELINE_SPECS: tuple[PipelineSpec, ...] = (
         report_prefix="cycle_eval_",
         options_schema=(
             {"key": "with_ai", "label": "启用 L1 公开路由 AI 综合器", "type": "bool", "default": True},
+            {"key": "independent_blind", "label": "无基线锚定独立盲测（剥离确定性档位与分数）", "type": "bool", "default": False},
         ),
     ),
 )

@@ -58,6 +58,14 @@ EXPOSURE_ROLES: tuple[str, ...] = (
 # Only pure real-world facts may enter physical bottleneck causal graphs as upstream drivers.
 CAUSAL_UPSTREAM_ALLOWED_DOMAINS: frozenset[str] = frozenset({"world"})
 
+# RFC-014 provenance contract for causal graph edges & bitemporal business-unit mappings.
+PACK_SCHEMA_VERSION = "2.0.0"
+PROVENANCE_BASES: tuple[str, ...] = (
+    "filing_disclosed",
+    "contemporaneous_public",
+    "analyst_inference",
+)
+
 
 def infer_epistemic_domain(input_domains: Iterable[str]) -> str:
     """Deterministically propagate epistemic_domain from upstream input domains.

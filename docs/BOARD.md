@@ -6,10 +6,10 @@
 
 ## 1. Current Focus（当前聚焦 — V3.0 启动）
 
-- **Last Verified Baseline**：`v2.4.0`（**V2.0 正式结档**，`ADR-031`；生产库 `31/31` 实体、`133` 条活跃预期、`71` 条上游边 `drifted=0`、`macro_ingestor` `16/16` 全绿、`event_bridge` 35 条影响记录、`pipelines` 6 条管线 + 每日 `06:30` 自动巡检与前端「管线中心」稳定运行）
-- **Current Phase**：**V3.0 — 周期级非标情报 + 公司逻辑业务版图 + 产业链瓶颈推演（以 2017–2026 AI 周期历史试验场驱动）**
-- **Active RFC**：`无`（[RFC-013](rfcs/RFC-013-v3-4-klinecharts-multi-pane-and-overlays.md) 已结项 `Completed`，零锁区改动、离线 `klinecharts@9.8.12`，`ADR-038`）
-- **Active Branch**：`feat/rfc-013-klinecharts-multi-pane`（收尾合入 `main`）
+- **Last Verified Baseline**：`v3.5.0`（V2.0 基线 `v2.4.0` 稳定运行；V3.5 完成 `RFC-014` 盲测口径诚实化、溯源 Schema `2.0.0`、轻量消融与生产实盘通用前向台账 `modules/forward_ledger/`，22 套件 / 334+ 单测全绿）
+- **Current Phase**：**V3.5 — 盲测口径诚实化与生产实盘前向预测台账（待 Owner 确认首批实盘前向 claim 概率与证伪线）**
+- **Active RFC**：`无`（[RFC-014](rfcs/RFC-014-v3-5-eval-honesty-and-prod-forward-ledger.md) 已结项 `Completed`，零锁区零依赖，`ADR-039`）
+- **Active Branch**：`main`
 
 ---
 
@@ -21,6 +21,10 @@
 | `RFC-011` | L0 三轴时间与粒度契约 + L2 单并发 SQLite 任务时间表 + 15m `systemd` 心跳 + `cycle_eval_8cp` 接入 + 前端「任务时间表」页签（[RFC-011](rfcs/RFC-011-unified-time-contract-and-task-scheduler.md), `ADR-036`） | `DONE` | `modules/causal_ontology/`, `modules/pipelines/`, `modules/web_console/`, `deploy/` | 零锁区零依赖；全局 `scheduler.lock`；`503/429` 自动退避 | `12ec21a`..`6433f29` |
 | `3.4` | 周期级三舱同轴复盘舱 + 四大认知视角深链接路由（[RFC-012](rfcs/RFC-012-v3-4-cycle-cockpit-and-shared-timeline.md), `ADR-037`） | `DONE` | `modules/cycle_cockpit/`, `modules/web_console/`, `scripts/gates/isolation.py` | 零锁区零外网 CDN；Lab/Live 双模式隔离；21 套件 / 322 单测 PASS | `6a4f84f`..`24e8661` |
 | `RFC-013` | 复盘舱升级离线 `KLineCharts v9.8.12` 原生多窗格 + 0px SVG 对齐 + 外部 Overlay/均线契约（[RFC-013](rfcs/RFC-013-v3-4-klinecharts-multi-pane-and-overlays.md), `ADR-038`） | `DONE` | `modules/cycle_cockpit/`, `modules/web_console/` | 零锁区零外网 CDN、删除旧库；21 套件 / 325 单测 PASS | `0c56c96`..`a566147` |
+| `RFC-014-S1` | 盲测正名 + `--independent-blind` 无基线锚定 LLM 真盲测与实跑（[RFC-014](rfcs/RFC-014-v3-5-eval-honesty-and-prod-forward-ledger.md)） | `DONE` | `modules/cycle_reasoner/`, `modules/intel_hub/`, `modules/pipelines/`, `modules/web_console/` | 0-LLM 8/8 零回归；实测 `restraint 1/3`, `tier_agree 0.8085`, `leak=0` | `8301276` |
+| `RFC-014-S2` | 填装溯源契约 Schema `2.0.0` + `audit.py` 轻量消融（`full`/`no_hindsight`/`filing_only`） | `DONE` | `modules/causal_ontology/`, `modules/cycle_reasoner/` | 11 条 `10-K/20-F` 核验引用、20/31 推断；pre-`2.0.0` 已删 | `b2807c8` |
+| `RFC-014-S3` | 生产实盘通用前向预测台账（`L2 modules/forward_ledger/` + MCP/Web 只读面板双轨接入） | `DONE` | `modules/forward_ledger/`, `modules/logic_vcs/claims_validation.py`, `modules/mcp_server/`, `modules/web_console/`, `scripts/gates/` | 零锁区零改 `contracts/`；修 `milestones_json` 丢失 bug | `8b3b0a3` |
+| `RFC-014-S4` | 删旧、异脑红队审查（`2148bf7f`）、诚实校准文档与 `ADR-039` 归档 | `DONE` | `docs/`, `ARCHITECTURE.md`, `ROADMAP.md`, `DECISIONS.md` | 1 HIGH / 6 MED / 低权已全修；22 套件 PASS、重启验活 | *HEAD* |
 
 > 状态枚举：`TODO` / `IN_PROGRESS` / `IN_REVIEW` / `DONE` / `BLOCKED`
 
@@ -29,12 +33,13 @@
 ## 3. Session Handoff Notes（新对话接力备忘）
 
 - **刚刚完成了什么**：
-  - 完成 **[RFC-013](rfcs/RFC-013-v3-4-klinecharts-multi-pane-and-overlays.md)（`ADR-038`）**：将离线图表库整体替换为 `KLineCharts v9.8.12`（Apache-2.0，SHA-256 核验、零外网 API，删旧 `lightweight-charts`），落地原生多窗格（主图 K 线/均线/外部参考位 + 可选 `VOL` + 最多 2 个独立 PoT 基本面副图）、0px SVG 对齐、`.btn-primary` 高亮修复、对数护栏与 `modules/cycle_cockpit/overlays.py` 外部只读 Overlay Provider 契约；独立红队审查（`f02730cf`）3 HIGH / 5 MED / 7 边界单测已全修。
-  - 完成 **[RFC-012](rfcs/RFC-012-v3-4-cycle-cockpit-and-shared-timeline.md) / V3.4（`ADR-037`）** 与前置修复 `45d6135`（`entity:Foundation` 误报）。
+  - 完成 **[RFC-014](rfcs/RFC-014-v3-5-eval-honesty-and-prod-forward-ledger.md) / V3.5.0（`ADR-039`）**：① 盲测正名与 `--independent-blind` 无锚定真盲测实跑（`cycle_eval_20261226_024641`：`restraint 1/3`、`avg_tier_agreement 0.8085`、`leak=0`），修复小数年份误报与 `macro_*` `fact_id` 年份泄露；② `causal_ontology` Schema `2.0.0` 必填溯源契约与 3 组轻量消融（`pack_audit_latest`：`20/31` 缺 `revenue_share`、`no_hindsight 0/8`、`filing_only 1/8`、AMD 915d/NVDA 210d 空窗）；③ 落地 `L2 modules/forward_ledger/` 生产通用前向台账 + MCP 两段式工具 + Web `#horizon/ledger` 只读面板（并顺带修复 `claims_validation.py` 二次校验静默丢弃 `milestones_json` 的存量 bug）；④ 完成独立红队审查（`2148bf7f`）全部 HIGH/MED 修复。
+  - 完成 **[RFC-013](rfcs/RFC-013-v3-4-klinecharts-multi-pane-and-overlays.md)（`ADR-038`）** 与 **[RFC-012](rfcs/RFC-012-v3-4-cycle-cockpit-and-shared-timeline.md)（`ADR-037`）**。
   - *历史已结档切片（V2.0–V3.2+、`3.3-pre`）已归档至 [BOARD_ARCHIVE.md](BOARD_ARCHIVE.md)。*
 - **下一步入口**：
-  1. 浏览器强刷（`Ctrl+F5`）体验多窗格 `KLineCharts` 复盘舱；确认是否打 `v3.4.1` Tag 并推送 `main` 与 Tags 至 `origin` 异地备份；
-  2. 视研究需求规划下一视角 RFC：**双链与物理瓶颈图谱（Graph）**、**截面量化与多资产雷达（Quant）**、或 **卡片模块化工作台（Cards）**；并关注 `TD-007`（`emerging` 闭环）。
+  1. Owner 审阅首批 3 条生产实盘前向 claim 草案（`MU` / `V` / `ORCL`），拍板概率与证伪线后通过 `propose_forward_claim` → `commit_owner_note_update` 入账；浏览器强刷查看 `#horizon/ledger` 只读面板；
+  2. 决定是否将 `main` 与 `v3.5.0` Tag 推送至 `origin`；
+  3. 后续按需规划：`TD-007`（`emerging` 闭环）或 **引擎 V2 RFC**（补历史分部硬数据、去事后正则、采用不含 `2024-06` 的干净样本外集）。
 - **明确提醒**：
   - `TSM` 为台湾 FPI（`20-F`），仅含 `8` 条年度 XBRL（`2018-04-19..2025-04-17`，无季度 XBRL）；`AVGO` 因 2018 年迁册主体变更，财报自 `2018-06-14` 起；`INTC` 早期（2017–2020）`CapEx/Dep` 异常偏高（`33x–71x`），`3.0-S3` 读取时须保留数据注释与防畸值逻辑。
   - V2.0 生产实盘（`harness-mcp`、`daily_patrol`、`04_owner_notes/`、`logic_vcs.sqlite`）完全未动，保持独立稳定运行。

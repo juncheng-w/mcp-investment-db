@@ -173,6 +173,15 @@ def validate_claims_ops(
             raise LogicVcsError(
                 f"claims_ops[{idx}].horizon_end_date ({horizon_end}) < horizon_start_date ({horizon_start})"
             )
+        raw_ms = raw_op.get("milestones")
+        if raw_ms is None and raw_op.get("milestones_json") is not None:
+            raw_ms_json = raw_op.get("milestones_json")
+            if not isinstance(raw_ms_json, str):
+                raise LogicVcsError(f"claims_ops[{idx}].milestones_json must be a JSON string")
+            try:
+                raw_ms = json.loads(raw_ms_json)
+            except json.JSONDecodeError as exc:
+                raise LogicVcsError(f"claims_ops[{idx}].milestones_json is invalid JSON") from exc
         spec: dict[str, Any] = {
             "op": op_name,
             "short_label": short_label,
@@ -182,7 +191,7 @@ def validate_claims_ops(
             "horizon_end_date": horizon_end,
             "horizon_precision": horizon_precision,
             "review_date": review_date,
-            "milestones_json": validate_milestones(raw_op.get("milestones")),
+            "milestones_json": validate_milestones(raw_ms),
             "prob_estimate": validate_prob(raw_op.get("prob_estimate")),
             "uncertainty_band": validate_vocab_value(
                 "uncertainty_band", raw_op.get("uncertainty_band"), required=False, vocab=loaded

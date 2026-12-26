@@ -6,26 +6,51 @@ function pct(v) {
   return `${(Number(v) * 100).toFixed(2)}%`;
 }
 
+function cycleModeMeta(run) {
+  const mode = run?.eval_mode || (run?.with_ai ? 'llm_refinement' : 'plumbing_check_0llm');
+  if (mode === 'llm_independent_blind') {
+    return {
+      badge: 'LLM 独立盲测（无锚定）',
+      note: '说明：档位一致率衡量原名 vs 盲测 LLM 真实判断一致性；Spearman 基于确定性 composite_score，仅作管道校验。',
+    };
+  }
+  if (mode === 'llm_refinement') {
+    return {
+      badge: 'LLM 基线精炼（含锚定）',
+      note: '注意：输入含确定性基线档位/分数，可能存在锚定效应；档位一致率衡量原名 vs 盲测一致性。',
+    };
+  }
+  return {
+    badge: '0-LLM 管道校验（非判断力）',
+    note: '说明：0-LLM 模式原名与盲测共享物理节点分与同一规则函数，Spearman=1.0 仅证明管道无泄露，不证明预测判断力。',
+  };
+}
+
 function renderCycleSectionHtml(runs, detail) {
   if (!runs.length) {
     return '<div class="hist-panel hist-muted">当前暂无 8 检查点周期推演盲测报告（cycle_eval_*）。</div>';
   }
   const s = detail?.summary || {};
   const cps = s.checkpoints || [];
+  const activeMeta = cycleModeMeta(s);
   return `
     <div class="hist-panel">
-      <div class="hist-panel-head"><h3>V3.3 8 检查点周期因果推演双轨盲测（共 ${runs.length} 次）</h3></div>
+      <div class="hist-panel-head"><h3>V3.3 8 检查点周期因果推演评估（共 ${runs.length} 次）</h3></div>
       <div class="hist-blind-grid" style="margin-bottom:12px">
-        ${runs.map((r) => `<div class="hist-blind-card${detail?.run_id === r.run_id ? ' active' : ''}" data-ce-id="${escapeHtml(r.run_id)}">
+        ${runs.map((r) => {
+          const m = cycleModeMeta(r);
+          return `<div class="hist-blind-card${detail?.run_id === r.run_id ? ' active' : ''}" data-ce-id="${escapeHtml(r.run_id)}">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
             <strong class="hist-mono">${escapeHtml(r.run_id)}</strong>
-            <span class="hist-pill static ${r.leak_count === 0 ? 'ok' : 'err'}">${r.with_ai ? 'AI+确定性' : '0-LLM基线'} · 泄露 ${escapeHtml(String(r.leak_count))}</span>
+            <span class="hist-pill static ${r.leak_count === 0 ? 'ok' : 'err'}">${escapeHtml(m.badge)} · 泄露 ${escapeHtml(String(r.leak_count))}</span>
           </div>
-          <div class="hist-muted">克制门控：${escapeHtml(`${r.restraint_passed ?? '—'}/${r.restraint_total ?? '—'}`)} · 平均 Top5：${escapeHtml(String(r.avg_top5_overlap ?? '—'))}/5</div>
-          <div class="hist-dim" style="margin-top:4px">平均 Spearman：${escapeHtml(String(r.avg_spearman ?? '—'))} · 生产未污染：${r.prod_data_untouched ? '是' : '否'}</div>
-        </div>`).join('')}
+          <div class="hist-muted">克制门控：${escapeHtml(`${r.restraint_passed ?? '—'}/${r.restraint_total ?? '—'}`)} · 档位一致率：${escapeHtml(pct(r.avg_tier_agreement))} · Top5：${escapeHtml(String(r.avg_top5_overlap ?? '—'))}/5</div>
+          <div class="hist-dim" style="margin-top:4px">管道分 Spearman：${escapeHtml(String(r.avg_spearman ?? '—'))} · 生产未污染：${r.prod_data_untouched ? '是' : '否'}</div>
+        </div>`;
+        }).join('')}
       </div>
       ${detail ? `
+        ${activeMeta.note ? `<div class="hist-muted" style="margin-bottom:8px">${escapeHtml(activeMeta.note)}</div>` : ''}
         <div class="hist-table-wrap" style="margin-bottom:10px">
           <table class="hist-table">
             <thead><tr><th>检查点</th><th>极性</th><th class="hist-num">事实</th><th class="hist-num">Top-3</th><th class="hist-num">Top-5</th><th class="hist-num">Spearman</th><th>高置信 (原名 / 盲测)</th><th>克制门控</th></tr></thead>

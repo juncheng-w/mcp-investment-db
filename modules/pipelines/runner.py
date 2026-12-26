@@ -580,19 +580,28 @@ def _run_cycle_eval_8cp(
     config: AppConfig, params: dict[str, Any], progress_cb: ProgressCallback | None, _clock: ClockProtocol | None
 ) -> dict[str, Any]:
     from modules.cycle_reasoner.blind_runner import run_cycle_dual_track_eval
-    with_ai = bool(params.get("with_ai", True))
+    independent_blind = bool(params.get("independent_blind", False))
+    with_ai = bool(params.get("with_ai", True)) or independent_blind
     intel_db = config.data_dir / "_cycle_lab" / "intel_hub_v33.sqlite"
     metrics_db = config.data_dir / "_cycle_lab" / "02_metrics_db" / "metrics.sqlite"
-    _emit(progress_cb, "cycle_eval_8cp", f"Running V3.3 8-checkpoint dual-track eval (with_ai={with_ai})")
+    _emit(
+        progress_cb,
+        "cycle_eval_8cp",
+        f"Running V3.3 8-checkpoint dual-track eval (with_ai={with_ai}, independent_blind={independent_blind})",
+    )
     summary = run_cycle_dual_track_eval(
-        config, intel_db_path=intel_db, metrics_db_path=metrics_db, with_ai=with_ai
+        config,
+        intel_db_path=intel_db,
+        metrics_db_path=metrics_db,
+        with_ai=with_ai,
+        independent_blind=independent_blind,
     )
     ok_restraint = f"{summary.get('restraint_passed')}/{summary.get('restraint_total')}"
     return {
         "pipeline_id": "cycle_eval_8cp",
         "report_id": summary["run_id"],
         "status": "ok",
-        "summary_line": f"8CP with_ai={with_ai} | restraint={ok_restraint} | leak={summary.get('leak_count')} | top5={summary.get('avg_top5_overlap')}",
+        "summary_line": f"8CP mode={summary.get('eval_mode')} | restraint={ok_restraint} | leak={summary.get('leak_count')} | top5={summary.get('avg_top5_overlap')}",
         "counts": {"checkpoints": len(summary.get("checkpoints") or []), "leaks": int(summary.get("leak_count") or 0)},
         "errors": [],
     }

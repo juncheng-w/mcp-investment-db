@@ -21,7 +21,10 @@ from .models import (
     EpistemicDescriptor,
     LineageSpec,
     OntologyValidationError,
+    ProvenanceSpec,
     TemporalPolicy,
+    parse_provenance_dict,
+    validate_provenance_spec,
 )
 from .ohlcv_contract import OHLCV_DEFAULT_DESCRIPTOR, OhlcvBar, build_ohlcv_descriptor
 from .time_contract import (
@@ -55,6 +58,8 @@ from .vocab import (
     INSTRUMENT_KINDS,
     NODE_KINDS,
     OHLCV_INSTRUMENT_KINDS,
+    PACK_SCHEMA_VERSION,
+    PROVENANCE_BASES,
     derive_temporal_requirements,
     infer_epistemic_domain,
 )
@@ -75,6 +80,8 @@ __all__ = [
     "NODE_KINDS",
     "OHLCV_DEFAULT_DESCRIPTOR",
     "OHLCV_INSTRUMENT_KINDS",
+    "PACK_SCHEMA_VERSION",
+    "PROVENANCE_BASES",
     "SCHEDULE_RECURRENCES",
     "TIME_AXES",
     "TIME_GRANULARITIES",
@@ -88,6 +95,7 @@ __all__ = [
     "OhlcvBar",
     "OntologyValidationError",
     "PhysicalNode",
+    "ProvenanceSpec",
     "TemporalPolicy",
     "TemporalRecord",
     "TimeContractError",
@@ -103,6 +111,7 @@ __all__ = [
     "load_business_units",
     "load_causal_graph",
     "normalize_iso_date",
+    "parse_provenance_dict",
     "parse_utc_timestamp",
     "query_company_units_pit",
     "trace_downstream_nodes",
@@ -110,5 +119,6 @@ __all__ = [
     "validate_causal_graph",
     "validate_epistemic_descriptor",
     "validate_granularity",
+    "validate_provenance_spec",
     "validate_timezone",
 ]

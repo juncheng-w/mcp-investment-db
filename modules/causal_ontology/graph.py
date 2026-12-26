@@ -19,8 +19,18 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from .models import OntologyValidationError
-from .vocab import CAUSAL_UPSTREAM_ALLOWED_DOMAINS, EDGE_RELATIONS, NODE_KINDS
+from .models import (
+    OntologyValidationError,
+    ProvenanceSpec,
+    parse_provenance_dict,
+    validate_provenance_spec,
+)
+from .vocab import (
+    CAUSAL_UPSTREAM_ALLOWED_DOMAINS,
+    EDGE_RELATIONS,
+    NODE_KINDS,
+    PACK_SCHEMA_VERSION,
+)
 
 _NODE_ID_RE = re.compile(r"^[a-z][a-z0-9_]{2,80}$")
 _DOTTED_ACRONYM_RE = re.compile(r"(?<![a-z0-9])(?:[a-z]\.){2,}[a-z]?\.?(?![a-z0-9])", re.IGNORECASE)
@@ -113,12 +123,15 @@ class CausalEdge:
     from_node_id: str
     to_node_id: str
     relation: str
+    provenance: ProvenanceSpec
     polarity: int = 1
     typical_lag_quarters: int = 0
     mechanism_note: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        d = asdict(self)
+        d["provenance"] = self.provenance.to_dict()
+        return d
 
 
 @dataclass(frozen=True)
@@ -247,6 +260,7 @@ def validate_causal_graph(
             raise OntologyValidationError(f"CausalEdge {edge.edge_id!r} polarity must be -1 or 1")
         if isinstance(edge.typical_lag_quarters, bool) or not isinstance(edge.typical_lag_quarters, int) or edge.typical_lag_quarters < 0:
             raise OntologyValidationError(f"CausalEdge {edge.edge_id!r} typical_lag_quarters must be non-negative int")
+        validate_provenance_spec(f"CausalEdge {edge.edge_id!r}", edge.provenance)
         _check_text_anonymity(
             f"CausalEdge {edge.edge_id!r}",
             (("edge_id", edge.edge_id), ("mechanism_note", edge.mechanism_note)),
@@ -282,6 +296,12 @@ def load_causal_graph(
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise OntologyValidationError("CausalGraph JSON root must be an object")
+    schema_version = str(raw.get("schema_version") or "").strip()
+    if schema_version != PACK_SCHEMA_VERSION:
+        raise OntologyValidationError(
+            f"CausalGraph schema_version must be {PACK_SCHEMA_VERSION!r}, got {schema_version!r} "
+            "(pre-2.0.0 packs without mandatory provenance are rejected)"
+        )
     raw_nodes = raw.get("nodes")
     raw_edges = raw.get("edges") or []
     if not isinstance(raw_nodes, list) or not isinstance(raw_edges, list):
@@ -316,11 +336,14 @@ def load_causal_graph(
             raise OntologyValidationError(f"CausalEdge polarity must be integer -1 or 1, got {pol!r}")
         if isinstance(lag, bool) or not isinstance(lag, int):
             raise OntologyValidationError(f"CausalEdge typical_lag_quarters must be integer, got {lag!r}")
+        edge_id = str(e.get("edge_id") or "").strip()
+        prov = parse_provenance_dict(f"CausalEdge {edge_id!r}", e.get("provenance"))
         edge_list.append(CausalEdge(
-            edge_id=str(e.get("edge_id") or "").strip(),
+            edge_id=edge_id,
             from_node_id=str(e.get("from_node_id") or "").strip(),
             to_node_id=str(e.get("to_node_id") or "").strip(),
             relation=str(e.get("relation") or "").strip(),
+            provenance=prov,
             polarity=pol,
             typical_lag_quarters=lag,
             mechanism_note=str(e.get("mechanism_note") or "").strip(),
@@ -328,7 +351,7 @@ def load_causal_graph(
     edges = tuple(edge_list)
     graph = CausalGraph(
         graph_id=str(raw.get("graph_id") or "").strip(),
-        schema_version=str(raw.get("schema_version") or "1.0.0").strip(),
+        schema_version=schema_version,
         description=str(raw.get("description") or "").strip(),
         nodes=nodes,
         edges=edges,

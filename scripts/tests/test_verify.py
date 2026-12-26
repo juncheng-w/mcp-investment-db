@@ -201,6 +201,30 @@ class TestVerifyGates(unittest.TestCase):
             self.assertTrue(any("abs_leak.py" in e and "owner_notes.common" in e for e in res.errors))
             self.assertTrue(any("abs_leak.py" in e and "web_console" in e for e in res.errors))
 
+    def test_isolation_blocks_forward_ledger_in_l0_l1_and_bare_clock(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_minimal_repo(root)
+            (root / "modules/metrics_engine/bad_fl.py").write_text(
+                "import modules.forward_ledger\n", encoding="utf-8"
+            )
+            (root / "modules/cycle_reasoner").mkdir(parents=True, exist_ok=True)
+            (root / "modules/cycle_reasoner/bad_fl.py").write_text(
+                "from modules.forward_ledger import create_prod_snapshot\n", encoding="utf-8"
+            )
+            fl_dir = root / "modules/forward_ledger"
+            fl_dir.mkdir(parents=True, exist_ok=True)
+            (fl_dir / "bad_clock.py").write_text(
+                "from datetime import date\n"
+                "def f(): return date.today()\n",
+                encoding="utf-8",
+            )
+            res = verify.check_architecture_isolation(root)
+            self.assertFalse(res.passed)
+            self.assertTrue(any("L0-NO-LLM" in e and "forward_ledger" in e for e in res.errors))
+            self.assertTrue(any("L1-BLIND" in e and "forward_ledger" in e for e in res.errors))
+            self.assertTrue(any("CLOCK-ISO" in e and "bad_clock.py" in e for e in res.errors))
+
     def test_contract_sync_detects_logic_vcs_vocab_sql_drift(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
