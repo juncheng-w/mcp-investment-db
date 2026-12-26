@@ -8,15 +8,22 @@ from pathlib import Path
 
 from modules.core_store import load_config
 
+from .audit import run_pack_provenance_audit
 from .blind_runner import run_cycle_dual_track_eval
-from .packs import audit_packs_across_checkpoints
+from .packs import (
+    audit_packs_across_checkpoints,
+    load_default_business_units,
+    load_default_causal_graph,
+)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python3 -m modules.cycle_reasoner")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    sub.add_parser("audit-packs", help="Validate causal graph & 12+3 PoT business unit packs")
+    p_audit = sub.add_parser("audit-packs", help="Validate causal graph & 12+3 PoT business unit packs")
+    p_audit.add_argument("--with-ablation", action="store_true", help="Run 3-group deterministic ablation")
+    p_audit.add_argument("--output-dir", default=None, help="Directory to write provenance_audit.json/.md")
 
     p_eval = sub.add_parser("eval-8cp", help="Run 8-checkpoint Named + Blind dual-track eval")
     p_eval.add_argument("--intel-db", default=None, help="Path to intel_hub_v33.sqlite")
@@ -36,7 +43,25 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     if args.cmd == "audit-packs":
-        print(json.dumps(audit_packs_across_checkpoints(), ensure_ascii=False, indent=2))
+        if not args.with_ablation:
+            print(json.dumps(audit_packs_across_checkpoints(), ensure_ascii=False, indent=2))
+            return 0
+        app = load_config()
+        lab_dir = app.data_dir / "_cycle_lab"
+        g = load_default_causal_graph()
+        u = load_default_business_units(g)
+        macro_db = app.metrics_db_dir / "macro_series.sqlite"
+        out_dir = Path(args.output_dir) if args.output_dir else (app.runs_dir / "pack_audit_latest")
+        rep = run_pack_provenance_audit(
+            g,
+            u,
+            intel_db_path=lab_dir / "intel_hub_v33.sqlite",
+            metrics_db_path=lab_dir / "02_metrics_db" / "metrics.sqlite",
+            macro_db_path=macro_db if macro_db.is_file() else None,
+            with_ablation=True,
+            output_dir=out_dir,
+        )
+        print(rep["markdown"])
         return 0
 
     if args.cmd == "eval-8cp":

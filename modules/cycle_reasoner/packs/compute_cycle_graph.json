@@ -1,6 +1,6 @@
 {
   "graph_id": "compute_infrastructure_cycle_v1",
-  "schema_version": "1.0.0",
+  "schema_version": "2.0.0",
   "description": "Era-neutral physical supply-chain bottleneck DAG for multi-year compute, memory, power, and policy cycles. Strictly company-free and world-domain only.",
   "nodes": [
     {
@@ -11,7 +11,10 @@
       "epistemic_domain": "world",
       "data_shape": "structural_graph",
       "bound_series_ids": [],
-      "bound_intel_track_slugs": ["software_ai_analytics", "compute_logic_silicon"],
+      "bound_intel_track_slugs": [
+        "software_ai_analytics",
+        "compute_logic_silicon"
+      ],
       "description": "Large-scale parallel training cluster buildouts driven by frontier research labs and commercial platforms."
     },
     {
@@ -22,7 +25,10 @@
       "epistemic_domain": "world",
       "data_shape": "structural_graph",
       "bound_series_ids": [],
-      "bound_intel_track_slugs": ["software_ai_analytics", "cloud_network_infra"],
+      "bound_intel_track_slugs": [
+        "software_ai_analytics",
+        "cloud_network_infra"
+      ],
       "description": "Sustained enterprise production deployment of machine-learning inference workloads tied to recurring IT budgets."
     },
     {
@@ -33,7 +39,9 @@
       "epistemic_domain": "world",
       "data_shape": "structural_graph",
       "bound_series_ids": [],
-      "bound_intel_track_slugs": ["digital_assets_ledgers"],
+      "bound_intel_track_slugs": [
+        "digital_assets_ledgers"
+      ],
       "description": "Cyclical, highly reflexive demand for discrete graphics accelerators driven by proof-of-work mining economics rather than enterprise workloads."
     },
     {
@@ -44,7 +52,10 @@
       "epistemic_domain": "world",
       "data_shape": "structural_graph",
       "bound_series_ids": [],
-      "bound_intel_track_slugs": ["cloud_network_infra", "software_ai_analytics"],
+      "bound_intel_track_slugs": [
+        "cloud_network_infra",
+        "software_ai_analytics"
+      ],
       "description": "Multi-year physical capital spending cycle by major cloud infrastructure operators for accelerated server halls."
     },
     {
@@ -55,7 +66,9 @@
       "epistemic_domain": "world",
       "data_shape": "structural_graph",
       "bound_series_ids": [],
-      "bound_intel_track_slugs": ["software_ai_analytics"],
+      "bound_intel_track_slugs": [
+        "software_ai_analytics"
+      ],
       "description": "Step-function algorithmic gains that reduce per-unit training or inference compute cost, pressuring peak hardware intensity while broadening downstream adoption."
     },
     {
@@ -66,7 +79,10 @@
       "epistemic_domain": "world",
       "data_shape": "structural_graph",
       "bound_series_ids": [],
-      "bound_intel_track_slugs": ["memory_storage_foundry", "compute_logic_silicon"],
+      "bound_intel_track_slugs": [
+        "memory_storage_foundry",
+        "compute_logic_silicon"
+      ],
       "description": "Sub-7nm extreme-ultraviolet wafer fabrication capacity for high-density parallel processors and custom accelerators."
     },
     {
@@ -77,7 +93,10 @@
       "epistemic_domain": "world",
       "data_shape": "structural_graph",
       "bound_series_ids": [],
-      "bound_intel_track_slugs": ["memory_storage_foundry", "compute_logic_silicon"],
+      "bound_intel_track_slugs": [
+        "memory_storage_foundry",
+        "compute_logic_silicon"
+      ],
       "description": "Silicon-interposer multi-die integration bottleneck linking logic accelerators with stacked memory dice."
     },
     {
@@ -88,7 +107,9 @@
       "epistemic_domain": "world",
       "data_shape": "structural_graph",
       "bound_series_ids": [],
-      "bound_intel_track_slugs": ["memory_storage_foundry"],
+      "bound_intel_track_slugs": [
+        "memory_storage_foundry"
+      ],
       "description": "Through-silicon-via stacked dynamic memory constrained by packaging yield and die-stacking wafer consumption."
     },
     {
@@ -99,7 +120,9 @@
       "epistemic_domain": "world",
       "data_shape": "structural_graph",
       "bound_series_ids": [],
-      "bound_intel_track_slugs": ["memory_storage_foundry"],
+      "bound_intel_track_slugs": [
+        "memory_storage_foundry"
+      ],
       "description": "Standard dynamic and flash memory supply-demand balance governing pricing troughs, wafer-start cuts, and glut digestion."
     },
     {
@@ -110,7 +133,9 @@
       "epistemic_domain": "world",
       "data_shape": "structural_graph",
       "bound_series_ids": [],
-      "bound_intel_track_slugs": ["memory_storage_foundry"],
+      "bound_intel_track_slugs": [
+        "memory_storage_foundry"
+      ],
       "description": "Optical and electron-beam defect inspection systems essential for ramping complex leading-edge nodes and stacked dies."
     },
     {
@@ -121,7 +146,10 @@
       "epistemic_domain": "world",
       "data_shape": "structural_graph",
       "bound_series_ids": [],
-      "bound_intel_track_slugs": ["cloud_network_infra", "compute_logic_silicon"],
+      "bound_intel_track_slugs": [
+        "cloud_network_infra",
+        "compute_logic_silicon"
+      ],
       "description": "High-radix switching silicon, optical transceivers, and custom interconnect fabrics scaling multi-rack clusters."
     },
     {
@@ -132,7 +160,9 @@
       "epistemic_domain": "world",
       "data_shape": "structural_graph",
       "bound_series_ids": [],
-      "bound_intel_track_slugs": ["energy_power_utilities"],
+      "bound_intel_track_slugs": [
+        "energy_power_utilities"
+      ],
       "description": "Medium-voltage switchgear, transformers, and uninterruptible power systems with multi-quarter electrical lead times."
     },
     {
@@ -143,7 +173,10 @@
       "epistemic_domain": "world",
       "data_shape": "structural_graph",
       "bound_series_ids": [],
-      "bound_intel_track_slugs": ["energy_power_utilities", "cloud_network_infra"],
+      "bound_intel_track_slugs": [
+        "energy_power_utilities",
+        "cloud_network_infra"
+      ],
       "description": "Specialized MEP contracting, liquid-cooling loops, and modular rack-hall integration capacity."
     },
     {
@@ -154,7 +187,10 @@
       "epistemic_domain": "world",
       "data_shape": "structural_graph",
       "bound_series_ids": [],
-      "bound_intel_track_slugs": ["cloud_network_infra", "software_ai_analytics"],
+      "bound_intel_track_slugs": [
+        "cloud_network_infra",
+        "software_ai_analytics"
+      ],
       "description": "Commercial cloud GPU/CPU hosting regions and enterprise database platforms monetizing workload migration."
     },
     {
@@ -165,7 +201,10 @@
       "epistemic_domain": "world",
       "data_shape": "structural_graph",
       "bound_series_ids": [],
-      "bound_intel_track_slugs": ["compute_logic_silicon", "cloud_network_infra"],
+      "bound_intel_track_slugs": [
+        "compute_logic_silicon",
+        "cloud_network_infra"
+      ],
       "description": "Traditional scalar compute server CPUs subject to wallet-share displacement during accelerated-computing CapEx pivots."
     },
     {
@@ -176,7 +215,9 @@
       "epistemic_domain": "world",
       "data_shape": "structural_graph",
       "bound_series_ids": [],
-      "bound_intel_track_slugs": ["export_controls_geopolitics"],
+      "bound_intel_track_slugs": [
+        "export_controls_geopolitics"
+      ],
       "description": "National-security licensing rules restricting cross-border shipments of frontier compute silicon and lithography or inspection gear."
     }
   ],
@@ -188,7 +229,13 @@
       "relation": "amplifies",
       "polarity": 1,
       "typical_lag_quarters": 1,
-      "mechanism_note": "Larger training runs require multi-billion-dollar cluster CapEx commitments."
+      "mechanism_note": "Larger training runs require multi-billion-dollar cluster CapEx commitments.",
+      "provenance": {
+        "knowledge_basis": "analyst_inference",
+        "evidence_ref": null,
+        "evidence_date": null,
+        "authored_with_hindsight": true
+      }
     },
     {
       "edge_id": "e_inference_to_cloud_db",
@@ -197,7 +244,13 @@
       "relation": "amplifies",
       "polarity": 1,
       "typical_lag_quarters": 1,
-      "mechanism_note": "Production enterprise workloads drive recurring cloud compute and database consumption."
+      "mechanism_note": "Production enterprise workloads drive recurring cloud compute and database consumption.",
+      "provenance": {
+        "knowledge_basis": "analyst_inference",
+        "evidence_ref": null,
+        "evidence_date": null,
+        "authored_with_hindsight": true
+      }
     },
     {
       "edge_id": "e_efficiency_to_training_neg",
@@ -206,7 +259,13 @@
       "relation": "substitutes",
       "polarity": -1,
       "typical_lag_quarters": 1,
-      "mechanism_note": "Algorithmic efficiency gains reduce brute-force training compute intensity expectations."
+      "mechanism_note": "Algorithmic efficiency gains reduce brute-force training compute intensity expectations.",
+      "provenance": {
+        "knowledge_basis": "analyst_inference",
+        "evidence_ref": null,
+        "evidence_date": null,
+        "authored_with_hindsight": true
+      }
     },
     {
       "edge_id": "e_efficiency_to_inference_pos",
@@ -215,7 +274,13 @@
       "relation": "amplifies",
       "polarity": 1,
       "typical_lag_quarters": 2,
-      "mechanism_note": "Lower cost per unit of capability expands enterprise production adoption."
+      "mechanism_note": "Lower cost per unit of capability expands enterprise production adoption.",
+      "provenance": {
+        "knowledge_basis": "analyst_inference",
+        "evidence_ref": null,
+        "evidence_date": null,
+        "authored_with_hindsight": true
+      }
     },
     {
       "edge_id": "e_capex_to_foundry",
@@ -224,7 +289,13 @@
       "relation": "constrains",
       "polarity": 1,
       "typical_lag_quarters": 1,
-      "mechanism_note": "Accelerated server orders tighten leading-edge logic wafer utilization."
+      "mechanism_note": "Accelerated server orders tighten leading-edge logic wafer utilization.",
+      "provenance": {
+        "knowledge_basis": "analyst_inference",
+        "evidence_ref": null,
+        "evidence_date": null,
+        "authored_with_hindsight": true
+      }
     },
     {
       "edge_id": "e_capex_to_packaging",
@@ -233,7 +304,13 @@
       "relation": "constrains",
       "polarity": 1,
       "typical_lag_quarters": 1,
-      "mechanism_note": "Multi-die accelerators face hard interposer packaging ceilings ahead of wafer supply."
+      "mechanism_note": "Multi-die accelerators face hard interposer packaging ceilings ahead of wafer supply.",
+      "provenance": {
+        "knowledge_basis": "analyst_inference",
+        "evidence_ref": null,
+        "evidence_date": null,
+        "authored_with_hindsight": true
+      }
     },
     {
       "edge_id": "e_capex_to_network",
@@ -242,7 +319,13 @@
       "relation": "amplifies",
       "polarity": 1,
       "typical_lag_quarters": 1,
-      "mechanism_note": "Cluster scale-out demands proportional high-speed switch and optical interconnect spend."
+      "mechanism_note": "Cluster scale-out demands proportional high-speed switch and optical interconnect spend.",
+      "provenance": {
+        "knowledge_basis": "analyst_inference",
+        "evidence_ref": null,
+        "evidence_date": null,
+        "authored_with_hindsight": true
+      }
     },
     {
       "edge_id": "e_capex_to_power",
@@ -251,7 +334,13 @@
       "relation": "constrains",
       "polarity": 1,
       "typical_lag_quarters": 2,
-      "mechanism_note": "Higher rack power density pulls forward multi-quarter switchgear and transformer backlogs."
+      "mechanism_note": "Higher rack power density pulls forward multi-quarter switchgear and transformer backlogs.",
+      "provenance": {
+        "knowledge_basis": "analyst_inference",
+        "evidence_ref": null,
+        "evidence_date": null,
+        "authored_with_hindsight": true
+      }
     },
     {
       "edge_id": "e_capex_to_mep",
@@ -260,7 +349,13 @@
       "relation": "lag_drives",
       "polarity": 1,
       "typical_lag_quarters": 3,
-      "mechanism_note": "Electrical and liquid-cooling construction follows server-hall financing commitments."
+      "mechanism_note": "Electrical and liquid-cooling construction follows server-hall financing commitments.",
+      "provenance": {
+        "knowledge_basis": "analyst_inference",
+        "evidence_ref": null,
+        "evidence_date": null,
+        "authored_with_hindsight": true
+      }
     },
     {
       "edge_id": "e_capex_to_legacy_cpu",
@@ -269,7 +364,13 @@
       "relation": "substitutes",
       "polarity": -1,
       "typical_lag_quarters": 1,
-      "mechanism_note": "Data-center budget reallocation crowds out legacy scalar CPU refresh cycles."
+      "mechanism_note": "Data-center budget reallocation crowds out legacy scalar CPU refresh cycles.",
+      "provenance": {
+        "knowledge_basis": "analyst_inference",
+        "evidence_ref": null,
+        "evidence_date": null,
+        "authored_with_hindsight": true
+      }
     },
     {
       "edge_id": "e_packaging_to_hbm",
@@ -278,7 +379,13 @@
       "relation": "constrains",
       "polarity": 1,
       "typical_lag_quarters": 1,
-      "mechanism_note": "Each interposer package requires multiple vertically stacked high-bandwidth memory cubes."
+      "mechanism_note": "Each interposer package requires multiple vertically stacked high-bandwidth memory cubes.",
+      "provenance": {
+        "knowledge_basis": "analyst_inference",
+        "evidence_ref": null,
+        "evidence_date": null,
+        "authored_with_hindsight": true
+      }
     },
     {
       "edge_id": "e_hbm_to_dram_cycle",
@@ -287,7 +394,13 @@
       "relation": "lag_drives",
       "polarity": 1,
       "typical_lag_quarters": 2,
-      "mechanism_note": "Wafer-area trade-off from stacked memory reallocates fab starts away from standard memory oversupply."
+      "mechanism_note": "Wafer-area trade-off from stacked memory reallocates fab starts away from standard memory oversupply.",
+      "provenance": {
+        "knowledge_basis": "analyst_inference",
+        "evidence_ref": null,
+        "evidence_date": null,
+        "authored_with_hindsight": true
+      }
     },
     {
       "edge_id": "e_foundry_to_metrology",
@@ -296,7 +409,13 @@
       "relation": "amplifies",
       "polarity": 1,
       "typical_lag_quarters": 2,
-      "mechanism_note": "Complex node ramps increase inspection and process-control intensity per wafer start."
+      "mechanism_note": "Complex node ramps increase inspection and process-control intensity per wafer start.",
+      "provenance": {
+        "knowledge_basis": "analyst_inference",
+        "evidence_ref": null,
+        "evidence_date": null,
+        "authored_with_hindsight": true
+      }
     },
     {
       "edge_id": "e_packaging_to_metrology",
@@ -305,7 +424,13 @@
       "relation": "amplifies",
       "polarity": 1,
       "typical_lag_quarters": 2,
-      "mechanism_note": "Tight multi-die yield tolerances drive incremental metrology and defect-review demand."
+      "mechanism_note": "Tight multi-die yield tolerances drive incremental metrology and defect-review demand.",
+      "provenance": {
+        "knowledge_basis": "analyst_inference",
+        "evidence_ref": null,
+        "evidence_date": null,
+        "authored_with_hindsight": true
+      }
     },
     {
       "edge_id": "e_power_to_mep",
@@ -314,7 +439,13 @@
       "relation": "lag_drives",
       "polarity": 1,
       "typical_lag_quarters": 1,
-      "mechanism_note": "Delivery of transformers and switchgear paces commissioning and mechanical installation."
+      "mechanism_note": "Delivery of transformers and switchgear paces commissioning and mechanical installation.",
+      "provenance": {
+        "knowledge_basis": "analyst_inference",
+        "evidence_ref": null,
+        "evidence_date": null,
+        "authored_with_hindsight": true
+      }
     },
     {
       "edge_id": "e_export_to_foundry",
@@ -323,7 +454,13 @@
       "relation": "constrains",
       "polarity": -1,
       "typical_lag_quarters": 1,
-      "mechanism_note": "Cross-border licensing curbs restrict addressable customer demand for advanced wafers."
+      "mechanism_note": "Cross-border licensing curbs restrict addressable customer demand for advanced wafers.",
+      "provenance": {
+        "knowledge_basis": "analyst_inference",
+        "evidence_ref": null,
+        "evidence_date": null,
+        "authored_with_hindsight": true
+      }
     },
     {
       "edge_id": "e_export_to_metrology",
@@ -332,7 +469,13 @@
       "relation": "constrains",
       "polarity": -1,
       "typical_lag_quarters": 1,
-      "mechanism_note": "Equipment export bans cap restricted-region process-control tool shipments."
+      "mechanism_note": "Equipment export bans cap restricted-region process-control tool shipments.",
+      "provenance": {
+        "knowledge_basis": "analyst_inference",
+        "evidence_ref": null,
+        "evidence_date": null,
+        "authored_with_hindsight": true
+      }
     }
   ]
 }

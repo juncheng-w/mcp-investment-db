@@ -13,6 +13,7 @@ from modules.causal_ontology import (
     CausalGraph,
     OntologyValidationError,
     PhysicalNode,
+    ProvenanceSpec,
     find_exposed_companies_pit,
     load_business_units,
     load_causal_graph,
@@ -20,6 +21,14 @@ from modules.causal_ontology import (
     trace_downstream_nodes,
     validate_business_unit_mapping,
     validate_causal_graph,
+)
+
+_INF_PROV = ProvenanceSpec(knowledge_basis="analyst_inference", authored_with_hindsight=True)
+_FILE_PROV = ProvenanceSpec(
+    knowledge_basis="filing_disclosed",
+    authored_with_hindsight=False,
+    evidence_ref="NVDA/sec/test_10k.txt",
+    evidence_date="2023-02-24",
 )
 
 
@@ -44,10 +53,10 @@ def _sample_graph() -> CausalGraph:
         ),
     }
     edges = (
-        CausalEdge("e1", "training_compute_demand", "advanced_packaging_capacity", "constrains", 1, 2),
-        CausalEdge("e2", "advanced_packaging_capacity", "grid_transformer_supply", "lag_drives", 1, 3),
+        CausalEdge("e1", "training_compute_demand", "advanced_packaging_capacity", "constrains", _INF_PROV, 1, 2),
+        CausalEdge("e2", "advanced_packaging_capacity", "grid_transformer_supply", "lag_drives", _INF_PROV, 1, 3),
     )
-    return CausalGraph("generic_compute_chain", "1.0.0", nodes, edges)
+    return CausalGraph("generic_compute_chain", "2.0.0", nodes, edges)
 
 
 class GraphAndBusinessUnitsTest(unittest.TestCase):
@@ -85,9 +94,9 @@ class GraphAndBusinessUnitsTest(unittest.TestCase):
                 validate_causal_graph(g)
         # Edge mechanism_note scanned too
         g_edge = CausalGraph(
-            "anon_edge", "1.0.0",
+            "anon_edge", "2.0.0",
             {"node_alpha": PhysicalNode("node_alpha", "capacity", "Alpha"), "node_beta": PhysicalNode("node_beta", "capacity", "Beta")},
-            (CausalEdge("e1", "node_alpha", "node_beta", "constrains", mechanism_note="Relies on NVDA allocation"),),
+            (CausalEdge("e1", "node_alpha", "node_beta", "constrains", _INF_PROV, mechanism_note="Relies on NVDA allocation"),),
         )
         with self.assertRaises(OntologyValidationError):
             validate_causal_graph(g_edge)
@@ -101,19 +110,19 @@ class GraphAndBusinessUnitsTest(unittest.TestCase):
         n3 = PhysicalNode("node_gamma", "capacity", "Node Gamma")
 
         with self.assertRaises(OntologyValidationError):
-            validate_causal_graph(CausalGraph("self", "1.0.0", {"node_alpha": n1}, (CausalEdge("e1", "node_alpha", "node_alpha", "constrains"),)))
+            validate_causal_graph(CausalGraph("self", "2.0.0", {"node_alpha": n1}, (CausalEdge("e1", "node_alpha", "node_alpha", "constrains", _INF_PROV),)))
         with self.assertRaises(OntologyValidationError):
             validate_causal_graph(CausalGraph(
-                "cyc2", "1.0.0", {"node_alpha": n1, "node_beta": n2},
-                (CausalEdge("e1", "node_alpha", "node_beta", "constrains"), CausalEdge("e2", "node_beta", "node_alpha", "amplifies")),
+                "cyc2", "2.0.0", {"node_alpha": n1, "node_beta": n2},
+                (CausalEdge("e1", "node_alpha", "node_beta", "constrains", _INF_PROV), CausalEdge("e2", "node_beta", "node_alpha", "amplifies", _INF_PROV)),
             ))
         with self.assertRaises(OntologyValidationError):
             validate_causal_graph(CausalGraph(
-                "cyc3", "1.0.0", {"node_alpha": n1, "node_beta": n2, "node_gamma": n3},
+                "cyc3", "2.0.0", {"node_alpha": n1, "node_beta": n2, "node_gamma": n3},
                 (
-                    CausalEdge("e1", "node_alpha", "node_beta", "constrains"),
-                    CausalEdge("e2", "node_beta", "node_gamma", "constrains"),
-                    CausalEdge("e3", "node_gamma", "node_alpha", "constrains"),
+                    CausalEdge("e1", "node_alpha", "node_beta", "constrains", _INF_PROV),
+                    CausalEdge("e2", "node_beta", "node_gamma", "constrains", _INF_PROV),
+                    CausalEdge("e3", "node_gamma", "node_alpha", "constrains", _INF_PROV),
                 ),
             ))
 
@@ -129,6 +138,7 @@ class GraphAndBusinessUnitsTest(unittest.TestCase):
             disclosed_at="2017-02-20",
             mounted_node_ids=("training_compute_demand",),
             exposure_role="downstream_demand",
+            provenance=_INF_PROV,
             hard_segment_ref={"revenue_share": 0.25},
         )
         u_new = BusinessUnitMapping(
@@ -140,6 +150,7 @@ class GraphAndBusinessUnitsTest(unittest.TestCase):
             disclosed_at="2023-02-24",
             mounted_node_ids=("advanced_packaging_capacity",),
             exposure_role="beneficiary_bottleneck",
+            provenance=_FILE_PROV,
             hard_segment_ref={"revenue_share": 0.56},
         )
         u_priv = BusinessUnitMapping(
@@ -151,6 +162,7 @@ class GraphAndBusinessUnitsTest(unittest.TestCase):
             disclosed_at="2022-12-01",
             mounted_node_ids=("training_compute_demand",),
             exposure_role="downstream_demand",
+            provenance=_INF_PROV,
         )
         for u in (u_old, u_new, u_priv):
             validate_business_unit_mapping(u, graph=g)
@@ -168,25 +180,73 @@ class GraphAndBusinessUnitsTest(unittest.TestCase):
         # Bad revenue share & unknown mounted node rejected
         with self.assertRaises(OntologyValidationError):
             validate_business_unit_mapping(
-                BusinessUnitMapping("m_bad", "NVDA", "x", "X", "2023-01-01", "2023-02-01", ("unknown_node",), "beneficiary_bottleneck"),
+                BusinessUnitMapping("m_bad", "NVDA", "x", "X", "2023-01-01", "2023-02-01", ("unknown_node",), "beneficiary_bottleneck", _INF_PROV),
                 graph=g,
             )
         with self.assertRaises(OntologyValidationError):
             validate_business_unit_mapping(
-                BusinessUnitMapping("m_bad2", "NVDA", "x", "X", "2023-01-01", "2023-02-01", ("advanced_packaging_capacity",), "beneficiary_bottleneck", hard_segment_ref={"revenue_share": 1.5}),
+                BusinessUnitMapping("m_bad2", "NVDA", "x", "X", "2023-01-01", "2023-02-01", ("advanced_packaging_capacity",), "beneficiary_bottleneck", _INF_PROV, hard_segment_ref={"revenue_share": 1.5}),
                 graph=g,
             )
         # Reject bool revenue_share & trailing garbage dates
         with self.assertRaises(OntologyValidationError):
             validate_business_unit_mapping(
-                BusinessUnitMapping("m_bad3", "NVDA", "x", "X", "2023-01-01", "2023-02-01", ("advanced_packaging_capacity",), "beneficiary_bottleneck", hard_segment_ref={"revenue_share": True}),
+                BusinessUnitMapping("m_bad3", "NVDA", "x", "X", "2023-01-01", "2023-02-01", ("advanced_packaging_capacity",), "beneficiary_bottleneck", _INF_PROV, hard_segment_ref={"revenue_share": True}),
                 graph=g,
             )
         with self.assertRaises(OntologyValidationError):
             validate_business_unit_mapping(
-                BusinessUnitMapping("m_bad4", "NVDA", "x", "X", "2023-01-01garbage", "2023-02-01", ("advanced_packaging_capacity",), "beneficiary_bottleneck"),
+                BusinessUnitMapping("m_bad4", "NVDA", "x", "X", "2023-01-01garbage", "2023-02-01", ("advanced_packaging_capacity",), "beneficiary_bottleneck", _INF_PROV),
                 graph=g,
             )
+
+    def test_provenance_schema_2_0_0_rejects_missing_or_lookahead(self) -> None:
+        g = _sample_graph()
+        # Look-ahead evidence_date > disclosed_at rejected
+        bad_future = ProvenanceSpec("filing_disclosed", False, "NVDA/sec/f.txt", "2024-01-01")
+        with self.assertRaises(OntologyValidationError):
+            validate_business_unit_mapping(
+                BusinessUnitMapping("m_fut", "NVDA", "x", "X", "2023-01-01", "2023-02-01", ("advanced_packaging_capacity",), "beneficiary_bottleneck", bad_future),
+                graph=g,
+            )
+        # Non-inference without evidence_ref rejected
+        bad_noref = ProvenanceSpec("contemporaneous_public", False, None, "2023-01-15")
+        with self.assertRaises(OntologyValidationError):
+            validate_business_unit_mapping(
+                BusinessUnitMapping("m_noref", "NVDA", "x", "X", "2023-01-01", "2023-02-01", ("advanced_packaging_capacity",), "beneficiary_bottleneck", bad_noref),
+                graph=g,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Pre-2.0.0 schema_version rejected
+            old_g = Path(tmp) / "old_g.json"
+            gd = g.to_dict()
+            gd["schema_version"] = "1.0.0"
+            old_g.write_text(json.dumps(gd), encoding="utf-8")
+            with self.assertRaises(OntologyValidationError):
+                load_causal_graph(old_g, macro_series_domains={"macro.us_core_pce_yoy": "world"})
+
+            # Missing provenance object on mapping rejected
+            bad_u = Path(tmp) / "bad_u.json"
+            bad_u.write_text(json.dumps({
+                "schema_version": "2.0.0",
+                "mappings": [{
+                    "mapping_id": "m1", "company_id": "TSM", "unit_id": "u1", "unit_label": "U1",
+                    "effective_from": "2023-01-01", "disclosed_at": "2023-02-01",
+                    "mounted_node_ids": ["advanced_packaging_capacity"], "exposure_role": "capacity_supplier",
+                }],
+            }), encoding="utf-8")
+            with self.assertRaises(OntologyValidationError):
+                load_business_units(bad_u, graph=g)
+
+            # Pre-2.0.0 business units rejected
+            old_u = Path(tmp) / "old_u.json"
+            old_u.write_text(json.dumps({
+                "schema_version": "1.1.0",
+                "mappings": [],
+            }), encoding="utf-8")
+            with self.assertRaises(OntologyValidationError):
+                load_business_units(old_u, graph=g)
 
     def test_json_roundtrip_loaders(self) -> None:
         g = _sample_graph()
@@ -197,21 +257,26 @@ class GraphAndBusinessUnitsTest(unittest.TestCase):
             self.assertEqual(len(loaded_g.nodes), 3)
 
             up = Path(tmp) / "units.json"
-            up.write_text(json.dumps({"mappings": [
-                {
-                    "mapping_id": "m1",
-                    "company_id": "TSM",
-                    "unit_id": "advanced_packaging",
-                    "unit_label": "Advanced Packaging Foundry",
-                    "effective_from": "2023-01-01",
-                    "disclosed_at": "2023-02-01",
-                    "mounted_node_ids": ["advanced_packaging_capacity"],
-                    "exposure_role": "capacity_supplier",
-                }
-            ]}), encoding="utf-8")
+            up.write_text(json.dumps({
+                "schema_version": "2.0.0",
+                "mappings": [
+                    {
+                        "mapping_id": "m1",
+                        "company_id": "TSM",
+                        "unit_id": "advanced_packaging",
+                        "unit_label": "Advanced Packaging Foundry",
+                        "effective_from": "2023-01-01",
+                        "disclosed_at": "2023-02-01",
+                        "mounted_node_ids": ["advanced_packaging_capacity"],
+                        "exposure_role": "capacity_supplier",
+                        "provenance": _INF_PROV.to_dict(),
+                    }
+                ],
+            }), encoding="utf-8")
             loaded_u = load_business_units(up, graph=loaded_g)
             self.assertEqual(len(loaded_u), 1)
             self.assertEqual(loaded_u[0].company_id, "TSM")
+            self.assertEqual(loaded_u[0].provenance.knowledge_basis, "analyst_inference")
 
 
 if __name__ == "__main__":

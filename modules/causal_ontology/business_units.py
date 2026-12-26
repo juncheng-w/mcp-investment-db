@@ -16,8 +16,13 @@ from pathlib import Path
 from typing import Any
 
 from .graph import CausalGraph
-from .models import OntologyValidationError
-from .vocab import EXPOSURE_ROLES
+from .models import (
+    OntologyValidationError,
+    ProvenanceSpec,
+    parse_provenance_dict,
+    validate_provenance_spec,
+)
+from .vocab import EXPOSURE_ROLES, PACK_SCHEMA_VERSION
 
 _LISTED_ID_RE = re.compile(r"^[A-Z0-9][A-Z0-9.\-]{0,11}$")
 _UNLISTED_ID_RE = re.compile(r"^unlisted:[A-Za-z0-9_.\-]{2,64}$")
@@ -56,6 +61,7 @@ class BusinessUnitMapping:
     disclosed_at: str
     mounted_node_ids: tuple[str, ...]
     exposure_role: str
+    provenance: ProvenanceSpec
     effective_to: str | None = None
     hard_segment_ref: dict[str, Any] | None = None
     soft_fact_ids: tuple[str, ...] = ()
@@ -64,6 +70,7 @@ class BusinessUnitMapping:
         d = asdict(self)
         d["mounted_node_ids"] = list(self.mounted_node_ids)
         d["soft_fact_ids"] = list(self.soft_fact_ids)
+        d["provenance"] = self.provenance.to_dict()
         return d
 
 
@@ -80,13 +87,16 @@ def validate_business_unit_mapping(
         raise OntologyValidationError(f"Mapping {unit.mapping_id!r} missing unit_id or unit_label")
 
     eff_from = _validate_iso(unit.effective_from, "effective_from")
-    _validate_iso(unit.disclosed_at, "disclosed_at")
+    disclosed = _validate_iso(unit.disclosed_at, "disclosed_at")
     if unit.effective_to is not None:
         eff_to = _validate_iso(unit.effective_to, "effective_to")
         if eff_to < eff_from:
             raise OntologyValidationError(
                 f"Mapping {unit.mapping_id!r} effective_to {eff_to} < effective_from {eff_from}"
             )
+    validate_provenance_spec(
+        f"Mapping {unit.mapping_id!r}", unit.provenance, max_evidence_date=disclosed
+    )
 
     if unit.exposure_role not in EXPOSURE_ROLES:
         raise OntologyValidationError(
@@ -131,9 +141,17 @@ def load_business_units(
 ) -> tuple[BusinessUnitMapping, ...]:
     """Load and validate a list of BusinessUnitMappings from a JSON file."""
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    entries = raw.get("mappings") if isinstance(raw, dict) else raw
+    if not isinstance(raw, dict):
+        raise OntologyValidationError("Business units JSON root must be an object with schema_version='2.0.0'")
+    schema_version = str(raw.get("schema_version") or "").strip()
+    if schema_version != PACK_SCHEMA_VERSION:
+        raise OntologyValidationError(
+            f"Business units schema_version must be {PACK_SCHEMA_VERSION!r}, got {schema_version!r} "
+            "(pre-2.0.0 packs without mandatory provenance are rejected)"
+        )
+    entries = raw.get("mappings")
     if not isinstance(entries, list):
-        raise OntologyValidationError("Business units JSON must be a list or contain a 'mappings' array")
+        raise OntologyValidationError("Business units JSON must contain a 'mappings' array")
 
     seen_ids: set[str] = set()
     out: list[BusinessUnitMapping] = []
@@ -143,6 +161,7 @@ def load_business_units(
             raise OntologyValidationError(f"Duplicate mapping_id: {mid!r}")
         seen_ids.add(mid)
         eff_to = str(item["effective_to"]).strip()[:10] if item.get("effective_to") else None
+        prov = parse_provenance_dict(f"Mapping {mid!r}", item.get("provenance"))
         unit = BusinessUnitMapping(
             mapping_id=mid,
             company_id=str(item.get("company_id") or "").strip(),
@@ -155,6 +174,7 @@ def load_business_units(
                 str(x).strip() for x in (item.get("mounted_node_ids") or []) if str(x).strip()
             ),
             exposure_role=str(item.get("exposure_role") or "").strip(),
+            provenance=prov,
             hard_segment_ref=item.get("hard_segment_ref"),
             soft_fact_ids=tuple(str(x).strip() for x in (item.get("soft_fact_ids") or []) if str(x).strip()),
         )
