@@ -411,4 +411,6 @@ class CockpitOverlayRegistry:
 def default_overlay_registry() -> CockpitOverlayRegistry:
     reg = CockpitOverlayRegistry()
     reg.register(LocalJsonOverlayProvider())
+    from modules.live_cards.overlay_provider import LiveCardsOverlayProvider
+    reg.register(LiveCardsOverlayProvider())
     return reg

@@ -21,6 +21,7 @@ from modules.logic_distiller import (
     scan_event_bridge_candidates,
 )
 from modules.logic_vcs import ClockProtocol, ensure_clock, format_utc_iso
+from modules.live_cards.pipeline_task import apply_live_cards_refresh_report, run_live_cards_refresh_pipeline
 from modules.macro_ingestor import diagnose_sources, load_catalog, sync_series
 
 from .registry import PipelineError, PipelineNotFoundError, get_pipeline_spec
@@ -625,8 +626,7 @@ def run_pipeline(
         "event_bridge": _run_event_bridge,
         "filing_backfill": _run_filing_backfill,
         "drift_review": _run_drift_review,
-        "intel_daily": _run_intel_daily,
-        "cycle_eval_8cp": _run_cycle_eval_8cp,
+        "intel_daily": _run_intel_daily, "cycle_eval_8cp": _run_cycle_eval_8cp, "live_cards_refresh": run_live_cards_refresh_pipeline,
     }
     return handlers[spec.id](config, p, progress_cb, clock)
 
@@ -764,6 +764,10 @@ def apply_pipeline_report(
             for r in (raw_res if isinstance(raw_res, list) else [])
             if isinstance(r, dict)
         }
+    elif spec.id == "live_cards_refresh":
+        raw_res = apply_live_cards_refresh_report(config, report_path, selected_ids=clean_ids, clock=clk)
+        eligible_ids = set(raw_res.get("applied_cards") or [])
+        attempted, apply_errs, succeeded_ids = eligible_ids, list(raw_res.get("errors") or []), eligible_ids
     else:
         raise PipelineError(f"Unsupported apply handler for {spec.id!r}")
 

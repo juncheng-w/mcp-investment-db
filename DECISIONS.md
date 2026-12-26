@@ -40,6 +40,7 @@
 | `ADR-037` | 2026-12-26 | Accepted | 落地 V3.4 `cycle_cockpit` 三舱同轴只读投影、离线 `lightweight-charts@4.2.3` 与「四大认知视角」深链接路由（零锁区、零外网 CDN） | [ADR-037](docs/adr/ADR-037-v3-4-cycle-cockpit-and-research-lenses.md) |
 | `ADR-038` | 2026-12-26 | Accepted | 复盘舱升级离线 `KLineCharts v9.8.12` 原生多窗格与 0px SVG 同步（删除旧库），并定型 L2 只读外部 Overlay / 自定义均线契约（零锁区、零 CDN） | [ADR-038](docs/adr/ADR-038-klinecharts-multi-pane-and-overlay-contract.md) |
 | `ADR-039` | 2026-12-26 | Accepted | 落地 V3.5 盲测正名与无锚定 LLM 真盲测（实测 `restraint 1/3`、`tier_agree 0.8085`）、溯源 Schema `2.0.0` 与三组消融、及 L2 生产前向台账（含 `milestones_json` 丢失修复，零锁区零依赖） | [ADR-039](docs/adr/ADR-039-v3-5-eval-honesty-and-prod-forward-ledger.md) |
+| `ADR-040` | 2026-12-26 | Accepted | 落地 V3.6 声明式活卡片引擎（`live_cards`，5 积木 + AST 白名单 + 私有骨牌撞击 + 4 步归因）、18 条天气站序列、MCP 4 工具、前端 `#cards` 与 K 线叠加（零锁区零依赖） | [ADR-040](docs/adr/ADR-040-live-cards-and-market-pulse.md) |
 
 ---
 

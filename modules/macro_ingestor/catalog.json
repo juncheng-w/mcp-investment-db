@@ -359,6 +359,385 @@
         {"provider": "fred_api", "ref": {"series_id": "DCOILBRENTEU"}, "scale": 1.0},
         {"provider": "fred_csv", "ref": {"series_id": "DCOILBRENTEU"}, "scale": 1.0}
       ]
+    },
+    {
+      "canonical_id": "index.spx",
+      "title": "S&P 500 Index",
+      "category": "index",
+      "unit": "points",
+      "frequency": "daily",
+      "freshness_days": 7,
+      "is_revised": false,
+      "release_lag_days": 0,
+      "epistemic_domain": "market",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": true,
+      "instrument_kind": "index",
+      "requires_vintage": false,
+      "calendar": "market_trading",
+      "providers": [
+        {"provider": "yahoo_v8", "ref": {"symbol": "^GSPC", "range": "5y"}, "scale": 1.0}
+      ]
+    },
+    {
+      "canonical_id": "index.rut",
+      "title": "Russell 2000 Index",
+      "category": "index",
+      "unit": "points",
+      "frequency": "daily",
+      "freshness_days": 7,
+      "is_revised": false,
+      "release_lag_days": 0,
+      "epistemic_domain": "market",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": true,
+      "instrument_kind": "index",
+      "requires_vintage": false,
+      "calendar": "market_trading",
+      "providers": [
+        {"provider": "yahoo_v8", "ref": {"symbol": "^RUT", "range": "5y"}, "scale": 1.0}
+      ]
+    },
+    {
+      "canonical_id": "index.sox",
+      "title": "PHLX Semiconductor Sector Index",
+      "category": "index",
+      "unit": "points",
+      "frequency": "daily",
+      "freshness_days": 7,
+      "is_revised": false,
+      "release_lag_days": 0,
+      "epistemic_domain": "market",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": true,
+      "instrument_kind": "index",
+      "requires_vintage": false,
+      "calendar": "market_trading",
+      "providers": [
+        {"provider": "yahoo_v8", "ref": {"symbol": "^SOX", "range": "5y"}, "scale": 1.0}
+      ]
+    },
+    {
+      "canonical_id": "etf.spy",
+      "title": "SPDR S&P 500 ETF Trust",
+      "category": "etf",
+      "unit": "USD",
+      "frequency": "daily",
+      "freshness_days": 7,
+      "is_revised": false,
+      "release_lag_days": 0,
+      "epistemic_domain": "market",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": true,
+      "instrument_kind": "etf",
+      "requires_vintage": false,
+      "calendar": "market_trading",
+      "providers": [
+        {"provider": "yahoo_v8", "ref": {"symbol": "SPY", "range": "5y"}, "scale": 1.0}
+      ]
+    },
+    {
+      "canonical_id": "etf.rsp",
+      "title": "Invesco S&P 500 Equal Weight ETF",
+      "category": "etf",
+      "unit": "USD",
+      "frequency": "daily",
+      "freshness_days": 7,
+      "is_revised": false,
+      "release_lag_days": 0,
+      "epistemic_domain": "market",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": true,
+      "instrument_kind": "etf",
+      "requires_vintage": false,
+      "calendar": "market_trading",
+      "providers": [
+        {"provider": "yahoo_v8", "ref": {"symbol": "RSP", "range": "5y"}, "scale": 1.0}
+      ]
+    },
+    {
+      "canonical_id": "etf.qqq",
+      "title": "Invesco QQQ Trust (Nasdaq-100)",
+      "category": "etf",
+      "unit": "USD",
+      "frequency": "daily",
+      "freshness_days": 7,
+      "is_revised": false,
+      "release_lag_days": 0,
+      "epistemic_domain": "market",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": true,
+      "instrument_kind": "etf",
+      "requires_vintage": false,
+      "calendar": "market_trading",
+      "providers": [
+        {"provider": "yahoo_v8", "ref": {"symbol": "QQQ", "range": "5y"}, "scale": 1.0}
+      ]
+    },
+    {
+      "canonical_id": "etf.qqqe",
+      "title": "Direxion NASDAQ-100 Equal Weighted Index Shares",
+      "category": "etf",
+      "unit": "USD",
+      "frequency": "daily",
+      "freshness_days": 7,
+      "is_revised": false,
+      "release_lag_days": 0,
+      "epistemic_domain": "market",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": true,
+      "instrument_kind": "etf",
+      "requires_vintage": false,
+      "calendar": "market_trading",
+      "providers": [
+        {"provider": "yahoo_v8", "ref": {"symbol": "QQQE", "range": "5y"}, "scale": 1.0}
+      ]
+    },
+    {
+      "canonical_id": "etf.iwm",
+      "title": "iShares Russell 2000 ETF",
+      "category": "etf",
+      "unit": "USD",
+      "frequency": "daily",
+      "freshness_days": 7,
+      "is_revised": false,
+      "release_lag_days": 0,
+      "epistemic_domain": "market",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": true,
+      "instrument_kind": "etf",
+      "requires_vintage": false,
+      "calendar": "market_trading",
+      "providers": [
+        {"provider": "yahoo_v8", "ref": {"symbol": "IWM", "range": "5y"}, "scale": 1.0}
+      ]
+    },
+    {
+      "canonical_id": "etf.xlk",
+      "title": "Technology Select Sector SPDR Fund",
+      "category": "etf",
+      "unit": "USD",
+      "frequency": "daily",
+      "freshness_days": 7,
+      "is_revised": false,
+      "release_lag_days": 0,
+      "epistemic_domain": "market",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": true,
+      "instrument_kind": "etf",
+      "requires_vintage": false,
+      "calendar": "market_trading",
+      "providers": [
+        {"provider": "yahoo_v8", "ref": {"symbol": "XLK", "range": "5y"}, "scale": 1.0}
+      ]
+    },
+    {
+      "canonical_id": "etf.xlp",
+      "title": "Consumer Staples Select Sector SPDR Fund",
+      "category": "etf",
+      "unit": "USD",
+      "frequency": "daily",
+      "freshness_days": 7,
+      "is_revised": false,
+      "release_lag_days": 0,
+      "epistemic_domain": "market",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": true,
+      "instrument_kind": "etf",
+      "requires_vintage": false,
+      "calendar": "market_trading",
+      "providers": [
+        {"provider": "yahoo_v8", "ref": {"symbol": "XLP", "range": "5y"}, "scale": 1.0}
+      ]
+    },
+    {
+      "canonical_id": "etf.smh",
+      "title": "VanEck Semiconductor ETF",
+      "category": "etf",
+      "unit": "USD",
+      "frequency": "daily",
+      "freshness_days": 7,
+      "is_revised": false,
+      "release_lag_days": 0,
+      "epistemic_domain": "market",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": true,
+      "instrument_kind": "etf",
+      "requires_vintage": false,
+      "calendar": "market_trading",
+      "providers": [
+        {"provider": "yahoo_v8", "ref": {"symbol": "SMH", "range": "5y"}, "scale": 1.0}
+      ]
+    },
+    {
+      "canonical_id": "etf.cibr",
+      "title": "First Trust NASDAQ Cybersecurity ETF",
+      "category": "etf",
+      "unit": "USD",
+      "frequency": "daily",
+      "freshness_days": 7,
+      "is_revised": false,
+      "release_lag_days": 0,
+      "epistemic_domain": "market",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": true,
+      "instrument_kind": "etf",
+      "requires_vintage": false,
+      "calendar": "market_trading",
+      "providers": [
+        {"provider": "yahoo_v8", "ref": {"symbol": "CIBR", "range": "5y"}, "scale": 1.0}
+      ]
+    },
+    {
+      "canonical_id": "etf.igv",
+      "title": "iShares Expanded Tech-Software Sector ETF",
+      "category": "etf",
+      "unit": "USD",
+      "frequency": "daily",
+      "freshness_days": 7,
+      "is_revised": false,
+      "release_lag_days": 0,
+      "epistemic_domain": "market",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": true,
+      "instrument_kind": "etf",
+      "requires_vintage": false,
+      "calendar": "market_trading",
+      "providers": [
+        {"provider": "yahoo_v8", "ref": {"symbol": "IGV", "range": "5y"}, "scale": 1.0}
+      ]
+    },
+    {
+      "canonical_id": "etf.hyg",
+      "title": "iShares iBoxx $ High Yield Corporate Bond ETF",
+      "category": "etf",
+      "unit": "USD",
+      "frequency": "daily",
+      "freshness_days": 7,
+      "is_revised": false,
+      "release_lag_days": 0,
+      "epistemic_domain": "market",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": true,
+      "instrument_kind": "etf",
+      "requires_vintage": false,
+      "calendar": "market_trading",
+      "providers": [
+        {"provider": "yahoo_v8", "ref": {"symbol": "HYG", "range": "5y"}, "scale": 1.0}
+      ]
+    },
+    {
+      "canonical_id": "etf.tlt",
+      "title": "iShares 20+ Year Treasury Bond ETF",
+      "category": "etf",
+      "unit": "USD",
+      "frequency": "daily",
+      "freshness_days": 7,
+      "is_revised": false,
+      "release_lag_days": 0,
+      "epistemic_domain": "market",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": true,
+      "instrument_kind": "etf",
+      "requires_vintage": false,
+      "calendar": "market_trading",
+      "providers": [
+        {"provider": "yahoo_v8", "ref": {"symbol": "TLT", "range": "5y"}, "scale": 1.0}
+      ]
+    },
+    {
+      "canonical_id": "etf.iei",
+      "title": "iShares 3-7 Year Treasury Bond ETF",
+      "category": "etf",
+      "unit": "USD",
+      "frequency": "daily",
+      "freshness_days": 7,
+      "is_revised": false,
+      "release_lag_days": 0,
+      "epistemic_domain": "market",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": true,
+      "instrument_kind": "etf",
+      "requires_vintage": false,
+      "calendar": "market_trading",
+      "providers": [
+        {"provider": "yahoo_v8", "ref": {"symbol": "IEI", "range": "5y"}, "scale": 1.0}
+      ]
+    },
+    {
+      "canonical_id": "commodity.gold_spot",
+      "title": "Gold Price (COMEX Futures Proxy)",
+      "category": "commodity",
+      "unit": "USD/oz",
+      "frequency": "daily",
+      "freshness_days": 7,
+      "is_revised": false,
+      "release_lag_days": 0,
+      "epistemic_domain": "market",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": true,
+      "instrument_kind": "futures",
+      "requires_vintage": false,
+      "calendar": "market_trading",
+      "proxy_note": "采用 yahoo_v8 GC=F COMEX 黄金主力期货代理合约，含市场定价与展期预期",
+      "providers": [
+        {"provider": "yahoo_v8", "ref": {"symbol": "GC=F", "range": "5y"}, "scale": 1.0}
+      ]
+    },
+    {
+      "canonical_id": "crypto.btc_usd",
+      "title": "Bitcoin USD Spot Benchmark",
+      "category": "crypto",
+      "unit": "USD",
+      "frequency": "daily",
+      "freshness_days": 7,
+      "is_revised": false,
+      "release_lag_days": 0,
+      "epistemic_domain": "market",
+      "derivation_stage": "observed",
+      "computation_site": "external",
+      "data_shape": "scalar_ts",
+      "tradable": true,
+      "instrument_kind": "spot_benchmark",
+      "requires_vintage": false,
+      "calendar": "market_trading",
+      "providers": [
+        {"provider": "yahoo_v8", "ref": {"symbol": "BTC-USD", "range": "5y"}, "scale": 1.0}
+      ]
     }
   ]
 }

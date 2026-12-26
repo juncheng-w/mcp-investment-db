@@ -4,6 +4,7 @@ import { getBootConfig } from './api_client.js';
 import { dashboardView } from './views/dashboard_view.js';
 import { entityView } from './views/entity_view.js';
 import { timeStudioView } from './views/time_studio_view.js';
+import { cardsView } from './views/cards_view.js';
 import { pipelinesView } from './views/pipelines_view.js';
 import { historyView } from './views/history_view.js';
 
@@ -122,6 +123,7 @@ function initApp() {
     logoutForm.classList.add('hidden');
   }
   registerView(dashboardView);
+  registerView(cardsView);
   registerView(entityView);
   registerView(timeStudioView);
   registerView(pipelinesView);

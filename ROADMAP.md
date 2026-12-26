@@ -37,8 +37,10 @@
 
 ## 2. Next — V3.0 尾声收口与实盘对接
 
-1. **一手实时情报源升级**：在 `3.0-S2` 原子事实底座跑通后，接入高质量一手源（Federal Register / DOJ / 行业主题源 / 按需抓正文 / 人工与外部 AI 投喂入口），逐步替代高噪 Yahoo 个股 RSS。
-2. **契约 SSOT 集中收口与清债（候选 RFC）**：待 `claim_rules`、`macro_series` 与 V3.0 新数据结构实战稳定后，连同结转债 `TD-005`（`tracking_tier` / `risk_traits`）一并收口至 `contracts/`，并按需拆解 `TD-002`（`briefing_engine/briefing.py`）。
+1. **模块化声明式活卡片与实盘哨兵闭环（`RFC-015`，`Completed` / `v3.6.0`）**：已交付 18 条天气站跨资产/ETF 序列（总计 34 条）与 `market_pulse` + `modules/live_cards/`（5 种内置积木、AST 白名单求值、私有骨牌撞击与 4 步归因）+ MCP 4 工具 + 前端 `#cards` 视角与 K 线叠加（`ADR-040`），首批两张实弹卡片（《一月做空计划》《AI 形式化验证 → 网安骨牌链》）已上线运行。
+2. **卡片动态上下文注入（SillyTavern World Info 模式，延后至 `RFC-015` 跑稳后）**：当外部 AI 通过 MCP 讨论特定标的、主题或大盘时，按活跃卡片的 `linked_entities` 自动将关联活卡片的最新状态与信号灯动态注入上下文（`RFC-015` 已在 Schema 预留 `linked_entities` 扩展缝，本期先由显式工具调用读取）。
+3. **一手实时情报源升级**：在 `3.0-S2` 原子事实底座跑通后，接入高质量一手源（Federal Register / DOJ / 行业主题源 / 按需抓正文 / 人工与外部 AI 投喂入口），逐步替代高噪 Yahoo 个股 RSS。
+4. **契约 SSOT 集中收口与清债（候选 RFC）**：待 `claim_rules`、`macro_series` 与 V3.0 新数据结构实战稳定后，连同结转债 `TD-005`（`tracking_tier` / `risk_traits`）一并收口至 `contracts/`，并按需拆解 `TD-002`（`briefing_engine/briefing.py`）。
 
 ---
 
