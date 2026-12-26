@@ -84,7 +84,8 @@ def serve_static_asset(rel_path: str) -> tuple[int, str, bytes, dict[str, str]]:
     if ext == ".svg":
         hdrs["Content-Security-Policy"] = "default-src 'none'; style-src 'unsafe-inline'"
     raw = resolved.read_bytes()
-    if ext == ".js":
+    # Never rewrite minified third-party vendor bundles (preserves SHA-256 byte integrity)
+    if ext == ".js" and not decoded.startswith("vendor/"):
         ver = compute_asset_version()
         txt = raw.decode("utf-8")
         txt = _ES_REL_IMPORT_RE.sub(rf"\1\2?v={ver}\3", txt)

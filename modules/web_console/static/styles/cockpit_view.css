@@ -1,0 +1,133 @@
+/* V3.4 Cycle Cockpit 3-pane synchronized workspace & Time Studio tabs (RFC-012) */
+.time-studio-tabs {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.ck-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  background: var(--card, #131b2c);
+  border: 1px solid var(--border, #25324a);
+  border-radius: 10px;
+  margin-bottom: 10px;
+}
+
+.ck-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.ck-group label {
+  font-size: 12px;
+  color: var(--muted, #94a3b8);
+}
+
+.ck-group select,
+.ck-group input[type="date"] {
+  background: var(--bg, #0b1120);
+  color: var(--text, #e2e8f0);
+  border: 1px solid var(--border, #25324a);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+
+.ck-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 310px;
+  gap: 12px;
+  align-items: start;
+}
+
+.ck-workspace.drawer-closed {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.ck-panes-card {
+  background: var(--card, #131b2c);
+  border: 1px solid var(--border, #25324a);
+  border-radius: 10px;
+  padding: 10px 12px;
+  min-width: 0;
+}
+
+.ck-pane-hdr {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  color: var(--muted, #94a3b8);
+  margin: 4px 0 4px;
+}
+
+.ck-price-chart {
+  width: 100%;
+  height: 310px;
+  position: relative;
+}
+
+.ck-svg-pane {
+  width: 100%;
+  display: block;
+  overflow: visible;
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+  margin-top: 6px;
+}
+
+.ck-svg-item {
+  cursor: pointer;
+  transition: opacity 0.12s ease;
+}
+
+.ck-svg-item:hover {
+  opacity: 0.85;
+}
+
+.ck-drawer {
+  background: var(--card, #131b2c);
+  border: 1px solid var(--border, #25324a);
+  border-radius: 10px;
+  padding: 12px 14px;
+  font-size: 12px;
+  line-height: 1.5;
+  max-height: 580px;
+  overflow-y: auto;
+}
+
+.ck-drawer h4 {
+  margin: 0 0 8px;
+  font-size: 14px;
+}
+
+.ck-kv {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: 4px 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+
+.ck-kv .k {
+  color: var(--muted, #94a3b8);
+}
+
+.ck-caveats {
+  margin-top: 8px;
+  font-size: 11px;
+  color: #fbbf24;
+}
+
+@media (max-width: 1080px) {
+  .ck-workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

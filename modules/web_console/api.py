@@ -412,43 +412,36 @@ def handle_dispatch_tracking(
     )
 
 
-def dispatch_ui_get_api(
-    path: str,
-    qs: dict[str, str],
-    *,
-    config: McpServerConfig,
-    jobs: JobManager,
-) -> dict[str, Any]:
+def dispatch_ui_get_api(path: str, qs: dict[str, str], *, config: McpServerConfig, jobs: JobManager) -> dict[str, Any]:
     """Unified dispatcher for authenticated GET /api/ui/* endpoints."""
     if path == "/api/ui/dashboard":
         return build_dashboard_payload(config, jobs)
     if path == "/api/ui/jobs":
         recent_jobs = jobs.list_jobs(limit=12)
-        active_job = next(
-            (j for j in recent_jobs if j.get("status") in ("queued", "running")),
-            None,
-        )
+        active_job = next((j for j in recent_jobs if j.get("status") in ("queued", "running")), None)
         return {"jobs": recent_jobs, "active_job": active_job}
     if path == "/api/ui/briefing":
         return handle_get_briefing(config, qs.get("name"))
     if path == "/api/ui/logic-horizon":
         from .horizon_api import handle_get_logic_horizon
-
         return handle_get_logic_horizon(config, qs)
     if path.startswith("/api/ui/logic-commit/"):
         suffix = unquote(path[len("/api/ui/logic-commit/"):]).strip()
         if not suffix:
             raise WebUiNotFoundError("Missing commit_id")
         from .horizon_api import handle_get_logic_commit
-
         return handle_get_logic_commit(config, suffix, qs)
     if path.startswith("/api/ui/logic-claim/"):
         suffix = unquote(path[len("/api/ui/logic-claim/"):]).strip()
         if not suffix:
             raise WebUiNotFoundError("Missing claim_id")
         from .horizon_api import handle_get_logic_claim
-
         return handle_get_logic_claim(config, suffix, qs)
+    if path.startswith("/api/ui/cockpit"):
+        from .cockpit_api import dispatch_cockpit_get
+        ck_res = dispatch_cockpit_get(path, qs, config)
+        if ck_res is not None:
+            return ck_res
     if path.startswith("/api/ui/pipelines"):
         from .pipelines_api import dispatch_pipelines_get
         pipe_res = dispatch_pipelines_get(path, qs, config, jobs)

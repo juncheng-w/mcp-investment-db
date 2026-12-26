@@ -49,6 +49,8 @@ L0_FORBIDDEN_IMPORTS: frozenset[str] = frozenset(
         "modules.logic_vcs",
         "web_console",
         "modules.web_console",
+        "cycle_cockpit",
+        "modules.cycle_cockpit",
     }
 )
 
@@ -61,6 +63,8 @@ L1_FORBIDDEN_IMPORTS: frozenset[str] = frozenset(
         "modules.logic_vcs",
         "web_console",
         "modules.web_console",
+        "cycle_cockpit",
+        "modules.cycle_cockpit",
     }
 )
 
