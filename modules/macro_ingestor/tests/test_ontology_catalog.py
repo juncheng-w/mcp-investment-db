@@ -15,9 +15,9 @@ from modules.macro_ingestor.schema import init_macro_db
 
 
 class MacroOntologyCatalogTest(unittest.TestCase):
-    def test_real_catalog_16_series_pass_ontology_validation(self) -> None:
+    def test_real_catalog_series_pass_ontology_validation(self) -> None:
         cat = load_catalog()
-        self.assertEqual(len(cat), 16)
+        self.assertGreaterEqual(len(cat), 34)
 
         world_obs = [k for k, v in cat.items() if v.epistemic_domain == "world" and v.derivation_stage == "observed"]
         world_der = [k for k, v in cat.items() if v.epistemic_domain == "world" and v.derivation_stage == "derived"]
@@ -26,7 +26,14 @@ class MacroOntologyCatalogTest(unittest.TestCase):
 
         self.assertEqual(len(world_obs), 7)
         self.assertEqual(set(world_der), {"macro.us_core_pce_yoy", "macro.us_long_term_unemp_share"})
-        self.assertEqual(set(mkt_obs), {"index.ndx", "commodity.brent_spot"})
+        self.assertTrue({"index.ndx", "commodity.brent_spot"}.issubset(set(mkt_obs)))
+        self.assertTrue({
+            "index.spx", "index.rut", "index.sox",
+            "etf.spy", "etf.rsp", "etf.qqq", "etf.qqqe", "etf.iwm",
+            "etf.xlk", "etf.xlp", "etf.smh", "etf.cibr", "etf.igv",
+            "etf.hyg", "etf.tlt", "etf.iei",
+            "commodity.gold_spot", "crypto.btc_usd",
+        }.issubset(set(mkt_obs)))
         self.assertEqual(
             set(mkt_der),
             {"index.vix", "credit.us_hy_oas", "credit.us_ig_oas", "rates.ust_10y", "rates.ust_real_10y"},

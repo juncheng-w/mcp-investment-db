@@ -53,6 +53,8 @@ L0_FORBIDDEN_IMPORTS: frozenset[str] = frozenset(
         "modules.cycle_cockpit",
         "forward_ledger",
         "modules.forward_ledger",
+        "live_cards",
+        "modules.live_cards",
     }
 )
 
@@ -69,6 +71,8 @@ L1_FORBIDDEN_IMPORTS: frozenset[str] = frozenset(
         "modules.cycle_cockpit",
         "forward_ledger",
         "modules.forward_ledger",
+        "live_cards",
+        "modules.live_cards",
     }
 )
 
@@ -187,7 +191,7 @@ def check_architecture_isolation(root: Path) -> CheckResult:
                         f"{rel}:{node.lineno} [{tag}] forbidden '04_owner_notes' literal in '{mod}'"
                     )
 
-    for mod, path in iter_module_py_files(root, frozenset({"virtual_clock", "logic_vcs", "forward_ledger"})):
+    for mod, path in iter_module_py_files(root, frozenset({"virtual_clock", "logic_vcs", "forward_ledger", "live_cards"})):
         if mod == "virtual_clock" and path.name == "clock.py":
             continue
         rel = path.relative_to(root).as_posix()
