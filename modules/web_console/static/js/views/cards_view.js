@@ -191,7 +191,13 @@ function _bindEvents() {
           await navigator.clipboard.writeText(_detail.brief_markdown || '');
           showToast('实时快照已复制，可直接粘贴给外部 AI', 'ok');
         } else if (act === 'open-cockpit') {
-          navigateTo('horizon', { subview: 'cockpit', query: { mode: 'live', symbol: el.dataset.sym } });
+          const sym = String(el.dataset.sym || '').toUpperCase();
+          const macroMap = { NDX: 'index.ndx', SPX: 'index.spx', RUT: 'index.rut', SOX: 'index.sox', VIX: 'index.vix' };
+          if (macroMap[sym]) {
+            navigateTo('horizon', { subview: 'cockpit', query: { mode: 'live', instrument_type: 'macro_series', symbol: macroMap[sym] } });
+          } else {
+            navigateTo('horizon', { subview: 'cockpit', query: { mode: 'live', instrument_type: 'equity', symbol: sym } });
+          }
         } else if (act === 'start-edit') {
           _editing = true;
           _render();

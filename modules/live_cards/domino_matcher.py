@@ -11,6 +11,7 @@ Follows docs/PROMPT_ENGINEERING.md strictly:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from datetime import date, timedelta
@@ -90,7 +91,7 @@ def _load_candidate_pool(
                 FROM atomic_facts
                 WHERE substr(published_at, 1, 10) >= ? AND substr(published_at, 1, 10) <= ?
                 ORDER BY published_at DESC
-                LIMIT 300
+                LIMIT 600
                 """,
                 (since_date, as_of_date),
             ).fetchall()
@@ -121,17 +122,17 @@ def _load_candidate_pool(
         if not ep.is_file():
             continue
         try:
-            for line in ep.read_text(encoding="utf-8").splitlines()[-40:]:
+            for line in ep.read_text(encoding="utf-8").splitlines()[-120:]:
                 if not line.strip():
                     continue
                 ev = json.loads(line)
                 pub = str(ev.get("published_at") or ev.get("date") or "")[:10]
                 if not pub or pub < since_date or pub > as_of_date:
                     continue
-                eid = str(ev.get("event_id") or ev.get("id") or abs(hash(ev.get("title", ""))))[:24]
                 title = str(ev.get("title") or "").strip()
                 if not title:
                     continue
+                eid = str(ev.get("event_id") or ev.get("id") or hashlib.sha256(f"{pub}|{title}".encode("utf-8")).hexdigest()[:16])[:24]
                 pool.append({
                     "fact_id": f"inbox:{t}:{eid}",
                     "published_at": pub,
@@ -264,6 +265,7 @@ def match_card_dominoes(
         "llm_errors": 0,
     }
     usage_total = {"prompt_tokens": 0, "completion_tokens": 0}
+    llm_errors: list[str] = []
     updates: list[dict[str, Any]] = []
 
     for w in dom_widgets:
@@ -272,9 +274,11 @@ def match_card_dominoes(
             prev = prev_map.get(did) or {}
             existing_facts = list(prev.get("matched_facts") or [])
             seen = {str(f.get("fact_id")) for f in existing_facts if isinstance(f, dict)}
+            seen.update(str(fid) for fid in (prev.get("checked_fact_ids") or []))
             cands = prefilter_domino_candidates(dm, pool, seen_ids=seen)
             stats["candidates"] += len(cands)
             new_hits: list[dict[str, Any]] = []
+            newly_checked: list[str] = []
 
             if with_ai and client is not None and cands:
                 cand_map = {c["fact_id"]: c for c in cands}
@@ -313,13 +317,16 @@ def match_card_dominoes(
                             stats[err] = stats.get(err, 0) + 1
                             continue
                         if cleaned["match_verdict"] == "unrelated":
+                            newly_checked.append(cleaned["fact_id"])
                             continue
                         if cleaned["secondary_media_capped"]:
                             stats["secondary_capped"] += 1
                         new_hits.append(cleaned)
+                        newly_checked.append(cleaned["fact_id"])
                         stats["accepted"] += 1
-                except LlmClientError:
+                except LlmClientError as exc:
                     stats["llm_errors"] += 1
+                    llm_errors.append(f"{did}: {str(exc)[:160]}")
 
             proposed_status = dm["status"] if dm.get("manual_override") else (prev.get("effective_status") or dm["status"])
             if not dm.get("manual_override") and new_hits:
@@ -339,6 +346,7 @@ def match_card_dominoes(
                 "candidate_count": len(cands),
                 "proposed_status": proposed_status,
                 "new_matched_facts": new_hits,
+                "newly_checked_fact_ids": newly_checked,
             })
 
     return {
@@ -347,6 +355,7 @@ def match_card_dominoes(
         "generated_at": format_utc_iso(clk.wall_now_utc()),
         "domino_updates": updates,
         "stats": stats,
+        "errors": llm_errors,
         "llm_usage": usage_total,
     }
 

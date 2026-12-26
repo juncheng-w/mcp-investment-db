@@ -171,6 +171,7 @@ def _eval_domino_tracker(
             "manual_override": bool(dm.get("manual_override", False)),
             "effective_status": eff_status,
             "matched_facts": list(prev.get("matched_facts") or []),
+            "checked_fact_ids": list(prev.get("checked_fact_ids") or [])[-500:],
             "candidate_count": int(prev.get("candidate_count") or 0),
         })
     return {

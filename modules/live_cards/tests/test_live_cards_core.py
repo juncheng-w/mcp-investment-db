@@ -199,6 +199,28 @@ class StoreAndEvalTest(unittest.TestCase):
         self.assertEqual(arch["status"], "archived")
         self.assertEqual(get_card(self.config, "sample_playbook")["status"], "archived")
 
+    def test_rollback_prefix_collision_and_stale_proposal_blocked(self) -> None:
+        clk = _fixed_live_clock()
+        save_card_direct(self.config, _sample_card("foo"), clock=clk)
+        save_card_direct(self.config, _sample_card("foo_bar"), clock=clk)
+        fb2 = _sample_card("foo_bar")
+        fb2["title"] = "Foo Bar v2"
+        save_card_direct(self.config, fb2, clock=clk)
+        fb_hist = list_card_history(self.config, "foo_bar")
+        self.assertEqual(len(fb_hist), 1)
+        # Must reject attempting to roll back 'foo' using 'foo_bar' snapshot
+        with self.assertRaises(LiveCardError):
+            rollback_card(self.config, "foo", fb_hist[0]["snapshot_name"], clock=clk)
+        self.assertEqual(get_card(self.config, "foo_bar")["title"], "Foo Bar v2")
+
+        # Stale proposal based on rev 1 rejected after direct edit bumps to rev 2
+        stale_prop = propose_card(self.config, _sample_card("foo"), reason_summary="stale", clock=clk)
+        f2 = _sample_card("foo")
+        f2["title"] = "Foo Owner Edit"
+        save_card_direct(self.config, f2, clock=clk)
+        with self.assertRaises(LiveCardError):
+            commit_proposal(self.config, stale_prop["proposal_id"], owner_confirmed=True, clock=clk)
+
     def test_evaluator_and_market_pulse(self) -> None:
         clk = _fixed_live_clock("2026-12-26")
         save_card_direct(self.config, _sample_card(), clock=clk)

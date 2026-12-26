@@ -68,7 +68,7 @@ class WebCardsApiTest(unittest.TestCase):
             "card_kind": "tactical_playbook",
             "status": "active",
             "widgets": [{"type": "live_markdown", "auto_log_enabled": True}],
-            "markdown_body": "<script>alert(1)</script> safe text",
+            "markdown_body": "See https://example.com/path/to/article and 2026/12/20 notes <script>alert(1)</script>",
         }
         prop = propose_card(self.cfg.app, spec, reason_summary="From AI")
         res = dispatch_ui_post_api(
@@ -78,6 +78,10 @@ class WebCardsApiTest(unittest.TestCase):
             jobs=self.jobs,
         )
         self.assertEqual(res["card"]["revision"], 1)
+        # Ensure URLs and slash dates are NOT corrupted by error-message path scrubber
+        got = dispatch_ui_get_api("/api/ui/cards/ui_card_1", {}, config=self.cfg, jobs=self.jobs)
+        self.assertIn("https://example.com/path/to/article", got["card"]["markdown_body"])
+        self.assertIn("2026/12/20", got["card"]["markdown_body"])
 
         spec["title"] = "UI Test Card v2"
         saved = dispatch_ui_post_api(

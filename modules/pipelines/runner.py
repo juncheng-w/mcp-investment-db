@@ -765,9 +765,9 @@ def apply_pipeline_report(
             if isinstance(r, dict)
         }
     elif spec.id == "live_cards_refresh":
-        raw_res = apply_live_cards_refresh_report(config, report_path, clock=clk)
+        raw_res = apply_live_cards_refresh_report(config, report_path, selected_ids=clean_ids, clock=clk)
         eligible_ids = set(raw_res.get("applied_cards") or [])
-        attempted, apply_errs, succeeded_ids = eligible_ids, [], eligible_ids
+        attempted, apply_errs, succeeded_ids = eligible_ids, list(raw_res.get("errors") or []), eligible_ids
     else:
         raise PipelineError(f"Unsupported apply handler for {spec.id!r}")
 

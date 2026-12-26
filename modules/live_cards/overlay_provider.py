@@ -4,6 +4,8 @@ Strictly enforces:
   - Lab mode hard isolation: when mode != "live", returns empty immediately without reading disk.
   - Epistemic domain locked to "mixed", derivation_stage to "derived".
   - Passes all items through cycle_cockpit.overlays.validate_and_filter_overlays (PoT + advice guard).
+  - Note: cycle_cockpit overlay contract v1.0 carries price_levels/price_zones/custom_series only;
+    project_catalysts/project_dominoes flags are retained in schema for future date-marker expansion.
 """
 
 from __future__ import annotations

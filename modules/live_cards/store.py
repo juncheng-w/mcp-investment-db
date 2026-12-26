@@ -135,7 +135,7 @@ def list_cards(
 def get_card(config: AppConfig, card_id: str) -> dict[str, Any]:
     d = _dirs(config)
     path = _safe_card_path(d["cards"], card_id)
-    if not path.is_file():
+    if path.is_symlink() or not path.is_file():
         raise LiveCardNotFoundError(f"Card not found: {card_id}")
     return _read_json(path)
 
@@ -212,13 +212,16 @@ def rollback_card(
     sname = str(snapshot_name or "").strip()
     if not _SAFE_ID_RE.fullmatch(cid) or not _SNAP_NAME_RE.fullmatch(sname):
         raise LiveCardError("Invalid card_id or snapshot_name")
-    if not sname.startswith(f"{cid}_"):
+    prefix = f"{cid}_"
+    if not sname.startswith(prefix) or not re.match(r"^\d{8}_\d{6}_", sname[len(prefix):]):
         raise LiveCardError("Snapshot does not belong to requested card_id")
     d = _ensure_dirs(config)
     spath = d["history"] / sname
-    if not spath.is_file():
+    if spath.is_symlink() or not spath.is_file():
         raise LiveCardNotFoundError(f"Snapshot not found: {sname}")
     snap_spec = validate_card_spec(_read_json(spath))
+    if snap_spec["card_id"] != cid:
+        raise LiveCardError("Snapshot card_id mismatch; refusing cross-card overwrite")
     return save_card_direct(config, snap_spec, updated_by="rollback", clock=clk)
 
 
@@ -249,22 +252,23 @@ def propose_card(
     cid = spec["card_id"]
     now_iso = format_utc_iso(clk.wall_now_utc())
     d = _ensure_dirs(config)
-    cpath = _safe_card_path(d["cards"], cid)
-    is_update = cpath.is_file()
-    existing = _read_json(cpath) if is_update else None
-    pid = f"lc_{_ts_compact(clk)}_{uuid.uuid4().hex[:6]}"
-    proposal = {
-        "proposal_id": pid,
-        "card_id": cid,
-        "action": "update" if is_update else "create",
-        "base_revision": int(existing.get("revision") or 0) if existing else 0,
-        "reason_summary": str(reason_summary or "").strip()[:320],
-        "source_channel": source_channel,
-        "created_at": now_iso,
-        "status": "pending",
-        "spec": spec,
-    }
-    _write_json_600(d["proposals"] / f"{pid}.json", proposal)
+    with file_lock(d["lock"]):
+        cpath = _safe_card_path(d["cards"], cid)
+        is_update = cpath.is_file()
+        existing = _read_json(cpath) if is_update else None
+        pid = f"lc_{_ts_compact(clk)}_{uuid.uuid4().hex[:6]}"
+        proposal = {
+            "proposal_id": pid,
+            "card_id": cid,
+            "action": "update" if is_update else "create",
+            "base_revision": int(existing.get("revision") or 0) if existing else 0,
+            "reason_summary": str(reason_summary or "").strip()[:320],
+            "source_channel": source_channel,
+            "created_at": now_iso,
+            "status": "pending",
+            "spec": spec,
+        }
+        _write_json_600(d["proposals"] / f"{pid}.json", proposal)
     return proposal
 
 
@@ -288,7 +292,7 @@ def get_proposal(config: AppConfig, proposal_id: str) -> dict[str, Any]:
     if not _SAFE_ID_RE.fullmatch(pid):
         raise LiveCardError(f"Invalid proposal_id: {proposal_id!r}")
     path = _dirs(config)["proposals"] / f"{pid}.json"
-    if not path.is_file():
+    if path.is_symlink() or not path.is_file():
         raise LiveCardNotFoundError(f"Proposal not found: {proposal_id}")
     return _read_json(path)
 
@@ -331,10 +335,16 @@ def commit_proposal(
         cid = spec["card_id"]
         cpath = _safe_card_path(d["cards"], cid)
         existing = _read_json(cpath) if cpath.is_file() else None
+        cur_rev = int(existing.get("revision") or 0) if existing is not None else 0
+        base_rev = int(prop.get("base_revision") or 0)
+        if base_rev != cur_rev:
+            raise LiveCardError(
+                f"Stale proposal {proposal_id} for {cid}: base_revision={base_rev}, current={cur_rev}"
+            )
         now_iso = format_utc_iso(clk.wall_now_utc())
         if existing is not None:
             _snapshot_existing(d["history"], cpath, cid, clk, "mcp_commit")
-            spec["revision"] = int(existing.get("revision") or 0) + 1
+            spec["revision"] = cur_rev + 1
             spec["created_at"] = str(existing.get("created_at") or now_iso)
         else:
             spec["revision"] = 1
@@ -352,7 +362,7 @@ def commit_proposal(
 def load_runtime_state(config: AppConfig, card_id: str) -> dict[str, Any] | None:
     d = _dirs(config)
     path = _safe_card_path(d["runtime"], f"{card_id}_state")
-    if not path.is_file():
+    if path.is_symlink() or not path.is_file():
         return None
     return _read_json(path)
 

@@ -124,7 +124,7 @@ def _validate_metric_strip(w: dict[str, Any]) -> dict[str, Any]:
         ref = str(it.get("ref") or "").strip()
         if not _SAFE_REF_RE.fullmatch(ref):
             raise LiveCardError(f"Invalid metric ref {ref!r}")
-        label = str(it.get("label") or alias).strip()[:48]
+        label = _check_no_trading_cmd(str(it.get("label") or alias).strip()[:48], f"metric_strip[{alias}].label")
         fmt = str(it.get("format") or "number").strip().lower()
         if fmt not in METRIC_FORMATS:
             raise LiveCardError(f"Invalid metric format {fmt!r}")
@@ -207,9 +207,9 @@ def _validate_catalyst_timeline(w: dict[str, Any]) -> dict[str, Any]:
             "event_id": eid,
             "start_date": sdate,
             "end_date": edate,
-            "title": str(ev.get("title") or eid).strip()[:80],
-            "bull_case": str(ev.get("bull_case") or "").strip()[:160],
-            "falsification_trigger": str(ev.get("falsification_trigger") or "").strip()[:200],
+            "title": _check_no_trading_cmd(str(ev.get("title") or eid).strip()[:80], f"events[{eid}].title"),
+            "bull_case": _check_no_trading_cmd(str(ev.get("bull_case") or "").strip()[:160], f"events[{eid}].bull_case"),
+            "falsification_trigger": _check_no_trading_cmd(str(ev.get("falsification_trigger") or "").strip()[:200], f"events[{eid}].falsification_trigger"),
             "linked_symbols": [str(s).strip().upper() for s in (ev.get("linked_symbols") or []) if str(s).strip()][:10],
         })
     return {"type": "catalyst_timeline", "title": str(w.get("title") or "关键证伪日历").strip()[:60], "events": events}
@@ -245,8 +245,8 @@ def _validate_domino_tracker(w: dict[str, Any]) -> dict[str, Any]:
         dominoes.append({
             "domino_id": did,
             "order": int(dm.get("order") or (idx + 1)),
-            "title": str(dm.get("title") or did).strip()[:100],
-            "expected_evidence": str(dm.get("expected_evidence") or "").strip()[:240],
+            "title": _check_no_trading_cmd(str(dm.get("title") or did).strip()[:100], f"domino[{did}].title"),
+            "expected_evidence": _check_no_trading_cmd(str(dm.get("expected_evidence") or "").strip()[:240], f"domino[{did}].expected_evidence"),
             "match_hints": {
                 "tracks": [str(x).strip() for x in (hints.get("tracks") or []) if str(x).strip()][:8],
                 "tickers": [str(x).strip().upper() for x in (hints.get("tickers") or []) if str(x).strip()][:12],
@@ -287,7 +287,7 @@ def validate_card_spec(raw: dict[str, Any]) -> dict[str, Any]:
     cid = str(raw.get("card_id") or "").strip()
     if not _CARD_ID_RE.fullmatch(cid):
         raise LiveCardError(f"Invalid card_id {cid!r}; expected lowercase slug (2..64 chars)")
-    title = str(raw.get("title") or "").strip()
+    title = _check_no_trading_cmd(str(raw.get("title") or "").strip(), "title")
     if not title or len(title) > 80:
         raise LiveCardError("title must be 1..80 chars")
     kind = str(raw.get("card_kind") or "tactical_playbook").strip().lower()
@@ -332,10 +332,24 @@ def validate_card_spec(raw: dict[str, Any]) -> dict[str, Any]:
     if cp is not None:
         if not isinstance(cp, dict):
             raise LiveCardError("chart_projection must be an object or null")
+        levels_out: list[dict[str, Any]] = []
+        for idx, lv in enumerate(list(cp.get("price_levels") or [])[:12]):
+            if not isinstance(lv, dict):
+                raise LiveCardError(f"chart_projection.price_levels[{idx}] must be an object")
+            _check_no_trading_cmd(str(lv.get("label") or ""), f"price_levels[{idx}].label")
+            _check_no_trading_cmd(str(lv.get("note") or ""), f"price_levels[{idx}].note")
+            levels_out.append(lv)
+        zones_out: list[dict[str, Any]] = []
+        for idx, zn in enumerate(list(cp.get("price_zones") or [])[:8]):
+            if not isinstance(zn, dict):
+                raise LiveCardError(f"chart_projection.price_zones[{idx}] must be an object")
+            _check_no_trading_cmd(str(zn.get("label") or ""), f"price_zones[{idx}].label")
+            _check_no_trading_cmd(str(zn.get("note") or ""), f"price_zones[{idx}].note")
+            zones_out.append(zn)
         cp_out = {
             "symbols": [str(x).strip().upper() for x in (cp.get("symbols") or []) if str(x).strip()][:12],
-            "price_levels": list(cp.get("price_levels") or [])[:12],
-            "price_zones": list(cp.get("price_zones") or [])[:8],
+            "price_levels": levels_out,
+            "price_zones": zones_out,
             "project_catalysts": bool(cp.get("project_catalysts", True)),
             "project_dominoes": bool(cp.get("project_dominoes", True)),
         }

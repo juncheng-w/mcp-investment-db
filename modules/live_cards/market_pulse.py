@@ -119,7 +119,9 @@ class PulseContext:
                     b for b in (doc.get("daily_bars") or [])
                     if str(b.get("date") or "")[:10] <= self.as_of_date
                 ]
-                return _vol_ratio_from_bars(bars)
+                vr = _vol_ratio_from_bars(bars)
+                if vr is not None:
+                    return vr
             except (OSError, json.JSONDecodeError):
                 continue
         return None
@@ -258,8 +260,10 @@ class PulseContext:
                     ]
                     if bars:
                         c0 = float(bars[-1]["close"])
-                        entry["price"] = entry["price"] if entry["price"] is not None else c0
-                        entry["obs_date"] = str(bars[-1].get("date") or entry["obs_date"])[:10]
+                        if entry["price"] is None:
+                            entry["price"] = c0
+                            entry["obs_date"] = str(bars[-1].get("date") or entry["obs_date"])[:10]
+                        entry["bar_date"] = str(bars[-1].get("date") or "")[:10]
                         if len(bars) > 1:
                             entry["ret_1d"] = _pct_ret(c0, float(bars[-2]["close"]))
                         if len(bars) > 5:
@@ -447,7 +451,7 @@ def build_market_pulse(
         flags = _fragility_flags(t)
         if t.get("vol_ratio_5_20") is not None:
             priced_count += 1
-            if t["vol_ratio_5_20"] < 0.92:
+            if t["vol_ratio_5_20"] < 0.90:
                 thin_vol_count += 1
         rel_ndx_10d = (
             t["ret_10d"] - ndx_st["ret_10d"]
@@ -475,7 +479,7 @@ def build_market_pulse(
             "fragility_flags": flags,
             "fragility_count": len(flags),
         })
-    ticker_board.sort(key=lambda r: (r["fragility_count"], r["ret_10d"] or -999.0), reverse=True)
+    ticker_board.sort(key=lambda r: (r["fragility_count"], r["ret_10d"] if r["ret_10d"] is not None else -999.0), reverse=True)
 
     return {
         "as_of_date": as_of,

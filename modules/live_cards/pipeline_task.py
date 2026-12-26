@@ -10,7 +10,7 @@ from typing import Any, Callable
 from modules.core_store import AppConfig, atomic_write_text
 from modules.logic_vcs import ClockProtocol, ensure_clock, format_utc_iso
 
-from .domino_matcher import build_price_narrative_attribution, match_card_dominoes
+from .domino_matcher import VERDICT_EXPECTED_LIGHT, build_price_narrative_attribution, match_card_dominoes
 from .evaluator import evaluate_card
 from .market_pulse import PulseContext
 from .store import get_card, list_cards, load_runtime_state, save_runtime_state
@@ -125,16 +125,19 @@ def apply_live_cards_refresh_report(
     config: AppConfig,
     report_path: Path,
     *,
+    selected_ids: list[str] | None = None,
     clock: ClockProtocol | None = None,
 ) -> dict[str, Any]:
     """0-LLM apply of validated domino match hits from a dry-run report into _runtime/."""
     clk = ensure_clock(clock)
     payload = json.loads(Path(report_path).read_text(encoding="utf-8"))
+    allow_set = {str(x).strip() for x in selected_ids if str(x).strip()} if selected_ids is not None else None
     applied_cards: list[str] = []
     hits_applied = 0
+    errors: list[str] = []
     for cr in payload.get("cards") or []:
         cid = str(cr.get("card_id") or "").strip()
-        if not cid:
+        if not cid or (allow_set is not None and cid not in allow_set):
             continue
         card = get_card(config, cid)
         st = load_runtime_state(config, cid) or evaluate_card(config, cid, clock=clk, persist=False)
@@ -153,12 +156,34 @@ def apply_live_cards_refresh_report(
             if entry is None:
                 continue
             existing_ids = {str(f.get("fact_id")) for f in (entry.get("matched_facts") or [])}
-            added = [h for h in (du.get("new_matched_facts") or []) if str(h.get("fact_id")) not in existing_ids]
+            added = []
+            for h in (du.get("new_matched_facts") or []):
+                if not isinstance(h, dict):
+                    continue
+                fid = str(h.get("fact_id") or "").strip()
+                verdict = str(h.get("match_verdict") or "").strip().lower()
+                light = str(h.get("expected_light") or "").strip().lower()
+                if not fid or VERDICT_EXPECTED_LIGHT.get(verdict) != light:
+                    errors.append(f"{cid}:{did}: invalid hit {fid or '<empty>'}")
+                    continue
+                if fid not in existing_ids:
+                    added.append(h)
+                    existing_ids.add(fid)
             if added:
                 entry.setdefault("matched_facts", []).extend(added)
                 hits_applied += len(added)
                 changed = True
-            if not spec_dm.get("manual_override") and du.get("proposed_status"):
+            new_checked = [str(x) for x in (du.get("newly_checked_fact_ids") or []) if str(x).strip()]
+            if new_checked:
+                cur_chk = list(entry.get("checked_fact_ids") or [])
+                cur_chk_set = set(cur_chk)
+                for x in new_checked:
+                    if x not in cur_chk_set:
+                        cur_chk.append(x)
+                        cur_chk_set.add(x)
+                        changed = True
+                entry["checked_fact_ids"] = cur_chk[-500:]
+            if not spec_dm.get("manual_override") and du.get("proposed_status") in ("pending", "approaching", "confirmed", "invalidated"):
                 if entry.get("effective_status") != du["proposed_status"]:
                     entry["effective_status"] = du["proposed_status"]
                     changed = True
@@ -169,4 +194,4 @@ def apply_live_cards_refresh_report(
                     w_eval["dominoes"] = [dom_map.get(str(d.get("domino_id")), d) for d in (w_eval.get("dominoes") or [])]
             save_runtime_state(config, cid, st, clock=clk)
             applied_cards.append(cid)
-    return {"applied_cards": applied_cards, "hits_applied": hits_applied, "errors": []}
+    return {"applied_cards": applied_cards, "hits_applied": hits_applied, "errors": errors}

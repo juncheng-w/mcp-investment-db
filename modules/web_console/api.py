@@ -474,7 +474,7 @@ def dispatch_ui_post_api(path: str, body: dict[str, Any], *, config: McpServerCo
         return simple[path]()
     if path.startswith("/api/ui/cards"):
         from .cards_api import dispatch_cards_post
-        if (res := dispatch_cards_post(path, body, config)) is not None:
+        if (res := dispatch_cards_post(path, body, config, jobs=jobs)) is not None:
             return res
     if path.startswith("/api/ui/pipelines"):
         from .pipelines_api import dispatch_pipelines_post

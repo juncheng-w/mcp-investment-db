@@ -156,9 +156,26 @@ class DominoMatcherTest(unittest.TestCase):
         self.assertTrue(rpath.is_file())
         applied = apply_live_cards_refresh_report(self.cfg, rpath, clock=self.clk)
         self.assertIn("hits_applied", applied)
+        # selected_ids filtering ignores cards not in allowlist
+        applied_none = apply_live_cards_refresh_report(self.cfg, rpath, selected_ids=["other_card"], clock=self.clk)
+        self.assertEqual(applied_none["applied_cards"], [])
         st = evaluate_card(self.cfg, "test_chain", clock=self.clk)
         attr = build_price_narrative_attribution(self.cfg, _domino_card(), st)
         self.assertIn("财报核验", attr)
+
+    def test_unrelated_fact_cached_in_checked_fact_ids(self) -> None:
+        card = _domino_card()
+        save_card_direct(self.cfg, card, clock=self.clk)
+        fake = _FakeLlm({
+            "matches": [
+                {"fact_id": "f_good", "match_verdict": "unrelated", "expected_light": "gray", "rationale": "Noise"},
+            ]
+        })
+        rep = match_card_dominoes(self.cfg, card, with_ai=True, llm_client=fake, clock=self.clk)
+        self.assertIn("f_good", rep["domino_updates"][0]["newly_checked_fact_ids"])
+        prev = {"dominoes_eval": [{"domino_id": "d1", "effective_status": "pending", "matched_facts": [], "checked_fact_ids": ["f_good"]}]}
+        rep2 = match_card_dominoes(self.cfg, card, prev_state=prev, with_ai=False, clock=self.clk)
+        self.assertEqual(rep2["domino_updates"][0]["candidate_count"], 1)
 
 
 if __name__ == "__main__":

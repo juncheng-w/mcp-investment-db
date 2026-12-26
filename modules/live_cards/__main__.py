@@ -91,8 +91,12 @@ def main(argv: list[str] | None = None) -> int:
                 res = evaluate_all_active_cards(config)
                 _print_json([{"card_id": r["card_id"], "alert_level": r["alert_level"]} for r in res])
         elif args.cmd == "apply-match":
-            rpath = config.runs_dir / args.report_id / "report.json"
-            _print_json(apply_live_cards_refresh_report(config, rpath))
+            rid = str(args.report_id or "").strip()
+            root = config.runs_dir.resolve()
+            rdir = (root / rid).resolve()
+            if not rid or ".." in rid or "/" in rid or rdir.parent != root or not (rdir / "report.json").is_file():
+                raise LiveCardError(f"Invalid or missing report_id: {rid!r}")
+            _print_json(apply_live_cards_refresh_report(config, rdir / "report.json"))
         elif args.cmd == "propose":
             raw = json.loads(args.file.read_text(encoding="utf-8"))
             prop = propose_card(config, raw, reason_summary=args.reason, source_channel="cli")
