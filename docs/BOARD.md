@@ -8,8 +8,8 @@
 
 - **Last Verified Baseline**：`v2.4.0`（**V2.0 正式结档**，`ADR-031`；生产库 `31/31` 实体、`133` 条活跃预期、`71` 条上游边 `drifted=0`、`macro_ingestor` `16/16` 全绿、`event_bridge` 35 条影响记录、`pipelines` 6 条管线 + 每日 `06:30` 自动巡检与前端「管线中心」稳定运行）
 - **Current Phase**：**V3.0 — 周期级非标情报 + 公司逻辑业务版图 + 产业链瓶颈推演（以 2017–2026 AI 周期历史试验场驱动）**
-- **Active RFC**：`无`（[RFC-013](rfcs/RFC-013-v3-4-klinecharts-multi-pane-and-overlays.md) 已结项 `Completed`，零锁区改动、离线 `klinecharts@9.8.12`，`ADR-038`）
-- **Active Branch**：`feat/rfc-013-klinecharts-multi-pane`（收尾合入 `main`）
+- **Active RFC**：[RFC-014](rfcs/RFC-014-v3-5-eval-honesty-and-prod-forward-ledger.md)（`In Progress` — V3.5 盲测正名、填装溯源轻审计与生产实盘前向预测台账，零锁区零依赖）
+- **Active Branch**：`feat/rfc-014-eval-honesty-and-forward-ledger`
 
 ---
 
@@ -21,6 +21,10 @@
 | `RFC-011` | L0 三轴时间与粒度契约 + L2 单并发 SQLite 任务时间表 + 15m `systemd` 心跳 + `cycle_eval_8cp` 接入 + 前端「任务时间表」页签（[RFC-011](rfcs/RFC-011-unified-time-contract-and-task-scheduler.md), `ADR-036`） | `DONE` | `modules/causal_ontology/`, `modules/pipelines/`, `modules/web_console/`, `deploy/` | 零锁区零依赖；全局 `scheduler.lock`；`503/429` 自动退避 | `12ec21a`..`6433f29` |
 | `3.4` | 周期级三舱同轴复盘舱 + 四大认知视角深链接路由（[RFC-012](rfcs/RFC-012-v3-4-cycle-cockpit-and-shared-timeline.md), `ADR-037`） | `DONE` | `modules/cycle_cockpit/`, `modules/web_console/`, `scripts/gates/isolation.py` | 零锁区零外网 CDN；Lab/Live 双模式隔离；21 套件 / 322 单测 PASS | `6a4f84f`..`24e8661` |
 | `RFC-013` | 复盘舱升级离线 `KLineCharts v9.8.12` 原生多窗格 + 0px SVG 对齐 + 外部 Overlay/均线契约（[RFC-013](rfcs/RFC-013-v3-4-klinecharts-multi-pane-and-overlays.md), `ADR-038`） | `DONE` | `modules/cycle_cockpit/`, `modules/web_console/` | 零锁区零外网 CDN、删除旧库；21 套件 / 325 单测 PASS | `0c56c96`..`a566147` |
+| `RFC-014-S1` | 盲测正名 + `--independent-blind` 无基线锚定 LLM 真盲测与实跑（[RFC-014](rfcs/RFC-014-v3-5-eval-honesty-and-prod-forward-ledger.md)） | `TODO` | `modules/cycle_reasoner/`, `modules/pipelines/`, `modules/web_console/` | 0-LLM 逐字段零回归；剥离基线分数与档位防锚定 | — |
+| `RFC-014-S2` | 填装溯源契约 Schema `2.0.0` + `audit.py` 轻量消融（`full`/`no_hindsight`/`filing_only`） | `TODO` | `modules/causal_ontology/`, `modules/cycle_reasoner/` | 严禁编造 `evidence_ref`；删除 pre-`2.0.0` 双轨加载 | — |
+| `RFC-014-S3` | 生产实盘通用前向预测台账（`L2 modules/forward_ledger/` + MCP/Web 只读面板双轨接入） | `TODO` | `modules/forward_ledger/`, `modules/mcp_server/`, `modules/web_console/`, `scripts/gates/` | 零锁区零改 `contracts/`；不硬编码 20 标的；禁默认概率与买卖词 | — |
+| `RFC-014-S4` | 删旧、异脑红队审查、诚实校准文档与 `ADR-039` 归档 | `TODO` | `docs/`, `ARCHITECTURE.md`, `ROADMAP.md`, `DECISIONS.md` | 门禁全绿、黄金样本零回归、重启服务验活 | — |
 
 > 状态枚举：`TODO` / `IN_PROGRESS` / `IN_REVIEW` / `DONE` / `BLOCKED`
 
