@@ -2,38 +2,21 @@
 //   - cockpit: V3.4 3-pane Cycle Cockpit (lightweight-charts K-line + Regime Band + Units/Gantt)
 //   - logic:   Legacy V2.0 Bitemporal Logic Horizon (preserved untouched!)
 // Keeps route id='horizon' for 100% backward compatibility with existing #horizon links.
+import { navigateTo } from '../app.js';
 import { cockpitView } from './cockpit_view.js';
 import { horizonView } from './horizon_view.js';
 
 let rootEl = null;
 let subHost = null;
 let activeSub = 'cockpit';
-
-function mountSub(sub, params = {}) {
-  if (!subHost || !rootEl) return;
-  if (activeSub === 'cockpit') cockpitView.unmount();
-  if (activeSub === 'logic') horizonView.unmount();
-  subHost.innerHTML = '';
-  activeSub = sub === 'logic' ? 'logic' : 'cockpit';
-  rootEl.querySelectorAll('[data-ts-sub]').forEach((b) => {
-    b.classList.toggle('primary', b.dataset.tsSub === activeSub);
-  });
-  const targetHash = activeSub === 'logic' ? '#horizon/logic' : '#horizon/cockpit';
-  if (!location.hash.startsWith(targetHash) && location.hash !== '#horizon') {
-    history.replaceState(null, '', targetHash);
-  }
-  if (activeSub === 'logic') {
-    horizonView.mount(subHost, params);
-  } else {
-    cockpitView.mount(subHost, params);
-  }
-}
+let lastQuery = {};
 
 export const timeStudioView = {
   id: 'horizon',
   label: '时空与周期',
   mount(root, params = {}) {
     rootEl = root;
+    lastQuery = params.query || {};
     const requested = params.subview === 'logic' ? 'logic' : 'cockpit';
     root.innerHTML = `
       <div class="time-studio-tabs">
@@ -44,14 +27,16 @@ export const timeStudioView = {
     `;
     subHost = root.querySelector('#time-studio-subhost');
     root.querySelectorAll('[data-ts-sub]').forEach((btn) => {
-      btn.addEventListener('click', () => mountSub(btn.dataset.tsSub, {}));
+      btn.addEventListener('click', () => {
+        const nextSub = btn.dataset.tsSub === 'logic' ? 'logic' : 'cockpit';
+        if (nextSub === activeSub) return;
+        navigateTo('horizon', { subview: nextSub, query: lastQuery, updateHash: true, force: true });
+      });
     });
-    activeSub = requested === 'logic' ? 'cockpit' : 'logic'; // ensure mountSub doesn't double-unmount wrong one
+    activeSub = requested;
     if (requested === 'logic') {
-      activeSub = 'logic';
       horizonView.mount(subHost, params);
     } else {
-      activeSub = 'cockpit';
       cockpitView.mount(subHost, params);
     }
   },

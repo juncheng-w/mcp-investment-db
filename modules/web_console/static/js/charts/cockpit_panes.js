@@ -61,7 +61,11 @@ export class CockpitPanes {
 
   _initChart() {
     const lwc = window.LightweightCharts;
-    if (!lwc || !this.priceHost) return;
+    if (!this.priceHost) return;
+    if (!lwc) {
+      this.priceHost.innerHTML = '<div class="pipe-muted" style="padding:18px">离线图表库 lightweight-charts 未加载</div>';
+      return;
+    }
     this.priceHost.innerHTML = '';
     const width = Math.max(320, this.priceHost.clientWidth || 720);
     const height = Math.max(240, this.priceHost.clientHeight || 310);
@@ -179,18 +183,44 @@ export class CockpitPanes {
     if (direct !== null && Number.isFinite(direct)) return direct;
 
     const bars = (this.payload?.pane_price?.bars) || [];
-    if (bars.length < 2) return null;
+    if (!bars.length) return null;
     const targetMs = parseDateMs(dStr);
+    if (targetMs === null) return null;
+    if (bars.length === 1) {
+      const onlyX = ts.logicalToCoordinate(0);
+      return (onlyX !== null && Number.isFinite(onlyX)) ? onlyX : Math.round(width / 2);
+    }
+
+    // Binary search nearest bar index <= dStr for exact visible-range logical coordinate interpolation
+    let lo = 0;
+    let hi = bars.length - 1;
     const firstMs = parseDateMs(bars[0].time);
     const lastMs = parseDateMs(bars[bars.length - 1].time);
-    if (targetMs === null || firstMs === null || lastMs === null || lastMs <= firstMs) return null;
-
-    const xFirst = ts.timeToCoordinate(bars[0].time);
-    const xLast = ts.timeToCoordinate(bars[bars.length - 1].time);
-    const leftBound = (xFirst !== null && Number.isFinite(xFirst)) ? xFirst : 0;
-    const rightBound = (xLast !== null && Number.isFinite(xLast)) ? xLast : Math.max(10, width - 64);
-    const ratio = (targetMs - firstMs) / (lastMs - firstMs);
-    return leftBound + ratio * (rightBound - leftBound);
+    if (firstMs === null || lastMs === null || lastMs <= firstMs) return null;
+    if (targetMs <= firstMs) {
+      const x0 = ts.logicalToCoordinate(0);
+      const x1 = ts.logicalToCoordinate(1);
+      const step = (x0 !== null && x1 !== null && x1 > x0) ? (x1 - x0) : 6;
+      return x0 !== null ? x0 - ((firstMs - targetMs) / Math.max(86400000, parseDateMs(bars[1].time) - firstMs)) * step : 0;
+    }
+    if (targetMs >= lastMs) {
+      const xl = ts.logicalToCoordinate(bars.length - 1);
+      const xp = ts.logicalToCoordinate(bars.length - 2);
+      const step = (xl !== null && xp !== null && xl > xp) ? (xl - xp) : 6;
+      const dtTail = Math.max(86400000, lastMs - parseDateMs(bars[bars.length - 2].time));
+      return xl !== null ? xl + ((targetMs - lastMs) / dtTail) * step : Math.max(10, width - 64);
+    }
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      const ms = parseDateMs(bars[mid].time);
+      if (ms !== null && ms <= targetMs) lo = mid; else hi = mid;
+    }
+    const msLo = parseDateMs(bars[lo].time);
+    const msHi = parseDateMs(bars[hi].time);
+    const xLo = ts.logicalToCoordinate(lo);
+    const xHi = ts.logicalToCoordinate(hi);
+    if (xLo === null || xHi === null || msLo === null || msHi === null || msHi <= msLo) return null;
+    return xLo + ((targetMs - msLo) / (msHi - msLo)) * (xHi - xLo);
   }
 
   _renderLinkedSvgs() {
@@ -295,7 +325,7 @@ export class CockpitPanes {
   }
 
   _updateCursorLines() {
-    for (const svg of (this.regimeSvg, this.timelineSvg)) {
+    for (const svg of [this.regimeSvg, this.timelineSvg]) {
       if (!svg) continue;
       const line = svg.querySelector('.ck-cursor-line');
       if (!line) continue;

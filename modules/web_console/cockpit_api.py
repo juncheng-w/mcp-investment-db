@@ -7,6 +7,8 @@ Zero direct SQL, zero 04_owner_notes/ reads, zero absolute paths in responses.
 from __future__ import annotations
 
 import re
+import sqlite3
+from json import JSONDecodeError
 from typing import Any
 
 from modules.cycle_cockpit import (
@@ -19,7 +21,7 @@ from modules.mcp_server.config import McpServerConfig
 
 from .api import WebUiError, WebUiNotFoundError
 
-_ABS_PATH_RE = re.compile(r"(?:/[A-Za-z0-9_.\-]+){2,}")
+_ABS_PATH_RE = re.compile(r"(?:/[A-Za-z0-9_.\- ]+){2,}")
 
 
 def _clean_err(exc: Exception) -> str:
@@ -36,7 +38,7 @@ def dispatch_cockpit_get(
         mode = str(qs.get("mode") or "lab").strip().lower()
         try:
             return build_cockpit_catalog(config.app, mode=mode)
-        except CockpitError as exc:
+        except (CockpitError, sqlite3.Error, JSONDecodeError, ValueError) as exc:
             raise WebUiError(_clean_err(exc)) from exc
 
     if path == "/api/ui/cockpit/series":
@@ -60,7 +62,7 @@ def dispatch_cockpit_get(
             )
         except CockpitNotFoundError as exc:
             raise WebUiNotFoundError(_clean_err(exc)) from exc
-        except (CockpitError, ValueError) as exc:
+        except (CockpitError, sqlite3.Error, JSONDecodeError, ValueError) as exc:
             raise WebUiError(_clean_err(exc)) from exc
 
     return None

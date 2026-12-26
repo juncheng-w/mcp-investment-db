@@ -73,7 +73,7 @@ function renderDrawer(item) {
     `;
   }
   if (state.instrument_type === 'equity') {
-    html += `<div style="margin-top:10px"><a class="btn" href="#entity/company/${encodeURIComponent(state.symbol)}">跳转卡片工作台 (${escapeHtml(state.symbol)})</a></div>`;
+    html += `<div style="margin-top:10px"><a class="btn" href="#entity/ticker/${encodeURIComponent(state.symbol)}">跳转卡片工作台 (${escapeHtml(state.symbol)})</a></div>`;
   }
   drawer.innerHTML = html;
 }
@@ -260,11 +260,16 @@ export const cockpitView = {
   mount(root, params = {}) {
     hostEl = root;
     const q = params.query || {};
-    if (q.mode === 'lab' || q.mode === 'live') state.mode = q.mode;
-    if (q.instrument_type === 'equity' || q.instrument_type === 'macro_series') state.instrument_type = q.instrument_type;
-    if (q.symbol) state.symbol = q.symbol;
-    if (['daily', 'weekly', 'monthly'].includes(q.granularity)) state.granularity = q.granularity;
-    if (q.as_of) state.as_of = q.as_of;
+    state = {
+      mode: (q.mode === 'live') ? 'live' : 'lab',
+      instrument_type: (q.instrument_type === 'macro_series') ? 'macro_series' : 'equity',
+      symbol: q.symbol || ((q.instrument_type === 'macro_series') ? 'index.ndx' : 'NVDA'),
+      granularity: ['daily', 'weekly', 'monthly'].includes(q.granularity) ? q.granularity : 'weekly',
+      fundamental_metric: ['none', 'revenue_yoy', 'gross_margin', 'dio', 'roic'].includes(q.fundamental_metric) ? q.fundamental_metric : 'revenue_yoy',
+      as_of: q.as_of || '',
+      logScale: q.log === '1',
+    };
+    catalogCache = {};
     renderShell().catch(() => {});
   },
   unmount() {

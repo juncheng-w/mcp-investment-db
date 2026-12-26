@@ -53,6 +53,20 @@ class CockpitApiTest(unittest.TestCase):
                     config=cfg,
                     jobs=jobs,
                 )
+            with self.assertRaises(WebUiError):
+                dispatch_ui_get_api(
+                    "/api/ui/cockpit/series",
+                    {"mode": "lab", "instrument_type": "equity", "symbol": "NVDA", "as_of": "bad-date"},
+                    config=cfg,
+                    jobs=jobs,
+                )
+            with self.assertRaises(WebUiError):
+                dispatch_ui_get_api(
+                    "/api/ui/cockpit/series",
+                    {"mode": "lab", "instrument_type": "equity", "symbol": "NVDA", "eval_run_id": "../bad"},
+                    config=cfg,
+                    jobs=jobs,
+                )
 
 
 if __name__ == "__main__":

@@ -136,6 +136,75 @@ class CycleCockpitProjectionTest(unittest.TestCase):
                 build_cockpit_series(app, mode="invalid")
             with self.assertRaises(CockpitNotFoundError):
                 build_cockpit_series(app, mode="lab", instrument_type="macro_series", symbol="no.such.series")
+            with self.assertRaises(CockpitError):
+                build_cockpit_series(app, mode="lab", symbol="NVDA", eval_run_id="../bad")
+            with self.assertRaises(CockpitNotFoundError):
+                build_cockpit_series(app, mode="lab", symbol="NVDA", eval_run_id="cycle_eval_20990101_000000")
+
+    def test_macro_vintage_pot_and_live_rolling_and_scope_filter(self) -> None:
+        from modules.cycle_cockpit import load_macro_series_points
+        with tempfile.TemporaryDirectory() as tmp:
+            app = self._make_app(tmp)
+            # 1. Macro series bitemporal vintage_date PoT check
+            macro_db = app.metrics_db_dir / "macro_series.sqlite"
+            mc = sqlite3.connect(str(macro_db))
+            mc.execute("CREATE TABLE series_observations (canonical_id TEXT, obs_date TEXT, vintage_date TEXT, value REAL)")
+            mc.execute("INSERT INTO series_observations VALUES ('index.ndx','2023-05-01','2023-05-02',13000.0)")
+            mc.execute("INSERT INTO series_observations VALUES ('index.ndx','2023-05-01','2023-06-10',13150.0)")
+            mc.commit()
+            mc.close()
+            pts_early = load_macro_series_points(macro_db, "index.ndx", as_of="2023-05-15", granularity="daily")
+            self.assertEqual(pts_early[0]["value"], 13000.0)
+            pts_late = load_macro_series_points(macro_db, "index.ndx", as_of="2023-06-15", granularity="daily")
+            self.assertEqual(pts_late[0]["value"], 13150.0)
+
+            # 2. Live rolling_wind_state (real schema!) + ticker-only horizon scope filtering
+            mkt_dir = app.raw_vault_dir / "V/market"
+            mkt_dir.mkdir(parents=True)
+            (mkt_dir / "quote_history_10y.json").write_text(
+                json.dumps({"daily_bars": [
+                    {"date": "2026-12-20", "open": 300, "high": 305, "low": 298, "close": 302, "adj_close": 302, "volume": 50},
+                ]}),
+                encoding="utf-8",
+            )
+            intel_db = app.curated_kb_dir / "intel_hub.sqlite"
+            ic = sqlite3.connect(str(intel_db))
+            ic.execute(
+                """
+                CREATE TABLE rolling_wind_state (
+                    as_of_month TEXT, entity_layer TEXT, wind_slug TEXT, ewma_tier TEXT,
+                    ewma_net REAL, is_partial_month INTEGER, generated_at TEXT
+                )
+                """
+            )
+            ic.execute("INSERT INTO rolling_wind_state VALUES ('2026-12','exogenous','export_controls','Risk-Alert',-40.0,1,'2026-12-25T22:00:00Z')")
+            ic.execute("INSERT INTO rolling_wind_state VALUES ('2026-12','track','software_ai_analytics','A',45.0,1,'2026-12-25T22:00:00Z')")
+            ic.execute("INSERT INTO rolling_wind_state VALUES ('2026-12','track','future_hidden','S',99.0,1,'2026-12-29T00:00:00Z')")
+            ic.commit()
+            ic.close()
+
+            fake_hv = {
+                "future_bars": [
+                    {"scope": "macro", "target_id": "_macro", "claim_id": "c_macro", "short_label": "Macro Leak"},
+                    {"scope": "ticker", "target_id": "V", "claim_id": "c_v", "short_label": "V Margin", "lifecycle_mode": "guardrail", "status": "open", "health_status": "fresh", "rule_verdict": "safe", "horizon_start_date": "2026-01-01", "horizon_end_date": "2027-01-01"},
+                ],
+                "past_commits": [
+                    {"scope": "theme", "target_id": "payments", "commit_id": "cm_th", "effective_date": "2026-06-01", "display_title": "Theme Leak"},
+                    {"scope": "ticker", "target_id": "V", "commit_id": "cm_v", "effective_date": "2026-10-01", "display_title": "V Baseline"},
+                ],
+            }
+            with mock.patch("modules.logic_vcs.build_bitemporal_horizon_view", return_value=fake_hv):
+                res = build_cockpit_series(
+                    app, mode="live", instrument_type="equity", symbol="V",
+                    granularity="daily", fundamental_metric="none", as_of="2026-12-25",
+                )
+            # Exogenous & future generated_at rows MUST be excluded from track band
+            self.assertEqual(len(res["pane_regime"]["bands"]), 1)
+            self.assertEqual(res["pane_regime"]["bands"][0]["primary_factor"], "software_ai_analytics")
+            # Macro/theme rows MUST NOT leak into V's single-ticker timeline
+            self.assertEqual([c["claim_id"] for c in res["pane_timeline"]["claims"]], ["c_v"])
+            self.assertEqual(res["pane_timeline"]["claims"][0]["light"], "green")
+            self.assertEqual([p["commit_id"] for p in res["pane_timeline"]["event_pulses"]], ["cm_v"])
 
 
 if __name__ == "__main__":

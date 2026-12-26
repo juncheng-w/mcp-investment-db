@@ -116,7 +116,7 @@ def load_equity_daily_bars(
             "high": round(ah, 4),
             "low": round(al, 4),
             "close": round(ac, 4),
-            "volume": round(vol, 0) if vol is not None else 0.0,
+            "volume": round(vol, 0) if vol is not None else None,
         }
 
     bars = [bars_by_date[k] for k in sorted(bars_by_date)]
@@ -144,13 +144,14 @@ def aggregate_ohlcv_bars(
     out: list[dict[str, Any]] = []
     for bk in sorted(buckets):
         grp = buckets[bk]
+        vols = [float(b["volume"]) for b in grp if b.get("volume") is not None]
         out.append({
             "time": str(grp[-1]["time"]),
             "open": grp[0]["open"],
             "high": round(max(float(b["high"]) for b in grp), 4),
             "low": round(min(float(b["low"]) for b in grp), 4),
             "close": grp[-1]["close"],
-            "volume": round(sum(float(b.get("volume") or 0.0) for b in grp), 0),
+            "volume": round(sum(vols), 0) if vols else None,
         })
     return out
 

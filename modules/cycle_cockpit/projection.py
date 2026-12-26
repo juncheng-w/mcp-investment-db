@@ -9,9 +9,11 @@ Strictly guarantees:
 
 from __future__ import annotations
 
+import calendar
 import json
 import re
 import sqlite3
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -42,6 +44,43 @@ _ALLOWED_TYPES: frozenset[str] = frozenset({"equity", "macro_series"})
 _ALLOWED_GRANULARITIES: tuple[str, ...] = ("daily", "weekly", "monthly")
 _ALLOWED_METRICS: frozenset[str] = frozenset({"none", "revenue_yoy", "gross_margin", "dio", "roic"})
 _ABS_PATH_RE = re.compile(r"(?:/[A-Za-z0-9_.\-]+){2,}")
+
+def _map_claim_light(health_status: str | None, rule_verdict: str | None) -> str:
+    rv = str(rule_verdict or "").lower()
+    if rv == "breached":
+        return "red"
+    if rv == "approaching":
+        return "yellow"
+    hs = str(health_status or "").lower()
+    if hs in ("expired", "overdue", "invalidated"):
+        return "red"
+    if hs in ("due_soon", "due_for_review", "stale"):
+        return "yellow"
+    if hs in ("fresh", "safe", "ok", "verified") or rv == "safe":
+        return "green"
+    return "gray"
+
+
+def _find_yoy_prior(series: list[dict[str, Any]], cur_date: str) -> dict[str, Any] | None:
+    cd = date.fromisoformat(cur_date)
+    best: tuple[int, dict[str, Any]] | None = None
+    for cand in series:
+        pd_str = str(cand.get("period_end_date") or "")[:10]
+        if not pd_str or pd_str >= cur_date:
+            continue
+        delta = (cd - date.fromisoformat(pd_str)).days
+        if 335 <= delta <= 395:
+            diff = abs(delta - 365)
+            if best is None or diff < best[0]:
+                best = (diff, cand)
+    return best[1] if best is not None else None
+
+
+def _month_end_capped(ym: str, cutoff: str) -> str:
+    y, m = int(ym[:4]), int(ym[5:7])
+    end_d = f"{ym}-{calendar.monthrange(y, m)[1]:02d}"
+    return min(end_d, cutoff)
+
 
 _VERDICT_TONES: dict[str, str] = {
     "high_conviction_bottleneck": "positive",
@@ -176,24 +215,31 @@ def _load_fundamental_overlay(
     series = q_rows if len(q_rows) >= 2 else a_rows
     gran = "quarterly" if series is q_rows else "annual"
     recs: list[TemporalRecord] = []
-    for idx, cur in enumerate(series):
+    restatement_lag_seen = False
+    for cur in series:
+        pe = str(cur["period_end_date"])[:10]
+        kn = str(cur["known_at"])
+        if (date.fromisoformat(kn) - date.fromisoformat(pe)).days > (150 if gran == "quarterly" else 420):
+            restatement_lag_seen = True
         val: float | None = None
         if metric == "revenue_yoy":
-            lb = idx - 4 if gran == "quarterly" else idx - 1
-            if lb >= 0 and cur.get("revenue") and series[lb].get("revenue") and float(series[lb]["revenue"]) > 0:
-                val = float(cur["revenue"]) / float(series[lb]["revenue"]) - 1.0
+            prior = _find_yoy_prior(series, pe)
+            if prior is not None and cur.get("revenue") and prior.get("revenue") and float(prior["revenue"]) > 0:
+                val = float(cur["revenue"]) / float(prior["revenue"]) - 1.0
         else:
             raw_v = cur.get(metric)
             val = float(raw_v) if raw_v is not None else None
         if val is None:
             continue
         recs.append(TemporalRecord(
-            valid_date=str(cur["period_end_date"])[:10],
-            known_at=str(cur["known_at"]),
+            valid_date=pe,
+            known_at=kn,
             granularity=gran,
             value=round(val, 4),
-            source_ref=f"{ticker}:{gran}:{str(cur['period_end_date'])[:10]}",
+            source_ref=f"{ticker}:{gran}:{pe}",
         ))
+    if mode == "live" and restatement_lag_seen:
+        caveats.append("Live metrics.sqlite uses latest filing_date; restated rows may shift visibility later")
 
     max_age = 150 if gran == "quarterly" else 420
     aligned = align_series_to_grid(recs, target_dates, max_age_days=max_age)
@@ -218,29 +264,33 @@ def _load_rolling_wind_series(intel_db: Path, *, as_of: str | None) -> list[dict
         has_tbl = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rolling_wind_state'").fetchone()
         if not has_tbl:
             return []
-        cutoff_ym = as_of[:7] if as_of else "9999-12"
+        cutoff_day = as_of[:10] if as_of else "9999-12-31"
+        cutoff_ym = cutoff_day[:7]
         rows = conn.execute(
             """
-            SELECT window_month, wind_slug, rating_tier, ewma_net
+            SELECT as_of_month, entity_layer, wind_slug, ewma_tier, ewma_net, is_partial_month, generated_at
               FROM rolling_wind_state
-             WHERE window_month <= ?
-             ORDER BY window_month ASC, ewma_net DESC
+             WHERE as_of_month <= ?
+             ORDER BY as_of_month ASC, ewma_net DESC
             """,
             (cutoff_ym,),
         ).fetchall()
-    except sqlite3.OperationalError:
-        return []
     finally:
         conn.close()
-    return [
-        {
-            "month": str(r["window_month"]),
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        gen_day = str(r["generated_at"] or "")[:10]
+        if gen_day and gen_day > cutoff_day:
+            continue
+        out.append({
+            "month": str(r["as_of_month"]),
+            "entity_layer": str(r["entity_layer"] or "track"),
             "wind_slug": str(r["wind_slug"]),
-            "rating_tier": str(r["rating_tier"] or "Unrated"),
+            "rating_tier": str(r["ewma_tier"] or "Unrated"),
             "ewma_net": round(float(r["ewma_net"]), 1) if r["ewma_net"] is not None else None,
-        }
-        for r in rows
-    ]
+            "is_partial_month": bool(r["is_partial_month"]),
+        })
+    return out
 
 
 def _build_lab_regime_and_timeline(
@@ -259,13 +309,19 @@ def _build_lab_regime_and_timeline(
     if chosen_id:
         try:
             detail = get_cycle_eval_detail(config, chosen_id)
-            cps = (detail.get("summary") or {}).get("checkpoints") or []
-        except (ValueError, FileNotFoundError):
-            cps = []
+        except ValueError as exc:
+            if eval_run_id:
+                raise CockpitError(str(exc)) from exc
+            detail = {}
+        except FileNotFoundError as exc:
+            if eval_run_id:
+                raise CockpitNotFoundError(str(exc)) from exc
+            detail = {}
+        cps = (detail.get("summary") or {}).get("checkpoints") or []
         cps_vis = [c for c in cps if str(c.get("as_of") or "") <= cutoff]
         for idx, cp in enumerate(cps_vis):
             cp_date = str(cp.get("as_of") or "")
-            start_d = str(cps_vis[idx - 1].get("as_of")) if idx > 0 else "2017-01-01"
+            start_d = str(cps_vis[idx - 1].get("as_of")) if idx > 0 else (date.fromisoformat(cp_date) - timedelta(days=90)).isoformat()
             cands = cp.get("named_candidates") or []
             sym_hit = next((x for x in cands if x.get("company_id") == symbol), None) if is_equity else None
             tier = (sym_hit or {}).get("tier") or ("contested_stress" if cp.get("polarity") == "red_team" else "watch_inflection")
@@ -339,14 +395,15 @@ def _build_live_regime_and_timeline(
     wind_series = _load_rolling_wind_series(intel_db, as_of=cutoff)
     by_month: dict[str, list[dict[str, Any]]] = {}
     for w in wind_series:
-        by_month.setdefault(w["month"], []).append(w)
+        if w.get("entity_layer") == "track" and w.get("ewma_net") is not None:
+            by_month.setdefault(w["month"], []).append(w)
     bands: list[dict[str, Any]] = []
     for ym in sorted(by_month):
-        top = max(by_month[ym], key=lambda x: float(x["ewma_net"] or -999.0))
-        net = float(top["ewma_net"] or 0.0)
+        top = max(by_month[ym], key=lambda x: float(x["ewma_net"]))
+        net = float(top["ewma_net"])
         bands.append({
             "start": f"{ym}-01",
-            "end": f"{ym}-28",
+            "end": _month_end_capped(ym, cutoff),
             "checkpoint_id": ym,
             "primary_factor": top["wind_slug"],
             "primary_label": f"{top['wind_slug']} ({top['rating_tier']})",
@@ -361,25 +418,31 @@ def _build_live_regime_and_timeline(
     pulses: list[dict[str, Any]] = []
     if is_equity:
         from modules.logic_vcs import build_bitemporal_horizon_view
-        hv = build_bitemporal_horizon_view(config, as_of=cutoff, tickers=[symbol])
+        from modules.virtual_clock import ResearchClock
+        clk = ResearchClock.virtual(cutoff, sandbox_id="cockpit-ro")
+        hv = build_bitemporal_horizon_view(config, clock=clk, tickers=[symbol])
         for bar in hv.get("future_bars") or []:
+            if bar.get("scope") != "ticker" or str(bar.get("target_id") or "").upper() != symbol:
+                continue
             claims.append({
                 "claim_id": str(bar.get("claim_id") or ""),
-                "label": str(bar.get("label") or bar.get("title") or ""),
+                "label": str(bar.get("short_label") or bar.get("claim_id") or ""),
                 "lifecycle_mode": str(bar.get("lifecycle_mode") or ""),
                 "status": str(bar.get("status") or ""),
-                "light": str(bar.get("health_light") or bar.get("rule_light") or "gray"),
-                "start": str(bar.get("start_date") or bar.get("created_at") or cutoff)[:10],
-                "end": str(bar.get("horizon_end_date") or bar.get("review_due_date") or cutoff)[:10],
+                "light": _map_claim_light(bar.get("health_status"), bar.get("rule_verdict")),
+                "start": str(bar.get("horizon_start_date") or bar.get("as_of_date") or cutoff)[:10],
+                "end": str(bar.get("horizon_end_date") or bar.get("review_date") or cutoff)[:10],
             })
         for c in hv.get("past_commits") or []:
+            if c.get("scope") != "ticker" or str(c.get("target_id") or "").upper() != symbol:
+                continue
             pulses.append({
-                "date": str(c.get("effective_at") or c.get("committed_at") or "")[:10],
+                "date": str(c.get("effective_date") or c.get("committed_at") or "")[:10],
                 "kind": "logic_commit",
-                "title": str(c.get("summary") or c.get("action_type") or "commit"),
+                "title": str(c.get("display_title") or c.get("action_type") or "commit"),
                 "direction": "neutral",
                 "commit_id": str(c.get("commit_id") or ""),
-                "summary": str(c.get("summary") or ""),
+                "summary": str(c.get("display_title") or ""),
             })
     return (
         {"epistemic_filter": "world_and_market", "eval_run_id": None, "bands": bands, "wind_track_series": wind_series},
@@ -423,7 +486,7 @@ def build_cockpit_series(
         daily_bars, adj_policy = load_equity_daily_bars(raw_vault, sym, as_of=cutoff_arg)
         bars = aggregate_ohlcv_bars(daily_bars, g)
         target_dates = [str(b["time"]) for b in bars]
-        latest_date = target_dates[-1] if target_dates else (cutoff_arg or "2026-12-26")
+        latest_date = target_dates[-1] if target_dates else (cutoff_arg or date.today().isoformat())
         effective_cutoff = cutoff_arg or latest_date
         fund_overlay, caveats = _load_fundamental_overlay(
             metrics_db, sym, target_dates, metric=fm, mode=m, as_of=effective_cutoff
@@ -443,7 +506,7 @@ def build_cockpit_series(
         macro_db = config.metrics_db_dir / "macro_series.sqlite"
         pts = load_macro_series_points(macro_db, sym, as_of=cutoff_arg, granularity=g)
         target_dates = [str(p["time"]) for p in pts]
-        effective_cutoff = cutoff_arg or (target_dates[-1] if target_dates else "2026-12-26")
+        effective_cutoff = cutoff_arg or (target_dates[-1] if target_dates else date.today().isoformat())
         spec = cat_map[sym]
         pane_price = {"series_kind": "line", "bars": pts, "fundamental_overlay": None}
         adj_policy = "none"
@@ -455,8 +518,9 @@ def build_cockpit_series(
             config, intel_db, sym, is_equity=(it == "equity"), cutoff=effective_cutoff, eval_run_id=eval_run_id
         )
     else:
+        live_cutoff = cutoff_arg or max(effective_cutoff, date.today().isoformat())
         pane_regime, pane_timeline = _build_live_regime_and_timeline(
-            config, intel_db, sym, is_equity=(it == "equity"), cutoff=effective_cutoff
+            config, intel_db, sym, is_equity=(it == "equity"), cutoff=live_cutoff
         )
 
     return _sanitize_obj({
