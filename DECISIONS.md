@@ -39,6 +39,7 @@
 | `ADR-036` | 2026-12-25 | Accepted | 落地 L0 三轴时间/粒度契约（`time_contract`）与 L2 单并发 SQLite 任务时间表（15m 心跳、`503/429` 自动退避、全局锁、前端页签，零锁区零依赖） | [ADR-036](docs/adr/ADR-036-unified-time-contract-and-task-scheduler.md) |
 | `ADR-037` | 2026-12-26 | Accepted | 落地 V3.4 `cycle_cockpit` 三舱同轴只读投影、离线 `lightweight-charts@4.2.3` 与「四大认知视角」深链接路由（零锁区、零外网 CDN） | [ADR-037](docs/adr/ADR-037-v3-4-cycle-cockpit-and-research-lenses.md) |
 | `ADR-038` | 2026-12-26 | Accepted | 复盘舱升级离线 `KLineCharts v9.8.12` 原生多窗格与 0px SVG 同步（删除旧库），并定型 L2 只读外部 Overlay / 自定义均线契约（零锁区、零 CDN） | [ADR-038](docs/adr/ADR-038-klinecharts-multi-pane-and-overlay-contract.md) |
+| `ADR-039` | 2026-12-26 | Accepted | 落地 V3.5 盲测正名与无锚定 LLM 真盲测（实测 `restraint 1/3`、`tier_agree 0.8085`）、溯源 Schema `2.0.0` 与三组消融、及 L2 生产前向台账（含 `milestones_json` 丢失修复，零锁区零依赖） | [ADR-039](docs/adr/ADR-039-v3-5-eval-honesty-and-prod-forward-ledger.md) |
 
 ---
 

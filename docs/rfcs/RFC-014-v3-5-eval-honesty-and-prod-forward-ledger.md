@@ -1,6 +1,6 @@
 # RFC-014：V3.5 盲测正名、填装溯源轻审计与生产实盘前向预测台账
 
-- **状态**：`In Progress`
+- **状态**：`Completed`
 - **目标版本（Target Release）**：`v3.5.0`
 - **提出日期**：2026-12-26
 - **所属里程碑**：V3.x — 在继续扩展前端可视化视角或重做推演引擎 V2 之前，先完成**评价口径诚实化、填装溯源显性化、并立刻开跑生产实盘前向预测台账**（承接 [ROADMAP.md](../../ROADMAP.md) 与 [INTENT.md](../../INTENT.md) 原则 1「保真确定」/ 原则 6「必要克制」；替代已归档初稿 [RFC-014.claude-draft.md](archive/RFC-014-v3-5-validity-hardening-and-forward-ledger.claude-draft.md)）
