@@ -17,6 +17,7 @@ from modules.forward_ledger import (
     create_prod_snapshot,
     render_forward_ledger_markdown,
     validate_and_build_claim_op,
+    validate_forward_claim_draft,
 )
 from modules.logic_vcs import load_vocab
 
@@ -158,6 +159,17 @@ def dispatch_tool(
         if name == "propose_forward_claim":
             scope = str(args.get("scope") or "").strip().lower()
             target_id = str(args.get("target_id") or "").strip()
+            # Validate draft inputs FIRST so rejected proposals never orphan immutable snapshots!
+            validate_forward_claim_draft(
+                short_label=str(args.get("short_label") or ""),
+                claim_text=str(args.get("claim_text") or ""),
+                claim_type=str(args.get("claim_type") or ""),
+                prob_estimate=args.get("prob_estimate"),
+                observable_metric=args.get("observable_metric"),
+                falsification_rule=args.get("falsification_rule"),
+                horizon_end_date=args.get("horizon_end_date"),
+                review_date=args.get("review_date"),
+            )
             snap = create_prod_snapshot(config, scope, target_id)
             claim_op = validate_and_build_claim_op(
                 config,

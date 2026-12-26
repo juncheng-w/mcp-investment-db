@@ -32,7 +32,8 @@ from .models import CheckpointReasoningResult
 from .packs import load_default_business_units, load_default_causal_graph
 from .synthesizer import synthesize_checkpoint_verdicts
 
-_ALL_YEAR_RE = re.compile(r"(?<![\d$.])(19\d{2}|20[0-9]\d)(?!\d)")
+_ALL_YEAR_RE = re.compile(r"(?<![\d$])(19\d{2}|20[0-9]\d)(?!\d)")
+_DECIMAL_RATIO_RE = re.compile(r"(?<![A-Za-z0-9_.])-?(?:0|1)\.\d{2,4}(?!\d)")
 _EXTRA_BRAND_TOKENS: tuple[str, ...] = (
     "NVIDIA", "NVDA", "AMD", "TSMC", "TSM", "Broadcom", "AVGO", "Intel", "INTC",
     "Micron", "MU", "KLA", "KLAC", "Google", "Alphabet", "GOOGL", "Microsoft", "MSFT",
@@ -146,7 +147,7 @@ def _scan_for_leaks(payload_text: str, company_map: dict[str, str], *, anon: Tex
     leaks: list[str] = []
     if anon is not None:
         leaks.extend(anon.scan_for_leaks(payload_text))
-    ym = _ALL_YEAR_RE.search(payload_text)
+    ym = _ALL_YEAR_RE.search(_DECIMAL_RATIO_RE.sub("RATIO", payload_text))
     if ym:
         leaks.append(f"year:{ym.group(0)}")
     for tok in _EXTRA_BRAND_TOKENS:

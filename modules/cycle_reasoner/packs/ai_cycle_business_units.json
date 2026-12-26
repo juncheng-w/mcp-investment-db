@@ -116,7 +116,7 @@
       "soft_fact_ids": [],
       "provenance": {
         "knowledge_basis": "filing_disclosed",
-        "evidence_ref": "NVDA/sec/2025-02-26_0001045810-25-000023.txt",
+        "evidence_ref": "NVDA/sec/10-K/2025-02-26_0001045810-25-000023.txt",
         "evidence_date": "2025-02-26",
         "authored_with_hindsight": true
       }
@@ -206,7 +206,7 @@
       "soft_fact_ids": [],
       "provenance": {
         "knowledge_basis": "filing_disclosed",
-        "evidence_ref": "AMD/sec/2025-02-05_0000002488-25-000012.txt",
+        "evidence_ref": "AMD/sec/10-K/2025-02-05_0000002488-25-000012.txt",
         "evidence_date": "2025-02-05",
         "authored_with_hindsight": true
       }
@@ -263,7 +263,7 @@
       "soft_fact_ids": [],
       "provenance": {
         "knowledge_basis": "filing_disclosed",
-        "evidence_ref": "TSM/sec/2025-04-17_0001193125-25-083423.txt",
+        "evidence_ref": "TSM/sec/20-F/2025-04-17_0001193125-25-083423.txt",
         "evidence_date": "2025-04-17",
         "authored_with_hindsight": true
       }
@@ -322,7 +322,7 @@
       "soft_fact_ids": [],
       "provenance": {
         "knowledge_basis": "filing_disclosed",
-        "evidence_ref": "AVGO/sec/2025-12-18_0001730168-25-000121.txt",
+        "evidence_ref": "AVGO/sec/10-K/2025-12-18_0001730168-25-000121.txt",
         "evidence_date": "2025-12-18",
         "authored_with_hindsight": true
       }
@@ -434,7 +434,7 @@
       "soft_fact_ids": [],
       "provenance": {
         "knowledge_basis": "filing_disclosed",
-        "evidence_ref": "MU/sec/2025-10-03_0000723125-25-000028.txt",
+        "evidence_ref": "MU/sec/10-K/2025-10-03_0000723125-25-000028.txt",
         "evidence_date": "2025-10-03",
         "authored_with_hindsight": true
       }
@@ -491,7 +491,7 @@
       "soft_fact_ids": [],
       "provenance": {
         "knowledge_basis": "filing_disclosed",
-        "evidence_ref": "KLAC/sec/2025-08-08_0000319201-25-000024.txt",
+        "evidence_ref": "KLAC/sec/10-K/2025-08-08_0000319201-25-000024.txt",
         "evidence_date": "2025-08-08",
         "authored_with_hindsight": true
       }
@@ -548,7 +548,7 @@
       "soft_fact_ids": [],
       "provenance": {
         "knowledge_basis": "filing_disclosed",
-        "evidence_ref": "GOOGL/sec/2025-02-05_0001652044-25-000014.txt",
+        "evidence_ref": "GOOGL/sec/10-K/2025-02-05_0001652044-25-000014.txt",
         "evidence_date": "2025-02-05",
         "authored_with_hindsight": true
       }
@@ -607,7 +607,7 @@
       "soft_fact_ids": [],
       "provenance": {
         "knowledge_basis": "filing_disclosed",
-        "evidence_ref": "MSFT/sec/2025-07-30_0000950170-25-100235.txt",
+        "evidence_ref": "MSFT/sec/10-K/2025-07-30_0000950170-25-100235.txt",
         "evidence_date": "2025-07-30",
         "authored_with_hindsight": true
       }
@@ -664,7 +664,7 @@
       "soft_fact_ids": [],
       "provenance": {
         "knowledge_basis": "filing_disclosed",
-        "evidence_ref": "ORCL/sec/2025-06-18_0000950170-25-087926.txt",
+        "evidence_ref": "ORCL/sec/10-K/2025-06-18_0000950170-25-087926.txt",
         "evidence_date": "2025-06-18",
         "authored_with_hindsight": true
       }
@@ -719,7 +719,7 @@
       "soft_fact_ids": [],
       "provenance": {
         "knowledge_basis": "filing_disclosed",
-        "evidence_ref": "ETN/sec/2025-02-27_0001551182-25-000006.txt",
+        "evidence_ref": "ETN/sec/10-K/2025-02-27_0001551182-25-000006.txt",
         "evidence_date": "2025-02-27",
         "authored_with_hindsight": true
       }
@@ -774,7 +774,7 @@
       "soft_fact_ids": [],
       "provenance": {
         "knowledge_basis": "filing_disclosed",
-        "evidence_ref": "FIX/sec/2025-02-20_0001558370-25-001222.txt",
+        "evidence_ref": "FIX/sec/10-K/2025-02-20_0001558370-25-001222.txt",
         "evidence_date": "2025-02-20",
         "authored_with_hindsight": true
       }

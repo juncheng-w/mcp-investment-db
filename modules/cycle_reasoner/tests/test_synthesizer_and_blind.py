@@ -109,7 +109,11 @@ class SynthesizerAndBlindTest(unittest.TestCase):
             _scan_for_leaks("NVIDIA packaging tight", {"NVDA": "Company_A"})
         _scan_for_leaks("In Year_T0 Company_A saw tight packaging", {"NVDA": "Company_A"})
         # Decimal financial ratios (e.g. revenue_yoy=0.2068, roic=0.1938) must NOT false-positive as years
-        _scan_for_leaks('{"revenue_yoy": 0.2068, "roic": 0.1938}', {"NVDA": "Company_A"})
+        _scan_for_leaks('{"revenue_yoy": 0.2068, "roic": 0.1938, "drop": -0.2083}', {"NVDA": "Company_A"})
+        # Real years preceded by dots/words/versions MUST STILL be caught as leaks
+        for leak_txt in ("Dec.2023 report", "12.2023 report", "end.2024 start", "v2.2023"):
+            with self.assertRaises(BlindEvalLeakError, msg=f"Should catch year leak in {leak_txt!r}"):
+                _scan_for_leaks(leak_txt, {"NVDA": "Company_A"})
         # Macro fact IDs embedding years MUST be blocked if unmasked
         with self.assertRaises(BlindEvalLeakError):
             _scan_for_leaks('{"fact_id": "macro_world_inflation_2017-12"}', {"NVDA": "Company_A"})

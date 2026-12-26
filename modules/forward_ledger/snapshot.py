@@ -24,7 +24,8 @@ from .models import (
 )
 from .sources import SNAPSHOT_SOURCES
 
-_SNAPSHOT_ID_RE = re.compile(r"^fwd_[0-9]{8}_[a-z]+_[A-Za-z0-9._\-]+_[0-9a-f]{8}$")
+_SNAPSHOT_ID_RE = re.compile(r"^fwd_[0-9]{8}_[a-z]+_(?!.*\.\.)[A-Za-z0-9._\-]+_[0-9a-f]{8}$")
+_SHA8_RE = re.compile(r"^[0-9a-f]{8}$")
 _SAFE_SLUG_RE = re.compile(r"[^A-Za-z0-9._\-]+")
 _FWD_MILESTONE_RE = re.compile(r"^fwd:([A-Za-z0-9._\-]+)@([0-9a-f]{8})$")
 
@@ -142,7 +143,12 @@ def create_prod_snapshot(
     doc["payload_sha256"] = payload_sha256
 
     snap_dir.mkdir(parents=True, exist_ok=True)
+    if snap_dir.is_symlink():
+        raise SnapshotIntegrityError("Snapshot directory must not be a symlink")
+    os.chmod(snap_dir, 0o750)
     snap_path = _snapshot_path(snap_dir, snapshot_id)
+    if snap_path.resolve().parent != snap_dir.resolve():
+        raise SnapshotIntegrityError(f"Snapshot path escapes directory: {snapshot_id}")
     lock_path = snap_dir / ".forward_snapshots.lock"
     with file_lock(lock_path):
         if snap_path.exists():
@@ -152,9 +158,11 @@ def create_prod_snapshot(
                 return existing["snapshot"]
             raise SnapshotIntegrityError(f"Snapshot collision with different content: {snapshot_id}")
         atomic_write_text(snap_path, json.dumps(doc, ensure_ascii=False, indent=2, sort_keys=True) + "\n")
-        os.chmod(snap_path, stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
+        os.chmod(snap_path, stat.S_IRUSR | stat.S_IRGRP)
 
         index_path = snap_dir / "index.jsonl"
+        if index_path.is_symlink():
+            raise SnapshotIntegrityError("Snapshot index.jsonl must not be a symlink")
         index_entry = {
             "snapshot_id": snapshot_id,
             "payload_sha256": payload_sha256,
@@ -168,12 +176,16 @@ def create_prod_snapshot(
         }
         with index_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(index_entry, ensure_ascii=False, sort_keys=True) + "\n")
+        os.chmod(index_path, 0o640)
     return doc
 
 
 def load_snapshot(config: AppConfig, snapshot_id: str) -> dict[str, Any]:
-    snap_path = _snapshot_path(resolve_snapshots_dir(config), snapshot_id)
-    if snap_path.is_symlink() or not snap_path.is_file():
+    snap_dir = resolve_snapshots_dir(config)
+    if snap_dir.is_symlink():
+        raise SnapshotIntegrityError("Snapshot directory must not be a symlink")
+    snap_path = _snapshot_path(snap_dir, snapshot_id)
+    if snap_path.is_symlink() or not snap_path.is_file() or snap_path.resolve().parent != snap_dir.resolve():
         raise SnapshotIntegrityError(f"Snapshot not found: {snapshot_id}")
     try:
         doc = json.loads(snap_path.read_text(encoding="utf-8"))
@@ -192,16 +204,22 @@ def verify_snapshot(
 ) -> dict[str, Any]:
     """Verify snapshot existence, internal payload_sha256, and optional milestone sha8 prefix."""
     doc = load_snapshot(config, snapshot_id)
+    if str(doc.get("snapshot_id") or "") != snapshot_id:
+        raise SnapshotIntegrityError(
+            f"Snapshot ID mismatch: file={snapshot_id!r} body={doc.get('snapshot_id')!r}"
+        )
     stored_sha = str(doc.get("payload_sha256") or "")
     computed_sha = _compute_payload_hash(doc)
     if not stored_sha or stored_sha != computed_sha:
         raise SnapshotIntegrityError(
             f"Snapshot {snapshot_id} tampered: stored={stored_sha[:12]} computed={computed_sha[:12]}"
         )
-    if expected_sha8 is not None and not stored_sha.startswith(str(expected_sha8)):
-        raise SnapshotIntegrityError(
-            f"Snapshot {snapshot_id} hash prefix mismatch: expected={expected_sha8} got={stored_sha[:8]}"
-        )
+    if expected_sha8 is not None:
+        exp = str(expected_sha8)
+        if not _SHA8_RE.fullmatch(exp) or not stored_sha.startswith(exp):
+            raise SnapshotIntegrityError(
+                f"Snapshot {snapshot_id} hash prefix mismatch: expected={exp!r} got={stored_sha[:8]}"
+            )
     return {
         "ok": True,
         "snapshot_id": snapshot_id,

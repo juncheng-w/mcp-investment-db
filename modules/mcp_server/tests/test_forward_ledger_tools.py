@@ -73,6 +73,26 @@ class TestForwardLedgerMcpTools(unittest.TestCase):
             blob = json.dumps(defs, ensure_ascii=False)
             self.assertIsNone(re.search(r"[\u4e00-\u9fff]", blob))
 
+            # Invalid claim draft MUST be rejected BEFORE freezing any snapshot file on disk
+            from modules.forward_ledger import resolve_snapshots_dir
+            bad_res = _rpc(
+                "propose_forward_claim",
+                {
+                    "scope": "ticker",
+                    "target_id": "ACME",
+                    "short_label": "Bad advice",
+                    "claim_text": "Strong buy now target price 200",
+                    "claim_type": "fundamental_metric",
+                    "prob_estimate": 0.62,
+                    "observable_metric": "SEC 10-Q",
+                    "falsification_rule": "Drops",
+                    "horizon_end_date": "2027-08-15",
+                    "reason_summary": "Should fail before snapshot",
+                },
+            )
+            self.assertTrue(bad_res.get("isError"))
+            self.assertFalse(resolve_snapshots_dir(cfg).exists())
+
             # Stage 1: propose_forward_claim creates pending proposal, NEVER writes logic_claims
             prop_res = _rpc(
                 "propose_forward_claim",

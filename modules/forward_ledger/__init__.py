@@ -13,7 +13,7 @@ from .models import (
     ForwardLedgerError,
     SnapshotIntegrityError,
 )
-from .propose import validate_and_build_claim_op
+from .propose import validate_and_build_claim_op, validate_forward_claim_draft
 from .report import build_forward_ledger_report, render_forward_ledger_markdown
 from .snapshot import (
     create_prod_snapshot,
@@ -43,5 +43,6 @@ __all__ = [
     "render_forward_ledger_markdown",
     "resolve_snapshots_dir",
     "validate_and_build_claim_op",
+    "validate_forward_claim_draft",
     "verify_snapshot",
 ]

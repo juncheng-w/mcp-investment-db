@@ -115,6 +115,18 @@ class ForwardLedgerTest(unittest.TestCase):
             with self.assertRaises(SnapshotIntegrityError):
                 verify_snapshot(cfg, snap1["snapshot_id"])
 
+            # Empty / invalid sha8 prefix & snapshot_id mismatch MUST fail
+            with self.assertRaises(SnapshotIntegrityError):
+                verify_snapshot(cfg, snap1["snapshot_id"], expected_sha8="")
+            with self.assertRaises(SnapshotIntegrityError):
+                verify_snapshot(cfg, snap1["snapshot_id"], expected_sha8="ZZZZZZZZ")
+            # Renamed copy fails snapshot_id match check
+            fake_id = snap1["snapshot_id"][:-8] + "deadbeef"
+            fake_path = snap_file.parent / f"{fake_id}.json"
+            fake_path.write_text(snap_file.read_text(encoding="utf-8"), encoding="utf-8")
+            with self.assertRaises(SnapshotIntegrityError):
+                verify_snapshot(cfg, fake_id)
+
     def test_unknown_ticker_and_virtual_clock_write_blocked(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             cfg = _make_cfg(Path(td))
@@ -197,6 +209,27 @@ class ForwardLedgerTest(unittest.TestCase):
             self.assertIn("Simple Hit Rate", md)
             self.assertIn("100.0%", md)
             self.assertNotIn(str(td), json.dumps(rep))
+
+            # kill_condition with review_date only (no horizon_end_date) passes validation
+            op_kc = validate_and_build_claim_op(
+                cfg,
+                **{
+                    **base_kwargs,
+                    "short_label": "MU CapEx surge guardrail",
+                    "claim_type": "kill_condition",
+                    "horizon_end_date": None,
+                    "review_date": "2027-03-31",
+                },
+            )
+            self.assertIsNone(op_kc["horizon_end_date"])
+            self.assertEqual(op_kc["review_date"], "2027-03-31")
+
+            # Cross-target snapshot binding (MU snapshot attached to V claim) MUST report integrity_status='failed'
+            cid_v = _seed_prod(cfg, "V")
+            create_claim(cfg, created_commit_id=cid_v, scope="ticker", target_id="V", clock=clk, **fields2)
+            rep_v = build_forward_ledger_report(cfg, scope="ticker", target_id="V", clock=clk)
+            self.assertEqual(rep_v["summary"]["integrity_failed"], 1)
+            self.assertEqual(rep_v["claims"][0]["integrity_status"], "failed")
 
 
 if __name__ == "__main__":

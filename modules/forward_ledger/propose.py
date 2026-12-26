@@ -21,10 +21,8 @@ def _check_no_investment_advice(field_name: str, text: str) -> None:
         )
 
 
-def validate_and_build_claim_op(
-    config: AppConfig,
+def validate_forward_claim_draft(
     *,
-    snapshot_meta: dict[str, Any],
     short_label: str,
     claim_text: str,
     claim_type: str,
@@ -33,12 +31,8 @@ def validate_and_build_claim_op(
     falsification_rule: str | None,
     horizon_end_date: str | None = None,
     review_date: str | None = None,
-    uncertainty_band: str | None = None,
-    extra_milestones: list[dict[str, str]] | None = None,
-    clock: ClockProtocol | None = None,
 ) -> dict[str, Any]:
-    """Validate strict falsifiability rules and return a logic_vcs-compatible claims_ops create item."""
-    clk = ensure_clock(clock)
+    """Validate claim draft inputs BEFORE freezing any immutable snapshot on disk."""
     ctype = str(claim_type or "").strip()
     if ctype not in FORWARD_CLAIM_TYPES:
         raise ForwardLedgerError(
@@ -84,6 +78,47 @@ def validate_and_build_claim_op(
     ):
         _check_no_investment_advice(fname, val)
 
+    return {
+        "short_label": clean_label,
+        "claim_text": clean_text,
+        "claim_type": ctype,
+        "prob_estimate": prob_estimate,
+        "observable_metric": obs,
+        "falsification_rule": fals,
+        "horizon_end_date": h_end,
+        "review_date": r_date,
+    }
+
+
+def validate_and_build_claim_op(
+    config: AppConfig,
+    *,
+    snapshot_meta: dict[str, Any],
+    short_label: str,
+    claim_text: str,
+    claim_type: str,
+    prob_estimate: float | None,
+    observable_metric: str | None,
+    falsification_rule: str | None,
+    horizon_end_date: str | None = None,
+    review_date: str | None = None,
+    uncertainty_band: str | None = None,
+    extra_milestones: list[dict[str, str]] | None = None,
+    clock: ClockProtocol | None = None,
+) -> dict[str, Any]:
+    """Validate strict falsifiability rules and return a logic_vcs-compatible claims_ops create item."""
+    clk = ensure_clock(clock)
+    draft = validate_forward_claim_draft(
+        short_label=short_label,
+        claim_text=claim_text,
+        claim_type=claim_type,
+        prob_estimate=prob_estimate,
+        observable_metric=observable_metric,
+        falsification_rule=falsification_rule,
+        horizon_end_date=horizon_end_date,
+        review_date=review_date,
+    )
+
     snap_id = str(snapshot_meta.get("snapshot_id") or "").strip()
     snap_sha = str(snapshot_meta.get("payload_sha256") or "").strip()
     snap_as_of = str(snapshot_meta.get("as_of_date") or clk.as_of_date())[:10]
@@ -95,17 +130,17 @@ def validate_and_build_claim_op(
 
     raw_op: dict[str, Any] = {
         "op": "create",
-        "short_label": clean_label,
-        "claim_text": clean_text,
-        "claim_type": ctype,
+        "short_label": draft["short_label"],
+        "claim_text": draft["claim_text"],
+        "claim_type": draft["claim_type"],
         "horizon_start_date": snap_as_of,
-        "horizon_end_date": h_end,
-        "review_date": r_date,
+        "horizon_end_date": draft["horizon_end_date"],
+        "review_date": draft["review_date"],
         "milestones": milestones,
-        "prob_estimate": prob_estimate,
+        "prob_estimate": draft["prob_estimate"],
         "uncertainty_band": uncertainty_band,
-        "observable_metric": obs,
-        "falsification_rule": fals,
+        "observable_metric": draft["observable_metric"],
+        "falsification_rule": draft["falsification_rule"],
     }
     # Cross-check against logic_vcs SSOT validator before returning to callers.
     try:

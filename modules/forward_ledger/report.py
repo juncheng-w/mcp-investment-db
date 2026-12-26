@@ -95,6 +95,7 @@ def build_forward_ledger_report(
         include_resolved=True,
         limit=500,
     )
+    truncated = len(raw_claims) >= 500
 
     entries: list[dict[str, Any]] = []
     counts: dict[str, int] = defaultdict(int)
@@ -114,9 +115,18 @@ def build_forward_ledger_report(
         source_kind = None
         try:
             ver = verify_snapshot(config, snap_id, expected_sha8=sha8)
+            snap_doc = ver["snapshot"]
+            if (str(snap_doc.get("scope") or ""), str(snap_doc.get("target_id") or "")) != (
+                str(c.get("scope") or ""),
+                str(c.get("target_id") or ""),
+            ):
+                raise SnapshotIntegrityError(
+                    f"Snapshot {snap_id} belongs to {snap_doc.get('scope')}:{snap_doc.get('target_id')}, "
+                    f"not {c.get('scope')}:{c.get('target_id')}"
+                )
             integrity_ok += 1
-            code_git_sha = ver["snapshot"].get("code_git_sha")
-            source_kind = ver["snapshot"].get("source_kind")
+            code_git_sha = snap_doc.get("code_git_sha")
+            source_kind = snap_doc.get("source_kind")
         except SnapshotIntegrityError as exc:
             integrity_failed += 1
             integrity_status = "failed"
@@ -179,6 +189,7 @@ def build_forward_ledger_report(
             "hit_rate": hit_rate,
             "integrity_ok": integrity_ok,
             "integrity_failed": integrity_failed,
+            "truncated": truncated,
         },
         "breakdowns": {
             "by_scope": _compute_bucket_stats(entries, "scope"),
@@ -200,6 +211,11 @@ def render_forward_ledger_markdown(report: dict[str, Any]) -> str:
         f"- **Simple Hit Rate**: `{hit_txt}` | **Snapshot Integrity**: OK `{s['integrity_ok']}` / Failed `{s['integrity_failed']}`",
         "",
     ]
+    if s.get("truncated"):
+        lines.extend([
+            "> **Warning**: Underlying `logic_claims` scan reached the 500-row cap; older forward claims may be omitted.",
+            "",
+        ])
     if not report["claims"]:
         lines.append("_No forward-ledger claims recorded yet. Freeze a snapshot and confirm a claim to begin tracking._")
         return "\n".join(lines) + "\n"

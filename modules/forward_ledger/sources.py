@@ -243,7 +243,7 @@ def _capture_prod_intel_pot(config: AppConfig, as_of: str, lookback_days: int = 
             "SELECT fact_id, substr(published_at, 1, 10) AS pub_day "
             "FROM atomic_facts "
             "WHERE substr(published_at, 1, 10) >= ? AND substr(published_at, 1, 10) <= ? "
-            "ORDER BY published_at ASC, fact_id ASC",
+            "ORDER BY published_at DESC, fact_id ASC",
             (start_day, as_of),
         ).fetchall()
         pub_days = sorted({str(r["pub_day"]) for r in rows if r["pub_day"]})
@@ -262,9 +262,9 @@ def _capture_prod_intel_pot(config: AppConfig, as_of: str, lookback_days: int = 
             "fact_count": len(fids),
             "fact_ids": fids[:50],
             "note": (
-                "Partial intel coverage (<90d); fact_ids reflect strictly available PoT world facts."
+                "Partial intel coverage (<90d); fact_ids reflect newest available PoT intel facts (world-domain filtering pending schema column)."
                 if covered_days < lookback_days
-                else "Full window covered."
+                else "Full window covered; fact_ids reflect newest 50 PoT intel facts."
             ),
         }
     finally:
