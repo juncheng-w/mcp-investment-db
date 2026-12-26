@@ -6,9 +6,9 @@
 
 ## 1. Current Focus（当前聚焦 — V3.0 启动）
 
-- **Last Verified Baseline**：`v3.5.0`（V2.0 基线 `v2.4.0` 稳定运行；V3.5 完成 `RFC-014` 盲测口径诚实化、溯源 Schema `2.0.0`、轻量消融与生产实盘通用前向台账 `modules/forward_ledger/`，22 套件 / 334+ 单测全绿）
-- **Current Phase**：**V3.5 — 盲测口径诚实化与生产实盘前向预测台账（待 Owner 确认首批实盘前向 claim 概率与证伪线）**
-- **Active RFC**：`无`（[RFC-014](rfcs/RFC-014-v3-5-eval-honesty-and-prod-forward-ledger.md) 已结项 `Completed`，零锁区零依赖，`ADR-039`）
+- **Last Verified Baseline**：`v3.6.0`（V2.0 `v2.4.0` 与 V3.5 `v3.5.0` 稳定运行；V3.6 完成 `RFC-015` 模块化声明式活卡片 `modules/live_cards/`、18 条天气站序列扩容、私有路由骨牌撞击、MCP 4 工具、前端 `#cards` 与 K 线叠加，23 套件全绿）
+- **Current Phase**：**V3.6 — 声明式活卡片（Live Cards）与实盘哨兵闭环（首批两张实弹卡片已上线值守）**
+- **Active RFC**：`无`（[RFC-015](rfcs/RFC-015-live-cards-and-market-pulse.md) 已结项 `Completed`，零锁区零依赖，`ADR-040`）
 - **Active Branch**：`main`
 
 ---
@@ -24,7 +24,12 @@
 | `RFC-014-S1` | 盲测正名 + `--independent-blind` 无基线锚定 LLM 真盲测与实跑（[RFC-014](rfcs/RFC-014-v3-5-eval-honesty-and-prod-forward-ledger.md)） | `DONE` | `modules/cycle_reasoner/`, `modules/intel_hub/`, `modules/pipelines/`, `modules/web_console/` | 0-LLM 8/8 零回归；实测 `restraint 1/3`, `tier_agree 0.8085`, `leak=0` | `8301276` |
 | `RFC-014-S2` | 填装溯源契约 Schema `2.0.0` + `audit.py` 轻量消融（`full`/`no_hindsight`/`filing_only`） | `DONE` | `modules/causal_ontology/`, `modules/cycle_reasoner/` | 11 条 `10-K/20-F` 核验引用、20/31 推断；pre-`2.0.0` 已删 | `b2807c8` |
 | `RFC-014-S3` | 生产实盘通用前向预测台账（`L2 modules/forward_ledger/` + MCP/Web 只读面板双轨接入） | `DONE` | `modules/forward_ledger/`, `modules/logic_vcs/claims_validation.py`, `modules/mcp_server/`, `modules/web_console/`, `scripts/gates/` | 零锁区零改 `contracts/`；修 `milestones_json` 丢失 bug | `8b3b0a3` |
-| `RFC-014-S4` | 删旧、异脑红队审查（`2148bf7f`）、诚实校准文档与 `ADR-039` 归档 | `DONE` | `docs/`, `ARCHITECTURE.md`, `ROADMAP.md`, `DECISIONS.md` | 1 HIGH / 6 MED / 低权已全修；22 套件 PASS、重启验活 | *HEAD* |
+| `RFC-014-S4` | 删旧、异脑红队审查（`2148bf7f`）、诚实校准文档与 `ADR-039` 归档 | `DONE` | `docs/`, `ARCHITECTURE.md`, `ROADMAP.md`, `DECISIONS.md` | 1 HIGH / 6 MED / 低权已全修；22 套件 PASS、重启验活 | `008bd23`..`abd7c53` |
+| `RFC-015-S1` | 天气站 18 条跨资产/ETF 序列扩容与同步 + `live_cards` 核心/AST 求值/市场脉搏/隔离门禁（[RFC-015](rfcs/RFC-015-live-cards-and-market-pulse.md)） | `DONE` | `modules/macro_ingestor/`, `modules/live_cards/`, `scripts/gates/` | 18/18 实库同步；零 `eval`；缺值报 `unverified` | `5a0f7fc` |
+| `RFC-015-S2` | `domino_matcher` 私有骨牌撞击 + 4 步价格-叙事归因 + `pipelines` 接入 `live_cards_refresh` | `DONE` | `modules/live_cards/`, `modules/pipelines/` | `privacy_scope="private"`；双字段对账；`runner.py` 797L | `f883a89` |
+| `RFC-015-S3` | MCP 4 工具（`live_cards_tools.py`）+ `LiveCardsOverlayProvider`（Lab 硬隔离） | `DONE` | `modules/mcp_server/`, `modules/live_cards/`, `modules/cycle_cockpit/` | 两段式 `propose→confirm→commit`；Lab 返回空 | `aac3f25` |
+| `RFC-015-S4` | 前端 `#cards` 视图、`cards_api.py` + 两张真实样板卡片挂载与 AI 骨牌实弹验真 | `DONE` | `modules/web_console/` | `api.py` 490L；HTML 全转义；实测命中 `17/60` 零幻觉 | `5b63050` |
+| `RFC-015-S5` | 异脑红队审查（`4b2a8b3e`）全量修复 + 文档与 `ADR-040` 归档 + `v3.6.0` 上线 | `DONE` | `modules/live_cards/`, `modules/web_console/`, `docs/` | 3 HIGH / 7 MED / 关键 LOW 已修；23 套件全绿、重启验活 | *HEAD* |
 
 > 状态枚举：`TODO` / `IN_PROGRESS` / `IN_REVIEW` / `DONE` / `BLOCKED`
 
@@ -33,13 +38,14 @@
 ## 3. Session Handoff Notes（新对话接力备忘）
 
 - **刚刚完成了什么**：
-  - 完成 **[RFC-014](rfcs/RFC-014-v3-5-eval-honesty-and-prod-forward-ledger.md) / V3.5.0（`ADR-039`）**：① 盲测正名与 `--independent-blind` 无锚定真盲测实跑（`cycle_eval_20261226_024641`：`restraint 1/3`、`avg_tier_agreement 0.8085`、`leak=0`），修复小数年份误报与 `macro_*` `fact_id` 年份泄露；② `causal_ontology` Schema `2.0.0` 必填溯源契约与 3 组轻量消融（`pack_audit_latest`：`20/31` 缺 `revenue_share`、`no_hindsight 0/8`、`filing_only 1/8`、AMD 915d/NVDA 210d 空窗）；③ 落地 `L2 modules/forward_ledger/` 生产通用前向台账 + MCP 两段式工具 + Web `#horizon/ledger` 只读面板（并顺带修复 `claims_validation.py` 二次校验静默丢弃 `milestones_json` 的存量 bug）；④ 完成独立红队审查（`2148bf7f`）全部 HIGH/MED 修复。
-  - 完成 **[RFC-013](rfcs/RFC-013-v3-4-klinecharts-multi-pane-and-overlays.md)（`ADR-038`）** 与 **[RFC-012](rfcs/RFC-012-v3-4-cycle-cockpit-and-shared-timeline.md)（`ADR-037`）**。
+  - 完成 **[RFC-015](rfcs/RFC-015-live-cards-and-market-pulse.md) / V3.6.0（`ADR-040`）**：① `macro_ingestor/catalog.json` 新增并同步 18 条 `market` 域天气站序列（总计 34 条）；② 落地 `L2 modules/live_cards/`（5 积木 + 纯 AST 白名单 + 快照回滚 + 市场脉搏 + 私有路由骨牌撞击器 + 4 步归因）；③ 接入 `pipelines`（`live_cards_refresh`）、`mcp_server`（4 工具两段式挂载）、`cycle_cockpit`（`LiveCardsOverlayProvider` 仅 Live 模式）与前端 `#cards` 视图；④ 实弹挂载《一月做空计划》（`jan_2027_short_playbook`）与《AI 形式化验证 → 网安骨牌链》（`ai_formal_verification_cybersec_chain`，AI 骨牌命中 `17/60` 条真实事实、`0` 幻觉、`0` 极性冲突，骨牌 1–3 `confirmed`）；⑤ 完成独立红队审查（`4b2a8b3e`）全部 3 HIGH（URL `_sanitize` 误损、跨卡回滚前缀碰撞、过期 `base_revision` 覆写）+ 7 MED（异步 AI 刷新、`sha256` 确定性 Inbox ID、`checked_fact_ids` 去重缓存、结构化买卖词/投影校验、`selected_ids` 过滤、K 线指数深链接、`overlay` 注释校准）+ LOW（`0.0` 排序、量比阈值一致、symlink 检查、CLI 路径边界）修复。
+  - 完成 **[RFC-014](rfcs/RFC-014-v3-5-eval-honesty-and-prod-forward-ledger.md) / V3.5.0（`ADR-039`）**。
   - *历史已结档切片（V2.0–V3.2+、`3.3-pre`）已归档至 [BOARD_ARCHIVE.md](BOARD_ARCHIVE.md)。*
 - **下一步入口**：
-  1. Owner 审阅首批 3 条生产实盘前向 claim 草案（`MU` / `V` / `ORCL`），拍板概率与证伪线后通过 `propose_forward_claim` → `commit_owner_note_update` 入账；浏览器强刷查看 `#horizon/ledger` 只读面板；
-  2. 决定是否将 `main` 与 `v3.5.0` Tag 推送至 `origin`；
-  3. 后续按需规划：`TD-007`（`emerging` 闭环）或 **引擎 V2 RFC**（补历史分部硬数据、去事后正则、采用不含 `2024-06` 的干净样本外集）。
+  1. 浏览器强刷访问 `#cards` 体验两张实弹活卡片（赶在 `2027-01-05` JOLTS + ANT 解禁与 `01-08` 非农前值守），并用外部 AI 调用 `get_live_cards(include_market_pulse=true)` 实战复盘；
+  2. 将 `live_cards_refresh` 挂入每日 `06:30` 定时计划（可选开 `with_ai=true` 自动盯骨牌）；
+  3. 决定是否将 `main` 与 `v3.6.0` Tag 推送至 `origin`；
+  4. 后续按需规划：World Info 动态卡片上下文注入（`ROADMAP.md` Next #2）或 `TD-007`（`emerging` 闭环）。
 - **明确提醒**：
   - `TSM` 为台湾 FPI（`20-F`），仅含 `8` 条年度 XBRL（`2018-04-19..2025-04-17`，无季度 XBRL）；`AVGO` 因 2018 年迁册主体变更，财报自 `2018-06-14` 起；`INTC` 早期（2017–2020）`CapEx/Dep` 异常偏高（`33x–71x`），`3.0-S3` 读取时须保留数据注释与防畸值逻辑。
   - V2.0 生产实盘（`harness-mcp`、`daily_patrol`、`04_owner_notes/`、`logic_vcs.sqlite`）完全未动，保持独立稳定运行。

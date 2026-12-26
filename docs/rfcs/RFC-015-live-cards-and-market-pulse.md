@@ -1,6 +1,6 @@
 # RFC-015：模块化声明式活卡片（Live Cards）、天气站市场脉搏与 MCP 双轨协同闭环
 
-- **状态**：`In Progress`
+- **状态**：`Completed`
 - **目标版本（Target Release）**：`v3.6.0`
 - **提出日期**：2026-12-26
 - **所属里程碑**：V3.6 — 将系统从「静态历史基建 + 死板数据库表单」拉回**实盘持久运行的活研究哨兵与外部 AI 协同闭环**，落地 [RFC-012](RFC-012-v3-4-cycle-cockpit-and-shared-timeline.md) / [ADR-037](../adr/ADR-037-v3-4-cycle-cockpit-and-research-lenses.md) 预留的四大认知视角之 **`Cards`（模块化卡片）**
@@ -153,7 +153,7 @@ data/04_owner_notes/_live_cards/
 
 | 涉及实体 | 消费者文件 / 模块 | 影响类型（读/写/校验/Prompt/UI） | 本 RFC 处理方案（对应哪个 Slice） |
 | :--- | :--- | :--- | :--- |
-| **`MacroSeries`** | `modules/macro_ingestor/catalog.json` | 配置扩展（只增不改） | **Slice 1**：新增 17 条 `market` 域宽基/等权/板块 ETF/黄金/加密日线序列，既有 16 条零改动 |
+| **`MacroSeries`** | `modules/macro_ingestor/catalog.json` | 配置扩展（只增不改） | **Slice 1**：新增 18 条 `market` 域宽基/等权/板块 ETF/黄金/加密日线序列（总计 34 条），既有 16 条零改动 |
 | **`MacroSeries`** | `modules/intel_hub/macro_bridge.py`、`modules/logic_vcs/rule_evaluator.py` | 只读消费 | **无需修改**：`macro_bridge` 按白名单/领域过滤且 `world_only` 自动忽略 `market` 序列；`rule_evaluator` 按显式 `series_key` 查库，新增序列零干扰 |
 | **`LiveCard` / `MarketPulse`**（新增核心实体） | `modules/live_cards/*` | 新建 L2 共享底座（读/写/校验/Prompt） | **Slice 1 & Slice 2**：建立终局 Schema、AST 求值器、存储与提案、市场脉搏、骨牌撞击器与异动归因 |
 | **`LiveCard`（隔离门禁）** | `scripts/gates/isolation.py` | AST 架构隔离校验 | **Slice 1**：将 `live_cards` / `modules.live_cards` 加入 `L0_FORBIDDEN_IMPORTS`、`L1_FORBIDDEN_IMPORTS` 与 `CLOCK-ISO` 裸墙钟检查集合 |
@@ -170,7 +170,7 @@ data/04_owner_notes/_live_cards/
 
 ### Slice 1：天气站跨资产扩容 + `live_cards` 核心底座、安全表达式引擎与市场脉搏（纯 0-LLM）
 - **本步只做什么**：
-  1. 在 `modules/macro_ingestor/catalog.json` 追加 17 条天气站跨资产/ETF 序列（运行一次 `macro_ingestor sync` 验证 Yahoo 429 兜底与实库入库）；
+  1. 在 `modules/macro_ingestor/catalog.json` 追加 18 条天气站跨资产/ETF 序列（运行一次 `macro_ingestor sync` 验证 Yahoo 429 兜底与实库入库）；
   2. 新建 `modules/live_cards/{__init__,models,expr_eval,store,market_pulse,evaluator,__main__}.py`：
      - 终局 Schema 校验、两段式提案/提交/人类直写/历史回滚；
      - 纯 AST 白名单安全表达式引擎（零 `eval`）；
@@ -182,7 +182,7 @@ data/04_owner_notes/_live_cards/
   - 严禁使用 `eval()` / `exec()` / `compile()` 动态执行表达式；
   - 严禁把缺失指标静默当作 `0.0` 求值，必须返回 `unverified` 并记录缺失变量；
   - 严禁在 `live_cards` 中裸调 `datetime.now()` / `date.today()`，必须注入 `ResearchClock` 且 `VIRTUAL` 模式禁写生产；
-  - 严禁对 17 条新序列省略 `epistemic_domain` / `instrument_kind` 本体元数据。
+  - 严禁对 18 条新序列省略 `epistemic_domain` / `instrument_kind` 本体元数据。
 - **验收标准**：
   - 离线单测覆盖：合法卡片创建/修改/回滚、AST 表达式正常求值 + 恶意注入拦截（`__import__`/属性访问/除零）+ 缺失变量 `unverified` + `VIRTUAL` 时钟写阻断 + `market_pulse` 正常与缺数据降级；
   - 真实库实跑 `python3 -m modules.live_cards pulse` 能输出真实 2026-12 跨资产快照、广度剪刀差与库内多空脆弱性画像。
@@ -211,7 +211,7 @@ data/04_owner_notes/_live_cards/
      - `get_live_cards`（读取活跃/归档卡片全文、最新求值状态、骨牌命中证据与可选 `include_market_pulse=true` 全局市场结构脉搏）；
      - `propose_live_card`（校验草案并写 `_proposals/`，返回 diff 预览与模拟首轮求值预览，不写正式卡片）；
      - `commit_live_card`（核验 Owner 明确确认后原子挂载/更新/归档，留存 `history/` 快照并立即求值）；
-  2. 新增 `modules/live_cards/overlay_provider.py`（实现 `CockpitOverlayProvider`），注册至 `modules/cycle_cockpit/overlays.py::default_overlay_registry()`，仅在 `mode="live"` 下将活跃卡片的参考位/区间带与催化/骨牌标记投影至 K 线复盘舱（`mode="lab"` 严格零触碰）。
+  2. 新增 `modules/live_cards/overlay_provider.py`（实现 `CockpitOverlayProvider`），注册至 `modules/cycle_cockpit/overlays.py::default_overlay_registry()`，仅在 `mode="live"` 下将活跃卡片的参考位/区间带投影至 K 线复盘舱（`mode="lab"` 严格零触碰；`project_catalysts`/`project_dominoes` 预留字段待 Overlay 日期标记契约扩展）。
 - **允许触碰路径**：`modules/mcp_server/{live_cards_tools.py,tools/registry.py,tests/}`、`modules/live_cards/overlay_provider.py`、`modules/cycle_cockpit/{overlays.py,tests/}`
 - **反偷懒红线**：
   - `propose_live_card` 严禁直接修改正式卡片；`commit_live_card` 严禁跳过确认与快照备份；
@@ -254,12 +254,12 @@ data/04_owner_notes/_live_cards/
 - **旧路径退场时间点**：本特性为增量新域（补齐 RFC-012 预留的 `#cards` 视角），不替代既有 `logic_vcs` / `forward_ledger` / `04_owner_notes/*.md`，无双轨僵尸代码遗留；若未来验证活卡片体验全面优于旧 `forward_ledger` 表单，再另行评估迁移。
 - **生产回滚方案**：
   - 所有活卡片数据完全隔离在独立子目录 `data/04_owner_notes/_live_cards/`，不修改 `metrics.sqlite` 或 `logic_vcs.sqlite` 表结构；
-  - `macro_series.sqlite` 为只追加（append-only）观测库，新增 17 条序列与既有 16 条主键隔离；
+  - `macro_series.sqlite` 为只追加（append-only）观测库，新增 18 条序列与既有 16 条主键隔离；
   - 若需回滚，直接 `git revert` 对应提交并重启 `harness-mcp` 即可 100% 无损恢复至 `v3.5.0`。
 - **主机资源评估**：
   - **零新增常驻进程**（复用 `harness-mcp.service` 与既有 `harness-tracker.timer` 15m 单并发调度器）；
   - **零新增第三方依赖**，内存增量极小（单次刷新串行读取 JSON/SQLite，远低于 `MemoryMax=512M` 红线）；
-  - 17 条新 Yahoo 日线序列由既有单并发 `macro_ingestor` 串行拉取并带 `curl --http2` 429 兜底，不触发并发抓取风险。
+  - 18 条新 Yahoo 日线序列由既有单并发 `macro_ingestor` 串行拉取并带 `curl --http2` 429 兜底，不触发并发抓取风险。
 
 ---
 
