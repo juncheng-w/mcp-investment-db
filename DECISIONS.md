@@ -38,6 +38,7 @@
 | `ADR-035` | 2026-12-25 | Accepted | 落地 V3.3 `cycle_reasoner` 四跳因果引擎、12+3 严格 PoT 业务版图包与 8 检查点双轨盲测（0-LLM 基线 `restraint 3/3`, `leak=0`, 零锁区零依赖） | [ADR-035](docs/adr/ADR-035-v3-3-causal-bottleneck-and-blind-reasoning.md) |
 | `ADR-036` | 2026-12-25 | Accepted | 落地 L0 三轴时间/粒度契约（`time_contract`）与 L2 单并发 SQLite 任务时间表（15m 心跳、`503/429` 自动退避、全局锁、前端页签，零锁区零依赖） | [ADR-036](docs/adr/ADR-036-unified-time-contract-and-task-scheduler.md) |
 | `ADR-037` | 2026-12-26 | Accepted | 落地 V3.4 `cycle_cockpit` 三舱同轴只读投影、离线 `lightweight-charts@4.2.3` 与「四大认知视角」深链接路由（零锁区、零外网 CDN） | [ADR-037](docs/adr/ADR-037-v3-4-cycle-cockpit-and-research-lenses.md) |
+| `ADR-038` | 2026-12-26 | Accepted | 复盘舱升级离线 `KLineCharts v9.8.12` 原生多窗格与 0px SVG 同步（删除旧库），并定型 L2 只读外部 Overlay / 自定义均线契约（零锁区、零 CDN） | [ADR-038](docs/adr/ADR-038-klinecharts-multi-pane-and-overlay-contract.md) |
 
 ---
 

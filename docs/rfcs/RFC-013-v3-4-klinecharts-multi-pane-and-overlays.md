@@ -1,6 +1,6 @@
 # RFC-013：V3.4 复盘舱升级 KLineCharts 多窗格底座与外部参考位 / 自定义均线契约
 
-- **状态**：`In Progress`
+- **状态**：`Completed`
 - **目标版本（Target Release）**：`v3.4.1`（全部切片验收合入 `main` 后由 Owner 决定打 Tag）
 - **提出日期**：2026-12-26
 - **所属里程碑**：V3.4 周期级可视化复盘舱深化（为后续 `Quant` 量化可视化透镜共建统一 K 线引擎，见 [ROADMAP.md](../../ROADMAP.md) 与 [ADR-037](../adr/ADR-037-v3-4-cycle-cockpit-and-research-lenses.md)）
@@ -283,3 +283,23 @@
 - **开源前端依赖审批（`ADR-024`）**：`[x] 同意将离线前端 K 线库由 lightweight-charts@4.2.3 替换为 KLineCharts（Apache-2.0，零外网 CDN）`
 - **锁区解锁授权（如适用）**：`不适用（本 RFC 零锁区触碰）`
 - **补充意见**：2026-12-26 Owner 拍板同意 RFC-013，确认默认外部只读目录 `data/03_curated_kb/chart_overlays/<SYMBOL>.json` 及主图均线默认预设（`无` / `MA(20,60,120)` / `EMA(12,26)` + 自定义周期）。
+
+---
+
+## 8. 结项实测与验收记录（2026-12-26）
+
+- **离线图表引擎锁定**：`klinecharts@9.8.12`（`Apache-2.0`，`unpkg:klinecharts@9.8.12/dist/umd/klinecharts.min.js`，`205,462` 字节，SHA-256 `a8c3ba3a681e8a5a09eff69dd7727efdac7e50ccb0e8e025230c5fbadf8c0147`，零 `fetch(`/`XMLHttpRequest`/`WebSocket`），旧 `lightweight-charts.standalone.production.js` 已删除。
+- **分支提交记录**：
+  - `0c56c96`（S1）：新增 `modules/cycle_cockpit/overlays.py`、`projection.py` 多基本面副图与 `cockpit_api.py` 参数扩展及单测；
+  - `04bf90b`（S2）：离线替换 `klinecharts.min.js`、更新 `VENDOR_MANIFEST.json` 与 `index.html`、新增 `cockpit_kline_plugins.js`；
+  - `a566147`（S3）：拆分为 `cockpit_svg_panes.js`（`293L`）与 `cockpit_panes.js`（`418L`）、升级 `cockpit_view.js`（`451L`）与 CSS；
+  - 红队修复提交（S4）：修复 `f02730cf` 全部实质问题。
+- **独立红队审查（`f02730cf`）已全修**：
+  - **HIGH**：日频 `custom_series` 在周/月线改用 PoT LOCF 对齐（`alignPointsToBars`）；显式解析 `dataIndex` 避开 KLineCharts `ft()` 末端贴靠 `n-2` 与同桶区间消失；跨 Provider 命名空间去重与 `duplicate_level_id` 提示；
+  - **MED**：捕获 `UnicodeDecodeError` 防损坏非 UTF-8 JSON 崩溃；修正 `onCrosshairChange` 优先 `realX` 且离场隐藏；对齐 `meta.as_of = overlay_cutoff` 并附 `meta.price_as_of`；修复 `time_studio_view.js` 子标签 `.btn-primary` 高亮；`<= 0` 值禁用对数坐标防 `Math.log` NaN；
+  - **LOW & 边界单测**：`??` 替代 `||` 与单点圆点绘制、符号链接/路径穿越/非 UTF-8/`end_date < start_date`/`start_date > as_of`/布尔/`0`/`NaN`/相等区间/`locked: false` 强制锁定、独立 `time > as_of` 与 `world`/`observed` 拒收、跨源重复 ID 单测全补齐；模式切换自动兜底过期 `symbol`、空基本面不占副图高度。
+- **门禁与真实数据烟雾验证**：
+  - `scripts/verify.py`：**5 项静态门禁 + 21 套件 / 325 单测全 PASS**（全 JS `< 500L`、零 `lightweight-charts` 代码残留、零外网 CDN）；
+  - `lab NVDA (weekly, 2 sub-panes)`：`bars=522, funds=['revenue_yoy','gross_margin'], bands=8, units=4, abs_leak=False`；
+  - `lab index.ndx (daily)`：`bars=2514, funds=[], bands=8, abs_leak=False`；
+  - `live V (weekly)`：`bars=522, funds=['revenue_yoy'], bands=1, claims=2, abs_leak=False`。
