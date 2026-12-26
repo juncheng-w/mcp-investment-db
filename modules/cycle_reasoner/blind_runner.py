@@ -79,8 +79,21 @@ def _build_company_bijection(company_ids: list[str]) -> tuple[dict[str, str], di
     return forward, reverse
 
 
-def _build_anonymizer(facts: list[dict[str, Any]], base_year: int) -> TextAnonymizer:
+def _build_anonymizer(
+    facts: list[dict[str, Any]],
+    base_year: int,
+    *,
+    graph: CausalGraph | None = None,
+) -> TextAnonymizer:
     entities: list[str] = list(_EXTRA_BRAND_TOKENS)
+    protected_brands = {t.lower() for t in _EXTRA_BRAND_TOKENS} | {t.lower() for t in ALL_LAB_TICKERS}
+    graph_label_words: set[str] = set()
+    if graph is not None:
+        for node in graph.nodes.values():
+            for w in re.findall(r"[A-Za-z]{3,}", str(node.label or "")):
+                wl = w.lower()
+                if wl not in protected_brands:
+                    graph_label_words.add(wl)
     texts: list[str] = []
     for f in facts:
         texts.append(str(f.get("one_line_fact") or ""))
@@ -89,9 +102,28 @@ def _build_anonymizer(facts: list[dict[str, Any]], base_year: int) -> TextAnonym
         except json.JSONDecodeError:
             ents = []
         if isinstance(ents, list):
-            entities.extend(str(e) for e in ents if str(e).strip())
+            for e in ents:
+                es = str(e).strip()
+                if not es:
+                    continue
+                if " " not in es and es.lower() in graph_label_words:
+                    continue
+                entities.append(es)
     anon = TextAnonymizer(base_year=base_year, entities=entities)
     anon.harvest_from_texts(texts)
+    # Remove any single-word entity harvested from raw text that collides with company-free graph labels
+    drop_keys = [k for k in anon.entity_to_token if " " not in k and k.lower() in graph_label_words]
+    if drop_keys:
+        for k in drop_keys:
+            tok = anon.entity_to_token.pop(k, None)
+            if tok:
+                anon.token_to_entity.pop(tok, None)
+        anon._sorted_keys = sorted(anon.entity_to_token.keys(), key=len, reverse=True)
+        cs_keys = [k for k in anon._sorted_keys if len(k) <= 4 and k.isupper() and k.isalpha()]
+        ci_keys = [k for k in anon._sorted_keys if not (len(k) <= 4 and k.isupper() and k.isalpha())]
+        anon._ci_lookup = {k.lower(): anon.entity_to_token[k] for k in ci_keys}
+        anon._cs_pattern = re.compile(r"(?<!\w)(" + "|".join(re.escape(k) for k in cs_keys) + r")(?!\w)") if cs_keys else None
+        anon._ci_pattern = re.compile(r"(?<!\w)(" + "|".join(re.escape(k) for k in ci_keys) + r")(?!\w)", re.IGNORECASE) if ci_keys else None
     return anon
 
 
@@ -285,7 +317,7 @@ def run_cycle_dual_track_eval(
             )
             raw_facts.extend(world_macro_facts)
 
-        anon = _build_anonymizer(raw_facts, base_year=int(cutoff[:4]))
+        anon = _build_anonymizer(raw_facts, base_year=int(cutoff[:4]), graph=g)
 
         # Named track (uses exact shared raw_facts set)
         named = run_checkpoint_reasoning(

@@ -173,6 +173,25 @@ class SynthesizerAndBlindTest(unittest.TestCase):
             self.assertEqual(summary["checkpoints"][0]["top5_overlap"], 5)
             self.assertEqual(fake_llm.calls, 2)
 
+    def test_foundation_label_word_does_not_false_positive_leak_scanner(self) -> None:
+        from modules.cycle_reasoner.blind_runner import _build_anonymizer, _scan_for_leaks
+        g = load_default_causal_graph()
+        facts = [
+            {
+                "one_line_fact": "The Linux Foundation announced a new open specification.",
+                "entities_json": '["Linux Foundation", "Foundation"]',
+            }
+        ]
+        anon = _build_anonymizer(facts, base_year=2023, graph=g)
+        masked = anon.anonymize(facts[0]["one_line_fact"])
+        self.assertNotIn("Linux Foundation", masked)
+        # Company-free physical node label containing "Foundation" MUST pass leak scan cleanly
+        _scan_for_leaks(
+            "Frontier Foundation Model Training Compute Demand",
+            {"NVDA": "Company_A"},
+            anon=anon,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
