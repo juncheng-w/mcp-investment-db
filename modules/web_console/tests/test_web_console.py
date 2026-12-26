@@ -76,7 +76,7 @@ class TestWebConsoleSlice1(unittest.TestCase):
         self.assertEqual(hdrs.get("X-Content-Type-Options"), "nosniff")
         self.assertIn("no-store", hdrs.get("Cache-Control", ""))
         self.assertIn(b"viewRegistry", body)
-        self.assertRegex(body, rb"horizon_view\.js\?v=[0-9a-f]{10}")
+        self.assertRegex(body, rb"time_studio_view\.js\?v=[0-9a-f]{10}")
 
         st_css, mime_css, _, _ = serve_static_asset("styles/tokens.css")
         self.assertEqual(st_css, 200)
@@ -229,6 +229,24 @@ class TestWebConsoleSlice1(unittest.TestCase):
         self.assertNotIn("sqlite3", hapi_txt)
         self.assertNotIn("owner_notes_dir", hapi_txt)
         self.assertNotIn("SELECT ", hapi_txt.upper())
+
+        # 6. Check offline vendor bundle integrity (SHA-256 + zero runtime network APIs)
+        manifest_path = static_dir / "vendor" / "VENDOR_MANIFEST.json"
+        self.assertTrue(manifest_path.is_file(), "Missing static/vendor/VENDOR_MANIFEST.json")
+        import hashlib
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        vendor_file = static_dir / "vendor" / str(manifest["file"])
+        self.assertTrue(vendor_file.is_file(), f"Missing vendor bundle: {vendor_file}")
+        raw_vendor = vendor_file.read_bytes()
+        self.assertEqual(hashlib.sha256(raw_vendor).hexdigest(), manifest["sha256"])
+        self.assertEqual(len(raw_vendor), int(manifest["bytes"]))
+        v_txt = raw_vendor.decode("utf-8")
+        for net_tok in ("fetch(", "XMLHttpRequest", "WebSocket"):
+            self.assertNotIn(net_tok, v_txt, f"Vendor bundle contains runtime network API {net_tok!r}")
+        st_v, mime_v, body_v, _hdrs_v = serve_static_asset(f"vendor/{manifest['file']}")
+        self.assertEqual(st_v, 200)
+        self.assertIn("javascript", mime_v)
+        self.assertEqual(body_v, raw_vendor)
 
         # 5. Lexer-aware bracket/brace/paren balance check across JS files (no node binary on host)
         def _strip_js_non_code(text: str) -> str:

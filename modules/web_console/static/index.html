@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/ui/assets/styles/entity_view.css" />
   <link rel="stylesheet" href="/ui/assets/styles/pipelines_view.css" />
   <link rel="stylesheet" href="/ui/assets/styles/history_view.css" />
+  <link rel="stylesheet" href="/ui/assets/styles/cockpit_view.css" />
 </head>
 <body>
 <div class="wrap">
@@ -36,6 +37,7 @@ const CSRF_SECRET = __CSRF_JSON__;
 const AUTH_REQUIRED = __AUTH_REQ_JSON__;
 window.__HARNESS_UI_BOOT__ = { csrfSecret: CSRF_SECRET, authRequired: AUTH_REQUIRED };
 </script>
+<script src="/ui/assets/vendor/lightweight-charts.standalone.production.js" defer></script>
 <script type="module" src="/ui/assets/js/app.js"></script>
 </body>
 </html>

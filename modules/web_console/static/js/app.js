@@ -1,8 +1,9 @@
-// Lightweight view_registry router (5.0+ extension seam for adding new views cleanly).
+// Unified 4-Lens contextual deep-link router (RFC-012): supports #view[/subview][?k=v].
+// Backward-compatible with legacy #horizon and #entity/<scope>/<targetId>.
 import { getBootConfig } from './api_client.js';
 import { dashboardView } from './views/dashboard_view.js';
 import { entityView } from './views/entity_view.js';
-import { horizonView } from './views/horizon_view.js';
+import { timeStudioView } from './views/time_studio_view.js';
 import { pipelinesView } from './views/pipelines_view.js';
 import { historyView } from './views/history_view.js';
 
@@ -17,18 +18,52 @@ export function registerView(viewDef) {
   viewRegistry.set(viewDef.id, viewDef);
 }
 
+function parseQueryString(qsRaw) {
+  const query = {};
+  if (!qsRaw) return query;
+  const sp = new URLSearchParams(qsRaw);
+  for (const [k, v] of sp.entries()) {
+    if (k) query[k] = v;
+  }
+  return query;
+}
+
+function serializeHash(viewId, { subview = '', query = {}, params = {} } = {}) {
+  if (viewId === 'entity' && params.scope && params.targetId) {
+    return `#entity/${encodeURIComponent(params.scope)}/${encodeURIComponent(params.targetId)}`;
+  }
+  let base = `#${viewId}`;
+  if (subview) base += `/${encodeURIComponent(subview)}`;
+  const sp = new URLSearchParams();
+  Object.keys(query || {}).sort().forEach((k) => {
+    const val = query[k];
+    if (val !== undefined && val !== null && String(val) !== '') {
+      sp.set(k, String(val));
+    }
+  });
+  const qStr = sp.toString();
+  return qStr ? `${base}?${qStr}` : base;
+}
+
 function parseHashRoute() {
   const raw = (location.hash || '').replace(/^#/, '');
-  if (!raw) return { viewId: 'dashboard', params: {}, key: 'dashboard' };
-  const parts = raw.split('/');
-  const viewId = parts[0];
-  if (!viewRegistry.has(viewId)) return { viewId: 'dashboard', params: {}, key: 'dashboard' };
+  if (!raw) return { viewId: 'dashboard', subview: '', query: {}, params: {}, key: 'dashboard' };
+  const qIdx = raw.indexOf('?');
+  const pathPart = qIdx >= 0 ? raw.slice(0, qIdx) : raw;
+  const query = parseQueryString(qIdx >= 0 ? raw.slice(qIdx + 1) : '');
+  const parts = pathPart.split('/').filter(Boolean);
+  const viewId = parts[0] || 'dashboard';
+  if (!viewRegistry.has(viewId)) {
+    return { viewId: 'dashboard', subview: '', query: {}, params: {}, key: 'dashboard' };
+  }
   if (viewId === 'entity' && parts.length >= 3) {
     const scope = decodeURIComponent(parts[1] || '').trim();
     const targetId = decodeURIComponent(parts.slice(2).join('/') || '').trim();
-    return { viewId, params: { scope, targetId }, key: `${viewId}/${scope}/${targetId}` };
+    return { viewId, subview: '', query, params: { scope, targetId, query }, key: `entity/${scope}/${targetId}` };
   }
-  return { viewId, params: {}, key: viewId };
+  const subview = parts.length >= 2 ? decodeURIComponent(parts[1]).trim() : '';
+  const key = serializeHash(viewId, { subview, query });
+  return { viewId, subview, query, params: { subview, query }, key };
 }
 
 function renderSwitcher() {
@@ -46,13 +81,14 @@ function renderSwitcher() {
   }
 }
 
-export function switchView(viewId, { updateHash = true, params = {}, force = false } = {}) {
+export function switchView(viewId, { updateHash = true, params = {}, subview = '', query = {}, force = false } = {}) {
   const next = viewRegistry.get(viewId) || viewRegistry.values().next().value;
   if (!next) return;
-  const routeKey = (next.id === 'entity' && params.scope && params.targetId)
-    ? `entity/${params.scope}/${params.targetId}`
-    : next.id;
-  if (!force && activeViewId === next.id && activeRouteKey === routeKey) return;
+  const mergedSubview = subview || params.subview || '';
+  const mergedQuery = Object.keys(query || {}).length ? query : (params.query || {});
+  const mergedParams = { ...params, subview: mergedSubview, query: mergedQuery };
+  const hashTarget = serializeHash(next.id, { subview: mergedSubview, query: mergedQuery, params: mergedParams });
+  if (!force && activeViewId === next.id && activeRouteKey === hashTarget) return;
 
   const root = document.getElementById('app-view-root');
   if (!root) return;
@@ -63,15 +99,16 @@ export function switchView(viewId, { updateHash = true, params = {}, force = fal
   }
   root.innerHTML = '';
   activeViewId = next.id;
-  activeRouteKey = routeKey;
+  activeRouteKey = hashTarget;
   if (updateHash) {
-    const hashTarget = (next.id === 'entity' && params.scope && params.targetId)
-      ? `#entity/${encodeURIComponent(params.scope)}/${encodeURIComponent(params.targetId)}`
-      : `#${next.id}`;
     history.replaceState(null, '', hashTarget);
   }
   renderSwitcher();
-  next.mount(root, params);
+  next.mount(root, mergedParams);
+}
+
+export function navigateTo(viewId, { subview = '', query = {}, params = {}, updateHash = true, force = true } = {}) {
+  switchView(viewId, { subview, query, params, updateHash, force });
 }
 
 export function navigateToEntity(scope, targetId) {
@@ -86,17 +123,17 @@ function initApp() {
   }
   registerView(dashboardView);
   registerView(entityView);
-  registerView(horizonView);
+  registerView(timeStudioView);
   registerView(pipelinesView);
   registerView(historyView);
   const route = parseHashRoute();
-  switchView(route.viewId, { updateHash: false, params: route.params, force: true });
+  switchView(route.viewId, { updateHash: false, params: route.params, subview: route.subview, query: route.query, force: true });
 }
 
 window.addEventListener('hashchange', () => {
   const route = parseHashRoute();
   if (route.key !== activeRouteKey) {
-    switchView(route.viewId, { updateHash: false, params: route.params, force: true });
+    switchView(route.viewId, { updateHash: false, params: route.params, subview: route.subview, query: route.query, force: true });
   }
 });
 
