@@ -157,9 +157,26 @@ function buildFundOptions(selected, allowNone) {
 
 function updateLogHint(payload) {
   const slot = hostEl?.querySelector('#ck-log-hint');
-  if (!slot) return;
+  const chk = hostEl?.querySelector('#ck-log-chk');
   const p = payload?.pane_price || {};
   const bars = Array.isArray(p.bars) ? p.bars : [];
+  const hasNonPos = bars.some((b) => {
+    if (p.series_kind === 'ohlcv') return !(Number(b.low) > 0 && Number(b.high) > 0 && Number(b.close) > 0);
+    return !(Number(b.value) > 0);
+  });
+  if (chk) {
+    chk.disabled = hasNonPos;
+    if (hasNonPos && state.logScale) {
+      state.logScale = false;
+      chk.checked = false;
+    }
+  }
+  if (!slot) return;
+  if (hasNonPos) {
+    slot.textContent = '含≤0值已禁对数';
+    slot.style.display = 'inline-block';
+    return;
+  }
   if (p.series_kind !== 'ohlcv' || bars.length < 2 || state.logScale) {
     slot.textContent = '';
     slot.style.display = 'none';
@@ -253,6 +270,11 @@ async function renderShell() {
     return;
   }
   if (seq !== loadSeq || !hostEl?.isConnected) return;
+  // Ensure selected symbol exists in the switched mode's catalog
+  const avail = state.instrument_type === 'equity' ? (cat.equities || []) : (cat.macro_series || []);
+  if (avail.length && !avail.some((x) => x.symbol === state.symbol)) {
+    state.symbol = avail[0].symbol;
+  }
   const isEq = state.instrument_type === 'equity';
 
   hostEl.innerHTML = `
@@ -269,7 +291,7 @@ async function renderShell() {
           <button class="btn btn-sm ${state.granularity === 'monthly' ? 'btn-primary' : ''}" type="button" data-ck-gran="monthly">月线</button>
           <label class="ck-chk"><input type="checkbox" id="ck-log-chk" ${state.logScale ? 'checked' : ''} />对数</label>
           <span class="ck-hint-pill" id="ck-log-hint" style="display:none"></span>
-          <button class="btn btn-sm" type="button" id="ck-fit-btn">适配全图</button>
+          <button class="btn btn-sm" type="button" id="ck-fit-btn" title="适配全图（10年日线受像素密度限制自动聚焦近期）">适配全图</button>
           <label>截点</label>
           <input type="date" id="ck-asof-inp" value="${escapeHtml(state.as_of)}" />
           <button class="btn btn-sm" type="button" id="ck-reset-btn">重置</button>
@@ -349,8 +371,9 @@ async function renderShell() {
     }
   });
   hostEl.querySelector('#ck-log-chk')?.addEventListener('change', (e) => {
-    state.logScale = Boolean(e.target.checked);
-    panes?.setLogScale(state.logScale);
+    const applied = panes ? panes.setLogScale(Boolean(e.target.checked)) : Boolean(e.target.checked);
+    state.logScale = applied;
+    e.target.checked = applied;
     updateLogHint(panes?.payload);
   });
   hostEl.querySelector('#ck-fit-btn')?.addEventListener('click', () => panes?.fitAll());

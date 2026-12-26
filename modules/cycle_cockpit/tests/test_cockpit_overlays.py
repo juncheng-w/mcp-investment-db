@@ -266,6 +266,100 @@ class CockpitOverlaysTest(unittest.TestCase):
             self.assertEqual(live_res["pane_price"]["fundamental_overlays"], [])
             self.assertIsNone(live_res["pane_price"]["fundamental_overlay"])
 
+    def test_red_team_boundaries_symlink_corrupt_utf8_dups_and_dates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app = self._make_app(tmp)
+            ov_dir = Path(tmp) / "ov"
+            ov_dir.mkdir()
+
+            # 1. Symlink overlay JSON MUST be blocked with explicit caveat
+            real_f = Path(tmp) / "secret.json"
+            real_f.write_text("{}", encoding="utf-8")
+            sym_f = ov_dir / "NVDA.json"
+            sym_f.symlink_to(real_f)
+            prov = LocalJsonOverlayProvider(overlay_dir=ov_dir)
+            chunk, cavs = prov.fetch(app, mode="live", instrument_type="equity", symbol="NVDA", as_of="2026-12-20")
+            self.assertEqual(chunk["price_levels"], [])
+            self.assertTrue(any("符号链接" in c for c in cavs))
+
+            # 2. Traversal symbols rejected cleanly
+            for bad_sym in ("../.env", "..", ".hidden"):
+                bc, _ = prov.fetch(app, mode="live", instrument_type="equity", symbol=bad_sym, as_of="2026-12-20")
+                self.assertEqual(bc["price_levels"], [])
+
+            # 3. Non-UTF-8 corrupted file yields UnicodeDecodeError caveat instead of crashing
+            sym_f.unlink()
+            (ov_dir / "NVDA.json").write_bytes(b"\xff\xfe\x80\x81")
+            c_bin, cavs_bin = prov.fetch(app, mode="live", instrument_type="equity", symbol="NVDA", as_of="2026-12-20")
+            self.assertEqual(c_bin["price_levels"], [])
+            self.assertTrue(any("UnicodeDecodeError" in c for c in cavs_bin))
+
+            # 4. Date bounds, numeric edge cases, independent time > as_of, world/stage checks
+            raw = {
+                "price_levels": [
+                    {"overlay_id": "dup1", "kind": "support", "price": 100.0, "known_at": "2026-12-01", "epistemic_domain": "market", "derivation_stage": "derived", "source_system": "s"},
+                    {"overlay_id": "dup1", "kind": "support", "price": 101.0, "known_at": "2026-12-01", "epistemic_domain": "market", "derivation_stage": "derived", "source_system": "s"},
+                    {"overlay_id": "inv_rng", "kind": "support", "price": 100.0, "start_date": "2026-12-10", "end_date": "2026-12-01", "known_at": "2026-12-01", "epistemic_domain": "market", "derivation_stage": "derived", "source_system": "s"},
+                    {"overlay_id": "fut_start", "kind": "support", "price": 100.0, "start_date": "2026-12-25", "known_at": "2026-12-01", "epistemic_domain": "market", "derivation_stage": "derived", "source_system": "s"},
+                    {"overlay_id": "bool_p", "kind": "support", "price": True, "known_at": "2026-12-01", "epistemic_domain": "market", "derivation_stage": "derived", "source_system": "s"},
+                    {"overlay_id": "zero_p", "kind": "support", "price": 0, "known_at": "2026-12-01", "epistemic_domain": "market", "derivation_stage": "derived", "source_system": "s"},
+                    {"overlay_id": "nan_p", "kind": "support", "price": float("nan"), "known_at": "2026-12-01", "epistemic_domain": "market", "derivation_stage": "derived", "source_system": "s"},
+                    {"overlay_id": "unlock_try", "kind": "pivot", "price": 110.0, "locked": False, "known_at": "2026-12-01", "epistemic_domain": "market", "derivation_stage": "derived", "source_system": "s"},
+                ],
+                "price_zones": [
+                    {"overlay_id": "eq_z", "kind": "support_zone", "price_low": 100.0, "price_high": 100.0, "known_at": "2026-12-01", "epistemic_domain": "market", "derivation_stage": "derived", "source_system": "s"},
+                ],
+                "custom_series": [
+                    {
+                        "series_id": "indep_t", "label": "T>as_of", "unit": "price",
+                        "epistemic_domain": "market", "derivation_stage": "derived", "source_system": "s",
+                        "points": [
+                            {"time": "2026-12-25", "value": 120.0, "known_at": "2026-12-01"},
+                            {"time": "2026-12-10", "value": 115.0, "known_at": "2026-12-01"},
+                        ],
+                    },
+                    {
+                        "series_id": "all_fut", "label": "AllFut", "unit": "price",
+                        "epistemic_domain": "market", "derivation_stage": "derived", "source_system": "s",
+                        "points": [{"time": "2026-12-28", "value": 130.0, "known_at": "2026-12-01"}],
+                    },
+                    {
+                        "series_id": "bad_w", "label": "World", "unit": "price",
+                        "epistemic_domain": "world", "derivation_stage": "derived", "source_system": "s",
+                        "points": [{"time": "2026-12-10", "value": 1.0, "known_at": "2026-12-01"}],
+                    },
+                    {
+                        "series_id": "bad_stg", "label": "Observed", "unit": "price",
+                        "epistemic_domain": "market", "derivation_stage": "observed", "source_system": "s",
+                        "points": [{"time": "2026-12-10", "value": 1.0, "known_at": "2026-12-01"}],
+                    },
+                ],
+            }
+            cleaned, cavs2 = validate_and_filter_overlays(raw, as_of="2026-12-20", source_hint="test.json")
+            self.assertEqual([x["overlay_id"] for x in cleaned["price_levels"]], ["dup1", "unlock_try"])
+            self.assertTrue(all(x["locked"] for x in cleaned["price_levels"]))
+            self.assertEqual(cleaned["price_zones"], [])
+            self.assertEqual([s["series_id"] for s in cleaned["custom_series"]], ["indep_t"])
+            self.assertEqual(len(cleaned["custom_series"][0]["points"]), 1)
+            self.assertEqual(cleaned["custom_series"][0]["points"][0]["time"], "2026-12-10")
+            self.assertTrue(any("duplicate_level_id" in c for c in cavs2))
+
+            # 5. Cross-provider duplicate ID deduplicated with caveat
+            class _StaticProv:
+                def __init__(self, name: str, oid: str) -> None:
+                    self.name = name
+                    self._oid = oid
+
+                def fetch(self, config, *, mode, instrument_type, symbol, as_of):
+                    return {"price_levels": [{"overlay_id": self._oid, "price": 100.0}], "price_zones": [], "custom_series": []}, []
+
+            reg = CockpitOverlayRegistry()
+            reg.register(_StaticProv("p1", "same_id"))
+            reg.register(_StaticProv("p2", "same_id"))
+            merged, dup_cavs = reg.collect(app, mode="live", instrument_type="equity", symbol="NVDA", as_of="2026-12-20")
+            self.assertEqual(len(merged["price_levels"]), 1)
+            self.assertTrue(any("重复 ID" in c for c in dup_cavs))
+
 
 if __name__ == "__main__":
     unittest.main()

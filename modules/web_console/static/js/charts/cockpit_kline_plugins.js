@@ -83,8 +83,8 @@ export function ensureKlinePluginsRegistered(klinecharts) {
       const ext = indicator.extendData || {};
       const res = indicator.result || [];
       if (!res.length || !bounding) return true;
-      const from = Math.max(0, (visibleRange.from || 0) - 1);
-      const to = Math.min(kLineDataList.length - 1, (visibleRange.to || kLineDataList.length - 1) + 1);
+      const from = Math.max(0, (visibleRange.from ?? 0) - 1);
+      const to = Math.min(kLineDataList.length - 1, (visibleRange.to ?? (kLineDataList.length - 1)) + 1);
 
       // Optional zero reference dashed line
       if (ext.zeroLine) {
@@ -105,16 +105,28 @@ export function ensureKlinePluginsRegistered(klinecharts) {
       // Crisp step line skipping missing/null points (never draws false zero)
       ctx.save();
       ctx.strokeStyle = ext.color || '#a78bfa';
+      ctx.fillStyle = ext.color || '#a78bfa';
       ctx.lineWidth = 1.9;
       ctx.setLineDash([]);
       let started = false;
       let prevY = null;
+      let ptsDrawn = 0;
+      let lastX = 0;
+      let lastY = 0;
       ctx.beginPath();
       for (let i = from; i <= to; i += 1) {
         const row = res[i];
         if (!row || row.v === undefined || !Number.isFinite(row.v)) {
+          if (ptsDrawn === 1) {
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(lastX, lastY, 2.5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+          }
           started = false;
           prevY = null;
+          ptsDrawn = 0;
           continue;
         }
         const x = xAxis.convertToPixel(i);
@@ -128,8 +140,16 @@ export function ensureKlinePluginsRegistered(klinecharts) {
           ctx.lineTo(x, y);
         }
         prevY = y;
+        lastX = x;
+        lastY = y;
+        ptsDrawn += 1;
       }
       ctx.stroke();
+      if (ptsDrawn === 1) {
+        ctx.beginPath();
+        ctx.arc(lastX, lastY, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.restore();
       return true;
     },
@@ -171,18 +191,30 @@ export function ensureKlinePluginsRegistered(klinecharts) {
       const ext = indicator.extendData || {};
       const res = indicator.result || [];
       if (!res.length) return true;
-      const from = Math.max(0, (visibleRange.from || 0) - 1);
-      const to = Math.min(kLineDataList.length - 1, (visibleRange.to || kLineDataList.length - 1) + 1);
+      const from = Math.max(0, (visibleRange.from ?? 0) - 1);
+      const to = Math.min(kLineDataList.length - 1, (visibleRange.to ?? (kLineDataList.length - 1)) + 1);
       ctx.save();
       ctx.strokeStyle = ext.color || '#38bdf8';
+      ctx.fillStyle = ext.color || '#38bdf8';
       ctx.lineWidth = 1.6;
       ctx.setLineDash(getLineDash(ext.lineType));
       let started = false;
+      let ptsDrawn = 0;
+      let lastX = 0;
+      let lastY = 0;
       ctx.beginPath();
       for (let i = from; i <= to; i += 1) {
         const row = res[i];
         if (!row || row.v === undefined || !Number.isFinite(row.v)) {
+          if (ptsDrawn === 1) {
+            ctx.stroke();
+            ctx.beginPath();
+            ctx.arc(lastX, lastY, 2.5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.beginPath();
+          }
           started = false;
+          ptsDrawn = 0;
           continue;
         }
         const x = xAxis.convertToPixel(i);
@@ -194,8 +226,16 @@ export function ensureKlinePluginsRegistered(klinecharts) {
         } else {
           ctx.lineTo(x, y);
         }
+        lastX = x;
+        lastY = y;
+        ptsDrawn += 1;
       }
       ctx.stroke();
+      if (ptsDrawn === 1) {
+        ctx.beginPath();
+        ctx.arc(lastX, lastY, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.restore();
       return true;
     },
@@ -216,8 +256,11 @@ export function ensureKlinePluginsRegistered(klinecharts) {
       const y = coordinates[0].y;
       if (!Number.isFinite(y)) return [];
       const bounded = Boolean(ext.bounded && coordinates.length >= 2);
-      const x1 = bounded ? Math.max(0, Math.min(coordinates[0].x, coordinates[1].x)) : 0;
-      const x2 = bounded ? Math.min(bounding.width, Math.max(coordinates[0].x, coordinates[1].x)) : bounding.width;
+      const rawX1 = bounded ? Math.min(coordinates[0].x, coordinates[1].x) : 0;
+      const rawX2 = bounded ? Math.max(coordinates[0].x, coordinates[1].x) : bounding.width;
+      if (bounded && (rawX2 < 0 || rawX1 > bounding.width)) return [];
+      const x1 = Math.max(0, rawX1);
+      const x2 = Math.min(bounding.width, Math.max(rawX1 + 4, rawX2));
       const dash = ext.lineStyle === 'solid' ? [] : (ext.lineStyle === 'dotted' ? [2, 3] : [6, 4]);
       const styleType = ext.lineStyle === 'solid' ? 'solid' : 'dashed';
       const labelText = `${ext.label || ext.kind || '参考位'} · ${Number(ext.price || 0).toFixed(2)}`;
@@ -264,8 +307,11 @@ export function ensureKlinePluginsRegistered(klinecharts) {
       if (!coordinates || coordinates.length < 2 || !bounding) return [];
       const ext = overlay.extendData || {};
       const color = ext.color || '#10b981';
-      const x1 = ext.bounded ? Math.max(0, Math.min(coordinates[0].x, coordinates[1].x)) : 0;
-      const x2 = ext.bounded ? Math.min(bounding.width, Math.max(coordinates[0].x, coordinates[1].x)) : bounding.width;
+      const rawX1 = ext.bounded ? Math.min(coordinates[0].x, coordinates[1].x) : 0;
+      const rawX2 = ext.bounded ? Math.max(coordinates[0].x, coordinates[1].x) : bounding.width;
+      if (ext.bounded && (rawX2 < 0 || rawX1 > bounding.width)) return [];
+      const x1 = Math.max(0, rawX1);
+      const x2 = Math.min(bounding.width, Math.max(rawX1 + 6, rawX2));
       const y1 = Math.min(coordinates[0].y, coordinates[1].y);
       const y2 = Math.max(coordinates[0].y, coordinates[1].y);
       if (!Number.isFinite(y1) || !Number.isFinite(y2) || x2 <= x1) return [];

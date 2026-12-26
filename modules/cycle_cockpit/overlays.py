@@ -28,7 +28,7 @@ OVERLAY_ALLOWED_STAGES: frozenset[str] = frozenset(DERIVATION_STAGES) & frozense
 CUSTOM_SERIES_UNITS: frozenset[str] = frozenset({"price", "percent", "days", "ratio", "raw"})
 LINE_STYLES: frozenset[str] = frozenset({"solid", "dashed", "dotted"})
 
-_SAFE_SYMBOL_RE = re.compile(r"^[A-Za-z0-9._\-]{1,40}$")
+_SAFE_SYMBOL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._\-]{0,39}$")
 _SAFE_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 
 
@@ -81,10 +81,10 @@ def _bump(reasons: dict[str, int], reason: str) -> None:
 def _validate_common_meta(item: dict[str, Any], as_of: str) -> tuple[dict[str, Any] | None, str | None]:
     dom = str(item.get("epistemic_domain") or "").strip().lower()
     if dom not in OVERLAY_ALLOWED_DOMAINS:
-        return None, f"invalid_epistemic_domain:{dom or 'missing'}"
+        return None, f"invalid_epistemic_domain:{(dom or 'missing')[:24]}"
     stage = str(item.get("derivation_stage") or "").strip().lower()
     if stage not in OVERLAY_ALLOWED_STAGES:
-        return None, f"invalid_derivation_stage:{stage or 'missing'}"
+        return None, f"invalid_derivation_stage:{(stage or 'missing')[:24]}"
     src_sys = str(item.get("source_system") or "").strip()
     if not src_sys:
         return None, "missing_source_system"
@@ -113,7 +113,7 @@ def _validate_common_meta(item: dict[str, Any], as_of: str) -> tuple[dict[str, A
         "start_date": start_d,
         "end_date": end_d,
         "note": str(item.get("note") or "")[:300],
-        "locked": bool(item.get("locked", True)),
+        "locked": True,
     }, None
 
 
@@ -132,6 +132,11 @@ def validate_and_filter_overlays(
     if not isinstance(raw_payload, dict):
         return out, [f"已跳过不合规外部参考位文件({source_hint or 'overlay'}): 根节点须为 JSON 对象"]
 
+    seen_level_ids: set[str] = set()
+    seen_zone_ids: set[str] = set()
+    seen_series_ids: set[str] = set()
+    id_prefix = re.sub(r"[^A-Za-z0-9_]+", "_", str(source_hint or "ov")).strip("_")[:20] or "ov"
+
     # 1. price_levels
     raw_levels = raw_payload.get("price_levels")
     if raw_levels is not None and not isinstance(raw_levels, list):
@@ -142,7 +147,7 @@ def validate_and_filter_overlays(
             continue
         kind = str(item.get("kind") or "").strip().lower()
         if kind not in PRICE_LEVEL_KINDS:
-            _bump(reasons, f"invalid_level_kind:{kind or 'missing'}")
+            _bump(reasons, f"invalid_level_kind:{(kind or 'missing')[:24]}")
             continue
         price = _finite_float(item.get("price"))
         if price is None or price <= 0:
@@ -153,7 +158,11 @@ def validate_and_filter_overlays(
             if err != "_future_hidden":
                 _bump(reasons, err)
             continue
-        oid = str(item.get("overlay_id") or f"lvl_{idx}").strip()[:80]
+        oid = str(item.get("overlay_id") or f"{id_prefix}_lvl_{idx}").strip()[:80]
+        if oid in seen_level_ids:
+            _bump(reasons, "duplicate_level_id")
+            continue
+        seen_level_ids.add(oid)
         label = str(item.get("label") or kind).strip()[:80]
         lstyle = str(item.get("line_style") or "dashed").strip().lower()
         if lstyle not in LINE_STYLES:
@@ -178,7 +187,7 @@ def validate_and_filter_overlays(
             continue
         kind = str(item.get("kind") or "").strip().lower()
         if kind not in PRICE_ZONE_KINDS:
-            _bump(reasons, f"invalid_zone_kind:{kind or 'missing'}")
+            _bump(reasons, f"invalid_zone_kind:{(kind or 'missing')[:24]}")
             continue
         plow = _finite_float(item.get("price_low"))
         phigh = _finite_float(item.get("price_high"))
@@ -190,7 +199,11 @@ def validate_and_filter_overlays(
             if err != "_future_hidden":
                 _bump(reasons, err)
             continue
-        oid = str(item.get("overlay_id") or f"zone_{idx}").strip()[:80]
+        oid = str(item.get("overlay_id") or f"{id_prefix}_zone_{idx}").strip()[:80]
+        if oid in seen_zone_ids:
+            _bump(reasons, "duplicate_zone_id")
+            continue
+        seen_zone_ids.add(oid)
         label = str(item.get("label") or kind).strip()[:80]
         out["price_zones"].append({
             "overlay_id": oid,
@@ -212,24 +225,28 @@ def validate_and_filter_overlays(
             continue
         dom = str(item.get("epistemic_domain") or "").strip().lower()
         if dom not in OVERLAY_ALLOWED_DOMAINS:
-            _bump(reasons, f"invalid_epistemic_domain:{dom or 'missing'}")
+            _bump(reasons, f"invalid_epistemic_domain:{(dom or 'missing')[:24]}")
             continue
         stage = str(item.get("derivation_stage") or "").strip().lower()
         if stage not in OVERLAY_ALLOWED_STAGES:
-            _bump(reasons, f"invalid_derivation_stage:{stage or 'missing'}")
+            _bump(reasons, f"invalid_derivation_stage:{(stage or 'missing')[:24]}")
             continue
         unit = str(item.get("unit") or "").strip().lower()
         if unit not in CUSTOM_SERIES_UNITS:
-            _bump(reasons, f"invalid_series_unit:{unit or 'missing'}")
+            _bump(reasons, f"invalid_series_unit:{(unit or 'missing')[:24]}")
             continue
         src_sys = str(item.get("source_system") or "").strip()
         if not src_sys:
             _bump(reasons, "missing_source_system")
             continue
+        sid = str(item.get("series_id") or f"{id_prefix}_ext_{idx}").strip()[:80]
+        if sid in seen_series_ids:
+            _bump(reasons, "duplicate_series_id")
+            continue
         req_pane = str(item.get("pane") or ("main" if unit == "price" else "sub")).strip().lower()
         pane = "main" if (req_pane == "main" and unit == "price") else "sub"
         if req_pane == "main" and unit != "price":
-            caveats.append(f"外部曲线 {str(item.get('series_id') or idx)[:40]} 非 price 量纲({unit})，已强制归入独立副图")
+            caveats.append(f"外部曲线 {sid[:40]} 非 price 量纲({unit})，已强制归入独立副图")
         raw_pts = item.get("points")
         if not isinstance(raw_pts, list):
             _bump(reasons, "series_points_not_list")
@@ -237,9 +254,11 @@ def validate_and_filter_overlays(
         clean_pts: list[dict[str, Any]] = []
         for pt in raw_pts:
             if not isinstance(pt, dict):
+                _bump(reasons, "invalid_series_point")
                 continue
             val = _finite_float(pt.get("value"))
             if val is None:
+                _bump(reasons, "invalid_series_point")
                 continue
             try:
                 t_iso = normalize_iso_date(str(pt.get("time") or "").strip(), field_name="time")
@@ -252,12 +271,13 @@ def validate_and_filter_overlays(
             clean_pts.append({"time": t_iso, "value": round(val, 4), "known_at": k_iso})
         if not clean_pts:
             continue
-        clean_pts.sort(key=lambda x: x["time"])
+        clean_pts.sort(key=lambda x: (x["time"], x["known_at"]))
+        seen_series_ids.add(sid)
         ltype = str(item.get("line_type") or "solid").strip().lower()
         if ltype not in LINE_STYLES:
             ltype = "solid"
         out["custom_series"].append({
-            "series_id": str(item.get("series_id") or f"ext_{idx}").strip()[:80],
+            "series_id": sid,
             "label": str(item.get("label") or f"Custom {idx}").strip()[:80],
             "pane": pane,
             "unit": unit,
@@ -316,13 +336,15 @@ class LocalJsonOverlayProvider:
         if mode == "lab" and self._overlay_dir is None:
             return empty, []
         safe_sym = str(symbol or "").strip()
-        if not _SAFE_SYMBOL_RE.match(safe_sym):
+        if not _SAFE_SYMBOL_RE.match(safe_sym) or ".." in safe_sym:
             return empty, []
         base_dir = (self._overlay_dir if self._overlay_dir is not None else (config.curated_kb_dir / "chart_overlays")).resolve()
         if not base_dir.is_dir():
             return empty, []
         target = base_dir / f"{safe_sym}.json"
-        if target.is_symlink() or not target.is_file():
+        if target.is_symlink():
+            return empty, [f"已拒绝符号链接外部参考位文件: {safe_sym}.json"]
+        if not target.is_file():
             return empty, []
         try:
             resolved = target.resolve()
@@ -331,7 +353,7 @@ class LocalJsonOverlayProvider:
             return empty, [f"已拒绝越界外部参考位文件: {safe_sym}.json"]
         try:
             raw = json.loads(resolved.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             return empty, [f"外部参考位文件 {safe_sym}.json 读取/解析失败: {type(exc).__name__}"]
         return validate_and_filter_overlays(raw, as_of=as_of, source_hint=f"{safe_sym}.json")
 
@@ -359,19 +381,30 @@ class CockpitOverlayRegistry:
     ) -> tuple[dict[str, Any], list[str]]:
         merged = empty_overlays_payload()
         caveats: list[str] = []
-        for provider in self._providers:
+        seen_ids: dict[str, set[str]] = {"price_levels": set(), "price_zones": set(), "custom_series": set()}
+        id_fields = {"price_levels": "overlay_id", "price_zones": "overlay_id", "custom_series": "series_id"}
+        dups: dict[str, int] = {}
+        for p_idx, provider in enumerate(self._providers):
             chunk, prov_cavs = provider.fetch(
                 config, mode=mode, instrument_type=instrument_type, symbol=symbol, as_of=as_of
             )
             caveats.extend(prov_cavs)
             has_any = False
             for key in ("price_levels", "price_zones", "custom_series"):
-                items = chunk.get(key) or []
-                if items:
-                    merged[key].extend(items)
+                id_key = id_fields[key]
+                for item in (chunk.get(key) or []):
+                    raw_id = str(item.get(id_key) or f"{provider.name}_{p_idx}_{len(merged[key])}")
+                    if raw_id in seen_ids[key]:
+                        dups[key] = dups.get(key, 0) + 1
+                        continue
+                    seen_ids[key].add(raw_id)
+                    merged[key].append(item)
                     has_any = True
             if has_any:
                 merged["providers"].append(provider.name)
+        if dups:
+            detail = ", ".join(f"{k}×{v}" for k, v in sorted(dups.items()))
+            caveats.append(f"已跳过跨源重复 ID 外部参考位: {detail}")
         return merged, caveats
 
 

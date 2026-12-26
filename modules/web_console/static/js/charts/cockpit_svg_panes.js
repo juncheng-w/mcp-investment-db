@@ -58,6 +58,34 @@ export function mapSeriesToTimestamp(points) {
   return byTs;
 }
 
+// PoT LOCF alignment of daily/irregular external series onto weekly/monthly/daily kBars.
+export function alignPointsToBars(kBars, points) {
+  const byTs = {};
+  const clean = (points || [])
+    .map((pt) => {
+      if (!pt || pt.value === null || pt.value === undefined) return null;
+      const ms = parseDateMs(pt.time);
+      const val = Number(pt.value);
+      if (ms === null || !Number.isFinite(val)) return null;
+      return { ms, value: val, knownAt: pt.known_at || pt.source_known_at || '' };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.ms - b.ms);
+  if (!clean.length || !(kBars || []).length) return byTs;
+  let j = 0;
+  let latest = null;
+  for (const bar of kBars) {
+    while (j < clean.length && clean[j].ms <= bar.timestamp) {
+      latest = clean[j];
+      j += 1;
+    }
+    if (latest !== null) {
+      byTs[bar.timestamp] = { value: latest.value, validDate: '', knownAt: latest.knownAt, isStale: false };
+    }
+  }
+  return byTs;
+}
+
 export function buildChartStyles(isLine, logScale) {
   return {
     grid: {

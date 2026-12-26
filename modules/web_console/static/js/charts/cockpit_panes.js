@@ -5,6 +5,7 @@
 
 import { ensureKlinePluginsRegistered } from './cockpit_kline_plugins.js';
 import {
+  alignPointsToBars,
   buildChartStyles,
   mapSeriesToTimestamp,
   parseDateMs,
@@ -77,13 +78,11 @@ export class CockpitPanes {
     this.chart.subscribeAction('onVisibleRangeChange', () => this._scheduleSvgRender());
     this.chart.subscribeAction('onCrosshairChange', (data) => {
       const plot = this._getPlotBounds();
-      if (data && Number.isFinite(data.x)) {
-        this.cursorX = plot.left + data.x;
-      } else if (data && Number.isInteger(data.dataIndex)) {
-        const px = this.chart.convertToPixel({ dataIndex: data.dataIndex }, { paneId: 'candle_pane' });
-        this.cursorX = (px && Number.isFinite(px.x)) ? (plot.left + px.x) : null;
-      } else {
+      if (!data || !Number.isFinite(data.x)) {
         this.cursorX = null;
+      } else {
+        const snapped = Number.isFinite(data.realX) ? data.realX : data.x;
+        this.cursorX = plot.left + snapped;
       }
       updateSvgCursorLines([this.regimeSvg, this.timelineSvg], this.cursorX, plot);
     });
@@ -98,10 +97,16 @@ export class CockpitPanes {
     }
   }
 
+  _hasNonPositiveBars() {
+    return this._kBars.some((b) => !(b.low > 0 && b.high > 0 && b.close > 0));
+  }
+
   _computeSubPaneCount() {
     const p = this.payload?.pane_price || {};
     const ov = this.payload?.pane_overlays || {};
-    const funds = Array.isArray(p.fundamental_overlays) ? p.fundamental_overlays : [];
+    const funds = Array.isArray(p.fundamental_overlays)
+      ? p.fundamental_overlays.filter((f) => Array.isArray(f.points) && f.points.length > 0)
+      : [];
     const customSubs = this.showOverlays
       ? (ov.custom_series || []).filter((s) => s.pane !== 'main')
       : [];
@@ -148,6 +153,10 @@ export class CockpitPanes {
       })
       .filter(Boolean);
 
+    if (this.logScale && this._hasNonPositiveBars()) {
+      this.logScale = false;
+      this.chart.setStyles({ yAxis: { type: 'normal' } });
+    }
     this.chart.setPriceVolumePrecision(2, 0);
     this.chart.applyNewData(this._kBars);
     this._applyMainMa();
@@ -192,12 +201,36 @@ export class CockpitPanes {
     }
   }
 
+  _resolveBarAnchor(isoDate, isEnd) {
+    const n = this._kBars.length;
+    if (!n) return null;
+    if (!isoDate) {
+      const idx = isEnd ? n - 1 : 0;
+      return { dataIndex: idx, timestamp: this._kBars[idx].timestamp };
+    }
+    const targetMs = parseDateMs(isoDate);
+    if (targetMs === null) {
+      const idx = isEnd ? n - 1 : 0;
+      return { dataIndex: idx, timestamp: this._kBars[idx].timestamp };
+    }
+    if (targetMs <= this._kBars[0].timestamp) return { dataIndex: 0, timestamp: this._kBars[0].timestamp };
+    if (targetMs >= this._kBars[n - 1].timestamp) return { dataIndex: n - 1, timestamp: this._kBars[n - 1].timestamp };
+    let lo = 0;
+    let hi = n - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (this._kBars[mid].timestamp <= targetMs) lo = mid; else hi = mid;
+    }
+    const idx = isEnd ? lo : (this._kBars[lo].timestamp === targetMs ? lo : hi);
+    return { dataIndex: Math.min(n - 1, idx), timestamp: this._kBars[Math.min(n - 1, idx)].timestamp };
+  }
+
   _applyExternalOverlays() {
-    if (!this.chart || !this.showOverlays) return;
+    if (!this.chart || !this.showOverlays || !this._kBars.length) return;
     const ov = this.payload?.pane_overlays || {};
     const customList = Array.isArray(ov.custom_series) ? ov.custom_series : [];
     customList.forEach((s, idx) => {
-      const byTs = mapSeriesToTimestamp(s.points);
+      const byTs = alignPointsToBars(this._kBars, s.points);
       const isMain = s.pane === 'main' && s.unit === 'price';
       this.chart.createIndicator(
         {
@@ -218,16 +251,13 @@ export class CockpitPanes {
       );
     });
 
-    const fallbackFirstTs = this._kBars.length ? this._kBars[0].timestamp : Date.now();
-    const fallbackLastTs = this._kBars.length ? this._kBars[this._kBars.length - 1].timestamp : fallbackFirstTs;
-
     (ov.price_levels || []).forEach((lvl) => {
       const bounded = Boolean(lvl.start_date || lvl.end_date);
-      const t1 = lvl.start_date ? (parseDateMs(lvl.start_date) || fallbackFirstTs) : fallbackFirstTs;
-      const t2 = lvl.end_date ? (parseDateMs(lvl.end_date) || fallbackLastTs) : fallbackLastTs;
+      const a1 = this._resolveBarAnchor(lvl.start_date, false);
+      const a2 = this._resolveBarAnchor(lvl.end_date, true);
       const points = bounded
-        ? [{ timestamp: t1, value: Number(lvl.price) }, { timestamp: t2, value: Number(lvl.price) }]
-        : [{ timestamp: fallbackLastTs, value: Number(lvl.price) }];
+        ? [{ dataIndex: a1.dataIndex, timestamp: a1.timestamp, value: Number(lvl.price) }, { dataIndex: a2.dataIndex, timestamp: a2.timestamp, value: Number(lvl.price) }]
+        : [{ dataIndex: a2.dataIndex, timestamp: a2.timestamp, value: Number(lvl.price) }];
       this.chart.createOverlay({
         name: 'EXT_PRICE_LEVEL',
         id: `lvl_${lvl.overlay_id}`,
@@ -247,15 +277,15 @@ export class CockpitPanes {
 
     (ov.price_zones || []).forEach((z) => {
       const bounded = Boolean(z.start_date || z.end_date);
-      const t1 = z.start_date ? (parseDateMs(z.start_date) || fallbackFirstTs) : fallbackFirstTs;
-      const t2 = z.end_date ? (parseDateMs(z.end_date) || fallbackLastTs) : fallbackLastTs;
+      const a1 = this._resolveBarAnchor(z.start_date, false);
+      const a2 = this._resolveBarAnchor(z.end_date, true);
       this.chart.createOverlay({
         name: 'EXT_PRICE_ZONE',
         id: `zone_${z.overlay_id}`,
         lock: true,
         points: [
-          { timestamp: t1, value: Number(z.price_high) },
-          { timestamp: t2, value: Number(z.price_low) },
+          { dataIndex: a1.dataIndex, timestamp: a1.timestamp, value: Number(z.price_high) },
+          { dataIndex: a2.dataIndex, timestamp: a2.timestamp, value: Number(z.price_low) },
         ],
         extendData: {
           label: z.label,
@@ -271,10 +301,12 @@ export class CockpitPanes {
   }
 
   setLogScale(enabled) {
-    this.logScale = Boolean(enabled);
-    if (!this.chart) return;
+    const wantsLog = Boolean(enabled);
+    this.logScale = wantsLog && !this._hasNonPositiveBars();
+    if (!this.chart) return false;
     this.chart.setStyles({ yAxis: { type: this.logScale ? 'log' : 'normal' } });
     this._scheduleSvgRender();
+    return this.logScale;
   }
 
   setMaConfig(cfg) {
