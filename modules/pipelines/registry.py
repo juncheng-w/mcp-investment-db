@@ -166,6 +166,21 @@ PIPELINE_SPECS: tuple[PipelineSpec, ...] = (
             {"key": "independent_blind", "label": "无基线锚定独立盲测（剥离确定性档位与分数）", "type": "bool", "default": False},
         ),
     ),
+    PipelineSpec(
+        id="live_cards_refresh",
+        name="活卡片刷新与骨牌撞击",
+        subtitle="确定性刷新全部活跃 Live Cards 指标/信号灯/日历，并可选启用私有路由骨牌语义撞击。",
+        layer="L2",
+        privacy_scope="private",
+        cost_badge="0 / 低 (Private)",
+        write_policy="dry_run_then_apply",
+        schedule_label="按需 / 时间表",
+        supports_apply=True,
+        report_prefix="live_cards_refresh_",
+        options_schema=(
+            {"key": "with_ai", "label": "启用私有路由 AI 骨牌撞击", "type": "bool", "default": False},
+        ),
+    ),
 )
 
 PIPELINE_BY_ID: dict[str, PipelineSpec] = {spec.id: spec for spec in PIPELINE_SPECS}

@@ -12,6 +12,7 @@ from modules.core_store import load_config
 from .evaluator import evaluate_all_active_cards, evaluate_card, render_card_brief_markdown
 from .market_pulse import build_market_pulse
 from .models import LiveCardError
+from .pipeline_task import apply_live_cards_refresh_report, run_live_cards_refresh_pipeline
 from .store import commit_proposal, get_card, list_cards, load_runtime_state, propose_card
 
 
@@ -34,6 +35,11 @@ def main(argv: list[str] | None = None) -> int:
 
     p_ref = sub.add_parser("refresh", help="Evaluate active Live Cards")
     p_ref.add_argument("--card", dest="card_id", default=None)
+    p_ref.add_argument("--with-ai", action="store_true")
+    p_ref.add_argument("--dry-run", action="store_true")
+
+    p_app = sub.add_parser("apply-match", help="Apply a live_cards_refresh dry-run report (0-LLM)")
+    p_app.add_argument("report_id")
 
     p_prop = sub.add_parser("propose", help="Stage a Live Card proposal from a JSON file")
     p_prop.add_argument("file", type=Path)
@@ -72,12 +78,21 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 _print_json({"card": card, "state": state})
         elif args.cmd == "refresh":
-            if args.card_id:
+            if args.with_ai or args.dry_run:
+                res = run_live_cards_refresh_pipeline(
+                    config,
+                    {"with_ai": bool(args.with_ai), "card_id": args.card_id},
+                )
+                _print_json(res)
+            elif args.card_id:
                 st = evaluate_card(config, args.card_id)
                 _print_json({"card_id": st["card_id"], "alert_level": st["alert_level"], "as_of_date": st["as_of_date"]})
             else:
                 res = evaluate_all_active_cards(config)
                 _print_json([{"card_id": r["card_id"], "alert_level": r["alert_level"]} for r in res])
+        elif args.cmd == "apply-match":
+            rpath = config.runs_dir / args.report_id / "report.json"
+            _print_json(apply_live_cards_refresh_report(config, rpath))
         elif args.cmd == "propose":
             raw = json.loads(args.file.read_text(encoding="utf-8"))
             prop = propose_card(config, raw, reason_summary=args.reason, source_channel="cli")

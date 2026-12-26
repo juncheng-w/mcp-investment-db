@@ -56,9 +56,9 @@ def _write_report(cfg: AppConfig, report_id: str, payload: dict) -> Path:
 
 
 class PipelinesTest(unittest.TestCase):
-    def test_registry_has_eight_pipelines_and_rejects_unknown(self) -> None:
+    def test_registry_has_nine_pipelines_and_rejects_unknown(self) -> None:
         specs = list_pipeline_specs()
-        self.assertEqual(len(specs), 8)
+        self.assertEqual(len(specs), 9)
         self.assertEqual(
             [s.id for s in specs],
             [
@@ -70,6 +70,7 @@ class PipelinesTest(unittest.TestCase):
                 "drift_review",
                 "intel_daily",
                 "cycle_eval_8cp",
+                "live_cards_refresh",
             ],
         )
         self.assertEqual(get_pipeline_spec("daily_patrol").layer, "combo")
@@ -77,7 +78,7 @@ class PipelinesTest(unittest.TestCase):
         self.assertEqual(get_pipeline_spec("cycle_eval_8cp").privacy_scope, "public")
         with self.assertRaises(PipelineNotFoundError):
             get_pipeline_spec("nonexistent_pipe")
-        self.assertEqual(len(PIPELINE_SPECS), 8)
+        self.assertEqual(len(PIPELINE_SPECS), 9)
 
     def test_daily_patrol_happy_path_skips_eia_and_auto_applies_events(self) -> None:
         clk = FixedClock("2026-12-24T06:30:00Z")
