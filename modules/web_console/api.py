@@ -437,6 +437,9 @@ def dispatch_ui_get_api(path: str, qs: dict[str, str], *, config: McpServerConfi
             raise WebUiNotFoundError("Missing claim_id")
         from .horizon_api import handle_get_logic_claim
         return handle_get_logic_claim(config, suffix, qs)
+    if path == "/api/ui/forward-ledger/report":
+        from .forward_ledger_api import handle_get_forward_ledger_report
+        return handle_get_forward_ledger_report(config, qs)
     if path.startswith("/api/ui/cockpit"):
         from .cockpit_api import dispatch_cockpit_get
         ck_res = dispatch_cockpit_get(path, qs, config)

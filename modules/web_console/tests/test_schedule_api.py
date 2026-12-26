@@ -40,7 +40,7 @@ class ScheduleApiTest(unittest.TestCase):
             )
             assert enq is not None
             tid = enq["task"]["task_id"]
-            self.assertEqual(enq["task"]["params"], {"with_ai": True})
+            self.assertEqual(enq["task"]["params"], {"with_ai": True, "independent_blind": False})
             self.assertNotIn("bad_key", enq["task"]["params"])
 
             p_res = dispatch_pipelines_post(

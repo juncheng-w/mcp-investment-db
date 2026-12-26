@@ -166,7 +166,7 @@ class TestOwnerNotesVcsIntegration(unittest.TestCase):
             listed = proto.handle_message({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
             assert listed is not None
             tools = listed["result"]["tools"]
-            self.assertEqual(len(tools), 28)
+            self.assertEqual(len(tools), 30)
             tools_blob = json.dumps(tools, ensure_ascii=False)
             self.assertIsNone(re.search(r"[\u4e00-\u9fff]", tools_blob))
 
