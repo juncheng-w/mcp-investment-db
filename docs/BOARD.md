@@ -8,8 +8,8 @@
 
 - **Last Verified Baseline**：`v2.4.0`（**V2.0 正式结档**，`ADR-031`；生产库 `31/31` 实体、`133` 条活跃预期、`71` 条上游边 `drifted=0`、`macro_ingestor` `16/16` 全绿、`event_bridge` 35 条影响记录、`pipelines` 6 条管线 + 每日 `06:30` 自动巡检与前端「管线中心」稳定运行）
 - **Current Phase**：**V3.0 — 周期级非标情报 + 公司逻辑业务版图 + 产业链瓶颈推演（以 2017–2026 AI 周期历史试验场驱动）**
-- **Active RFC**：`无`（[RFC-011](rfcs/RFC-011-unified-time-contract-and-task-scheduler.md) 已结项 `Completed`，零锁区改动、零第三方依赖，`ADR-036`）
-- **Active Branch**：`feat/rfc-011-time-contract-and-scheduler`（收尾合入 `main`）
+- **Active RFC**：`无`（[RFC-012](rfcs/RFC-012-v3-4-cycle-cockpit-and-shared-timeline.md) 已结项 `Completed`，零锁区改动、离线 `lightweight-charts@4.2.3`，`ADR-037`）
+- **Active Branch**：`feat/rfc-012-v3-4-cycle-cockpit`（收尾合入 `main`）
 
 ---
 
@@ -19,7 +19,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `3.3` | 填装 2017–2026 AI 周期物理瓶颈图谱 + 12+3 PoT 版图 + `cycle_reasoner` 四跳推理与双轨盲测（[RFC-010](rfcs/RFC-010-v3-3-ai-cycle-causal-graph-and-blind-reasoning.md), `ADR-035`） | `DONE` | `modules/cycle_reasoner/`, `modules/web_console/` | 0-LLM 基线 `restraint 3/3` / `leak=0` / `Spearman=1.0` | `8b6ae64`..`eba9583` |
 | `RFC-011` | L0 三轴时间与粒度契约 + L2 单并发 SQLite 任务时间表 + 15m `systemd` 心跳 + `cycle_eval_8cp` 接入 + 前端「任务时间表」页签（[RFC-011](rfcs/RFC-011-unified-time-contract-and-task-scheduler.md), `ADR-036`） | `DONE` | `modules/causal_ontology/`, `modules/pipelines/`, `modules/web_console/`, `deploy/` | 零锁区零依赖；全局 `scheduler.lock`；`503/429` 自动退避 | `12ec21a`..`6433f29` |
-| `3.4` | 周期级可视化复盘舱（共享时间轴三舱联动：周/月线 K 线或估值曲线 + PoT 主/次因子主导色带 + 甘特图与生命周期） | `TODO` | `modules/web_console/` + 共享投影底座 | 严禁叠压视觉过载；主次因子必须记录 PoT；引第三方图表库前须经 Owner 批准 | — |
+| `3.4` | 周期级三舱同轴复盘舱 + 离线 `lightweight-charts@4.2.3` + 四大认知视角深链接路由（[RFC-012](rfcs/RFC-012-v3-4-cycle-cockpit-and-shared-timeline.md), `ADR-037`） | `DONE` | `modules/cycle_cockpit/`, `modules/web_console/`, `scripts/gates/isolation.py` | 零锁区零外网 CDN；Lab/Live 双模式隔离；21 套件 / 322 单测 PASS | `6a4f84f`..`e9cb264` |
 
 > 状态枚举：`TODO` / `IN_PROGRESS` / `IN_REVIEW` / `DONE` / `BLOCKED`
 
@@ -28,12 +28,12 @@
 ## 3. Session Handoff Notes（新对话接力备忘）
 
 - **刚刚完成了什么**：
-  - 完成 **[RFC-011](rfcs/RFC-011-unified-time-contract-and-task-scheduler.md)（`ADR-036`）**：落地 L0 `time_contract.py`（三轴时间、UTC ISO-8601、6 级粒度、PoT LOCF + TTL、`ops_schedule` 时区日程）与 L2 SQLite 单并发任务时间表（`06:30 daily_patrol` + 每周一 `07:00 drift_review`、`cycle_eval_8cp` 第 8 管线、`503/429` 自动退避、租约自愈与前端「任务时间表」页签）；红队 5H/6M/4L 全修，20 套件 / 317 单测 PASS。
-  - `harness-tracker.timer` 已切 15m 心跳并实机验证（自动认领 `daily_patrol`，并发 `tick` 返回 `skipped_locked`）；`tsk_20261225_152356_a0265e`（`cycle_eval_8cp --with-ai`）已排队待自动补跑。
+  - 完成 **[RFC-012](rfcs/RFC-012-v3-4-cycle-cockpit-and-shared-timeline.md) / V3.4（`ADR-037`）**：落地 L2 只读三舱投影 `modules/cycle_cockpit/`、离线 `lightweight-charts@4.2.3`（SHA-256 清单、零 CDN）、四大认知视角深链接路由与「时空与周期」双子视图（`周期复盘` | `逻辑时空图`，100% 兼容 `#horizon`）；独立红队审查（`41dac159`）全部实质问题已修（`live` `ResearchClock` + 单股过滤、`rolling_wind_state` 真实列名、JS 逗号运算 Bug 等）。
+  - 前置修复 `45d6135` 消除 `entity:Foundation` 误报并重排 `tsk_20261226_004817_24e5e0`（`cycle_eval_8cp --with-ai`）。
   - *历史已结档切片（V2.0–V3.2+、`3.3-pre`）已归档至 [BOARD_ARCHIVE.md](BOARD_ARCHIVE.md)。*
 - **下一步入口**：
-  1. 确认是否打里程碑 Tag 并推送 `main` 与 Tags 至 `origin` 异地备份；
-  2. 推进 **`3.4`** 周期级可视化复盘舱（直接复用 `time_contract.align_series_to_grid` 与 `cycle_reasoner` 产出的 PoT 快照）。
+  1. 确认是否打 `v3.4.0` Tag 并推送 `main` 与 Tags 至 `origin` 异地备份；
+  2. 视研究需求规划下一视角 RFC：**双链与物理瓶颈图谱（Graph）**、**截面量化与多资产雷达（Quant）**、或 **卡片模块化工作台（Cards）**；并关注 `TD-007`（`emerging` 闭环）。
 - **明确提醒**：
   - `TSM` 为台湾 FPI（`20-F`），仅含 `8` 条年度 XBRL（`2018-04-19..2025-04-17`，无季度 XBRL）；`AVGO` 因 2018 年迁册主体变更，财报自 `2018-06-14` 起；`INTC` 早期（2017–2020）`CapEx/Dep` 异常偏高（`33x–71x`），`3.0-S3` 读取时须保留数据注释与防畸值逻辑。
   - V2.0 生产实盘（`harness-mcp`、`daily_patrol`、`04_owner_notes/`、`logic_vcs.sqlite`）完全未动，保持独立稳定运行。

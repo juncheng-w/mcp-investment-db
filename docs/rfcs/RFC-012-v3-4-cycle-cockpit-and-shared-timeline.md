@@ -1,6 +1,6 @@
 # RFC-012：V3.4 周期级三舱同轴复盘舱、离线 K 线底座与四大认知视角路由
 
-- **状态**：`In Progress`
+- **状态**：`Completed`
 - **目标版本（Target Release）**：`v3.4.0`（全部切片验收合入 `main` 后由 Owner 决定打 Tag）
 - **提出日期**：2026-12-26
 - **所属里程碑**：V3.4 — 周期级可视化复盘舱（共享时间轴三舱联动）+ 前端「四大认知视角」统一深链接路由接缝（见 [ROADMAP.md](../../ROADMAP.md)）
@@ -23,10 +23,10 @@
    - 目前只能在表格里看数字，无法在同一条时间轴上把 **“价格 K 线 + PoT 基本面阶梯 + 主导物理瓶颈/宏观色带 + 业务版图/预期甘特”** 并排复盘，也尚未为后续**宽基指数 → ETF → 个股日线 K 线分析**铺好专业图表引擎。
 
 ### 1.2 本次目标（Goals）
-- [ ] **升级前端路由为「四大认知视角」深链接协议（`app.js`）**：支持 `#view/subview?k=v` 参数化跳转与 `#horizon` 100% 向后兼容；把原「时空逻辑图」顶栏入口升级为 **「时空与周期（Time）」**，内置干净的双子视图切换：**`周期复盘（三舱 K 线）` | `逻辑时空图（Horizon）`**（旧 `horizon_view.js` 零破坏保留）。
-- [ ] **新增 L2 共享只读投影模块 `modules/cycle_cockpit/`**：纯确定性 0-LLM，严格按 `OhlcvBar` 与 `time_contract.align_series_to_grid` 产出三舱同轴 JSON（支持 **Lab 2017–2026 试验场** 与 **Live 生产实盘** 双模式、覆盖 **宽基/宏观指数 + 个股**、支持 `daily / weekly / monthly` 周期聚合），并由 `isolation.py` 硬禁止 L0/L1 导入。
-- [ ] **本地离线内置 TradingView `lightweight-charts`（Apache-2.0）**：固定版本落盘至 `modules/web_console/static/vendor/`（附 `VENDOR_MANIFEST.json` 与 SHA-256 完整性校验单测），**零外网 CDN、零运行时外链请求**。
-- [ ] **落地「同轴三舱周期复盘工作台（Cycle Cockpit）」**：
+- [x] **升级前端路由为「四大认知视角」深链接协议（`app.js`）**：支持 `#view/subview?k=v` 参数化跳转与 `#horizon` 100% 向后兼容；把原「时空逻辑图」顶栏入口升级为 **「时空与周期（Time）」**，内置干净的双子视图切换：**`周期复盘（三舱 K 线）` | `逻辑时空图（Horizon）`**（旧 `horizon_view.js` 零破坏保留）。
+- [x] **新增 L2 共享只读投影模块 `modules/cycle_cockpit/`**：纯确定性 0-LLM，严格按 `OhlcvBar` 与 `time_contract.align_series_to_grid` 产出三舱同轴 JSON（支持 **Lab 2017–2026 试验场** 与 **Live 生产实盘** 双模式、覆盖 **宽基/宏观指数 + 个股**、支持 `daily / weekly / monthly` 周期聚合），并由 `isolation.py` 硬禁止 L0/L1 导入。
+- [x] **本地离线内置 TradingView `lightweight-charts`（Apache-2.0）**：固定版本落盘至 `modules/web_console/static/vendor/`（附 `VENDOR_MANIFEST.json` 与 SHA-256 完整性校验单测），**零外网 CDN、零运行时外链请求**。
+- [x] **落地「同轴三舱周期复盘工作台（Cycle Cockpit）」**：
   - **顶舱**：`lightweight-charts` 专业 K 线/收盘曲线（日/周/月切换 + 对数/线性坐标 + 滚轮缩放）+ 可选叠加 PoT 基本面阶梯线（营收 YoY / 毛利率 / DIO，严格 `effective_first_filing_date <= as_of`）；
   - **中舱**：原生 SVG **PoT 主/次因子主导色带（Regime Band）**（Lab 投影物理瓶颈与 `world_only` 滚动风向；Live 投影实盘 `intel_hub` + 显式区分 `world`/`market` 的宏观状态），与顶舱 `timeScale` 实时联动；
   - **底舱**：原生 SVG **业务版图演变条 + 关键事件脉冲（Lab） / 预期甘特生命周期与提交点（Live）**，点击任意节点/检查点在右侧抽屉展开证据锚点，并支持一键深链接跳转 `#entity/...`。
@@ -247,3 +247,16 @@
 - **开源前端依赖审批（`ADR-024`）**：`[x] 同意本地离线内置 lightweight-charts（Apache-2.0，零外网 CDN）`
 - **锁区解锁授权（如适用）**：`不适用（本 RFC 零锁区触碰）`
 - **补充意见**：2026-12-26 Owner 拍板同意 RFC-012 全量开工，并先修复 `entity:Foundation` 误报、重排 `cycle_eval_8cp --with-ai`。
+
+---
+
+## 8. 结项实测与验收记录（2026-12-26）
+
+- **前置修复**：`45d6135`（`main`）修复 `entity:Foundation` 误报并重排 `tsk_20261226_004817_24e5e0`（`cycle_eval_8cp --with-ai`）。
+- **分支提交记录**：`6a4f84f`（S1 `cycle_cockpit` 投影引擎 + `isolation.py` 门禁）、`d7009f9`（S2 离线 `lightweight-charts@4.2.3` + `cockpit_api.py` + 4 视角深链接路由）、`e9cb264`（S3 三舱联动前端与「时空与周期」双子视图）及 Slice 4 红队修复提交。
+- **独立红队审查（`41dac159`）已全修**：修复 `build_bitemporal_horizon_view(clock=...)` 与真实字段映射/单股 scope 过滤、修复 `cockpit_panes.js` 逗号运算符运行时 `TypeError`、修复 `rolling_wind_state` 真实列名与 PoT `generated_at` 过滤、修复 `#entity/ticker/` 链接、改进可见区 `logicalToCoordinate` 同步、改用日历年同比匹配与真实月末日期、同步 `time_studio_view` 路由状态并补齐 Live/`rolling_wind_state`/`vintage_date` 单测。
+- **门禁与真实数据烟雾验证**：
+  - `scripts/verify.py`：**5 项静态门禁 + 21 套件 / 322 单测全 PASS**（`VENDOR_MANIFEST.json` SHA-256 校验通过，零外网 CDN，`FETCH/XHR/WS=False`）；
+  - `lab NVDA (weekly)`：`bars=522, bands=8, units=4, pulses=8, abs_leak=False`；
+  - `lab index.ndx (daily)`：`bars=2514, bands=8, pulses=8, abs_leak=False`；
+  - `live V (weekly)`：`bars=522, bands=1, wind=17, claims=2, pulses=2, abs_leak=False`。
